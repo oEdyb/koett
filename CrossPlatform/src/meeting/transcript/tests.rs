@@ -107,6 +107,99 @@ fn renders_stable_turns_marks_and_missing_audio() {
 }
 
 #[test]
+fn drops_filler_only_turns_and_keeps_words() {
+    let points = [
+        "Mm",
+        "Mmm.",
+        "Hmm",
+        "Oh!",
+        "Uh...",
+        "Eh…",
+        "Mm -hmm",
+        "Umm, hmm.",
+        "Ja",
+        "Nej",
+        "Yeah",
+        "Okay",
+        "Precis",
+        "Eh, nej",
+        "Mm 2",
+        "M",
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, text)| {
+        let start = 3 * index as u64;
+        let (lang, backend) = if index < 8 {
+            ("en", "whisper-large-v3-turbo")
+        } else {
+            ("sv", "kb-whisper-large")
+        };
+        word(Channel::You, start, start + 1, text, lang, backend)
+    })
+    .collect();
+    let output = markdown::render(
+        &manifest(),
+        OffsetDateTime::UNIX_EPOCH,
+        second(48),
+        timeline::merge(points),
+        &[],
+        false,
+    )
+    .unwrap();
+    let history = history_text(&output.markdown).unwrap();
+    let turns: Vec<_> = history
+        .lines()
+        .filter_map(|line| line.split_once("**You:** ").map(|(_, text)| text))
+        .collect();
+    assert_eq!(
+        turns,
+        [
+            "Ja", "Nej", "Yeah", "Okay", "Precis", "Eh, nej", "Mm 2", "M"
+        ]
+    );
+    assert_eq!(
+        output.publication.backends,
+        [("kb-whisper-large".into(), 8)].into()
+    );
+}
+
+#[test]
+fn joins_hyphenated_words_and_keeps_standalone_dashes_spaced() {
+    use Channel::Other;
+    let points = [
+        "Marketplace",
+        "-sheetet",
+        "-",
+        "Do",
+        "-do",
+        "-listan",
+        "–",
+        "och",
+        "—",
+        "klart.",
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, text)| word(Other, index as u64, index as u64 + 1, text, "sv", PARAKEET))
+    .collect();
+    let output = markdown::render(
+        &manifest(),
+        OffsetDateTime::UNIX_EPOCH,
+        second(10),
+        timeline::merge(points),
+        &[],
+        false,
+    )
+    .unwrap();
+    assert!(
+        history_text(&output.markdown)
+            .unwrap()
+            .contains("[00:00] **Other:** Marketplace-sheetet - Do-do-listan – och — klart.")
+    );
+}
+
+#[test]
 fn splits_turns_on_pause_and_length() {
     use Channel::You;
     let points = (0..=61)

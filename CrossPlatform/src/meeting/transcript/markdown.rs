@@ -11,7 +11,7 @@ use crate::dictionary::{self, DictionaryEntry};
 use super::super::bundle::records::{HistoryReceipt, Manifest, Publication};
 use super::super::bundle::sha256;
 use super::super::{Offset, SAMPLE_RATE};
-use super::timeline::{Entry, Speaker};
+use super::timeline::{Entry, Speaker, SpeechWord};
 
 pub(in crate::meeting) struct Rendered {
     pub(in crate::meeting) markdown: String,
@@ -36,14 +36,12 @@ pub(super) fn render(
     for entry in entries {
         match entry {
             Entry::Turn(turn) => {
+                let words = join_words(&turn.words);
+                if filler_only(&words) {
+                    continue;
+                }
                 let start = timestamp(turn.span.first);
                 let speaker = speaker_label(turn.speaker);
-                let words = turn
-                    .words
-                    .into_iter()
-                    .map(|word| word.text)
-                    .collect::<Vec<_>>()
-                    .join(" ");
                 let text = dictionary::apply(&words, dictionary)
                     .split_whitespace()
                     .collect::<Vec<_>>()
@@ -105,6 +103,45 @@ pub(super) fn render(
         },
         markdown,
     })
+}
+
+fn join_words(words: &[SpeechWord]) -> String {
+    let mut text = String::new();
+    let mut previous_is_dash = false;
+    for word in words {
+        let word = word.text.trim();
+        let hyphenated = word
+            .strip_prefix('-')
+            .is_some_and(|suffix| suffix.starts_with(char::is_alphanumeric));
+        if !text.is_empty() && (previous_is_dash || !hyphenated) {
+            text.push(' ');
+        }
+        text.push_str(word);
+        previous_is_dash = matches!(word, "-" | "--" | "–" | "—");
+    }
+    text
+}
+
+fn filler_only(text: &str) -> bool {
+    let mut words = text
+        .split(|ch: char| {
+            ch.is_whitespace() || ch.is_ascii_punctuation() || matches!(ch, '…' | '–' | '—')
+        })
+        .filter(|word| !word.is_empty())
+        .peekable();
+    words.peek().is_some()
+        && words.all(|word| {
+            let mut previous = None;
+            let sound: String = word
+                .chars()
+                .flat_map(char::to_lowercase)
+                .filter(|&ch| previous.replace(ch) != Some(ch))
+                .collect();
+            matches!(
+                sound.as_str(),
+                "hm" | "mhm" | "oh" | "uh" | "um" | "eh" | "öh"
+            ) || (sound == "m" && word.len() > 1)
+        })
 }
 
 fn timestamp(time: Offset) -> String {

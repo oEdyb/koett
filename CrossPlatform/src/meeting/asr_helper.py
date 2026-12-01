@@ -12,6 +12,7 @@ SOURCES = {TURBO: "large-v3-turbo", SWEDISH: "KBLab/kb-whisper-large"}
 SAMPLE_RATE = 16_000
 SHORT_SPEECH = 3 * SAMPLE_RATE
 OWN_LABEL_CONFIDENCE = 0.99
+MIN_OWN_ENGLISH_PROBABILITY = 0.20
 LANGUAGE_CONTEXT = 10 * SAMPLE_RATE
 
 
@@ -84,7 +85,8 @@ def detect_language(engine, audio):
     scores = {lang: p for lang, p in probabilities if lang in ("sv", "en")}
     lang = max(("sv", "en"), key=lambda candidate: scores.get(candidate, 0.0))
     total = scores.get("sv", 0.0) + scores.get("en", 0.0)
-    return lang, scores.get(lang, 0.0) / total if total > 0 else 0.0
+    share = scores.get(lang, 0.0) / total if total > 0 else 0.0
+    return lang, share, scores.get("en", 0.0)
 
 
 class Engines(dict):
@@ -105,9 +107,12 @@ class Engines(dict):
 
 
 def decode(window, audio, context, engines):
-    lang, probability = detect_language(engines[TURBO], audio)
+    lang, probability, own_english = detect_language(engines[TURBO], audio)
     if context is not audio and probability < OWN_LABEL_CONFIDENCE:
-        lang, probability = detect_language(engines[TURBO], context)
+        lang, probability, _ = detect_language(engines[TURBO], context)
+    # Neighboring speech can be in a different language from this window.
+    if lang == "en" and own_english < MIN_OWN_ENGLISH_PROBABILITY:
+        lang, probability = "sv", 1.0 - probability
     backend = SWEDISH if lang == "sv" else TURBO
     segments, _ = engines[backend].transcribe(
         audio, language=lang, word_timestamps=True, beam_size=5,
