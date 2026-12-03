@@ -7,6 +7,8 @@ final class MeetingUIState {
     var shown: MeetingConfirmShown?
     var menuKey: String?
     var recoverable: [MeetingDiskStatus] = []
+    /// Bumped by each list query and each recovery; only the newest query may apply.
+    var recoverGeneration: UInt64 = 0
     var lastPhase = MeetingState.Phase.idle
     /// The meeting whose drawings the sketch overlay takes now.
     var sketchMeeting: UUID?
@@ -97,11 +99,12 @@ extension KoettController {
     }
 
     /// A meeting that hears system sound proves System Audio Recording is allowed;
-    /// one that hears none or only silence clears that proof.
+    /// one whose system audio never connects clears that proof. Silence proves
+    /// nothing: a quiet call sounds the same as a denied tap.
     private func noteSystemAudio(_ snapshot: MeetingSnapshot) {
         guard let other = snapshot.tracks["other"] else { return }
         let key = PermissionKind.systemAudioVerifiedKey
-        if other.issue != nil || (snapshot.phase == .saving && other.health == .waiting) {
+        if snapshot.phase == .saving && other.health == .waiting {
             UserDefaults.standard.set(false, forKey: key)
         } else if other.health == .receiving, other.level > 0, !UserDefaults.standard.bool(forKey: key) {
             UserDefaults.standard.set(true, forKey: key)
@@ -109,9 +112,16 @@ extension KoettController {
     }
 
     func sendMeetingCommand(_ command: MeetingCommand) {
+        // A dictation owns the pill; a menu Start that slipped past validation must not replace it.
+        if case .start = command, !canStartSession { return }
         do {
             try meeting.send(command)
-            if case .recover = command { refreshRecoverableMeetings() }
+            if case let .recover(id) = command {
+                // The list refreshes when this recovery goes idle; a query now would race it.
+                meetingUI.recoverGeneration += 1
+                meetingUI.recoverable.removeAll { $0.id == id }
+                rebuildMenu()
+            }
         } catch let error as MeetingCommandError where error.code == MeetingCommandError.stale.code {
             return
         } catch {
@@ -125,11 +135,13 @@ extension KoettController {
     func refreshRecoverableMeetings() {
         let root = meeting.root
         let history = transcriptStore
+        meetingUI.recoverGeneration += 1
+        let generation = meetingUI.recoverGeneration
         Task { [weak self] in
             let items = await Task.detached(priority: .utility) {
                 (try? MeetingControl.query(.list(recoverable: true), root: root, history: history))?.meetingList ?? []
             }.value
-            guard let self else { return }
+            guard let self, meetingUI.recoverGeneration == generation else { return }
             let changed = items.map(\.id) != meetingUI.recoverable.map(\.id)
             meetingUI.recoverable = items
             if changed { rebuildMenu() }
@@ -202,7 +214,8 @@ extension KoettController {
                 try configureMeetingShortcut(binding)
                 microphoneDefaults.set(true, forKey: "meetingShortcutEnabled")
             } catch {
-                recordingOverlay.showError("Shortcut already in use")
+                recordingOverlay.showError(binding.hasChordModifier || binding.modifierOnly
+                                           ? "Shortcut already in use" : "Add ⌘, ⌥ or ⌃ to the shortcut")
             }
             rebuildMenu()
         }
@@ -237,6 +250,27 @@ extension KoettController {
     @objc func togglePillGlow() {
         recordingOverlay.glowEnabled.toggle()
         rebuildMenu()
+    }
+}
+
+extension KoettController: NSMenuItemValidation {
+    /// The status menu rebuilds on meeting phase changes, not when a dictation
+    /// starts or a stop choice arms, so meeting items are checked as the menu opens.
+    /// Finish and No Transcript stay off until armed, as on the pill.
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(meetingMenuAction(_:)):
+            switch (item.representedObject as? MeetingMenuItemAction)?.action {
+            case .start: return canStartSession
+            case .stop: return true
+            case let .choose(choice, key):
+                let press = MeetingPress(key: key, at: ProcessInfo.processInfo.systemUptime)
+                return choice.command(press, shown: meetingUI.shown) != nil
+            case nil: return false
+            }
+        case #selector(recoverMeeting(_:)): return meeting.state.phase == .idle
+        default: return true
+        }
     }
 }
 

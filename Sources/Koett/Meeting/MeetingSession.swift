@@ -115,7 +115,10 @@ final class MeetingController {
 
     func sendShortcut() {
         do { _ = try send(.toggle) }
-        catch {
+        catch let error as MeetingCommandError where error.code == MeetingCommandError.busy.code {
+            // A press while saving or processing is not the meeting's outcome; the pill must not report it.
+            Logger(subsystem: "com.olledyberg.Koett", category: "meeting").info("Meeting shortcut ignored while busy")
+        } catch {
             issue = error.localizedDescription
             Logger(subsystem: "com.olledyberg.Koett", category: "meeting").error("Meeting shortcut: \(error.localizedDescription, privacy: .public)")
             publish()
@@ -369,7 +372,9 @@ extension KoettController {
         let history = transcriptStore
         controller.process = { [weak self] id, progress in
             let mode: MeetingASRMode = self?.microphoneDefaults.bool(forKey: "meetingUseRoutedMetal") == true ? .routed : .parakeet
-            try await MeetingTranscription(root: root, history: history, mode: mode).run(id, progress: progress)
+            let dictionary = self?.dictionaryStore.entries ?? []
+            try await MeetingTranscription(root: root, history: history, mode: mode, dictionary: dictionary)
+                .run(id, progress: progress)
         }
         return controller
     }

@@ -10,6 +10,12 @@ final class MeetingPublicationTests: XCTestCase {
         XCTAssertEqual(MeetingPublication.turnText("USB -3 -- -en — -Åke"), "USB-3 -- -en — -Åke")
     }
 
+    func testHistoryTextDropsTurnComments() {
+        let markdown = "# Meeting\n\n[01:05] **You:** a &lt;b <!-- sv kb-whisper -->\n\n[61:00] ![Meeting mark](assets/mark-1-1.png)\n"
+        XCTAssertEqual(MeetingPublication.historyText(markdown),
+                       "# Meeting\n\n[01:05] **You:** a &lt;b\n\n[61:00] ![Meeting mark](assets/mark-1-1.png)\n")
+    }
+
     func testDropsOnlyFillerTurns() {
         for filler in ["Mm", "Mmm.", "Hmm", "Oh!", "Uh...", "Eh…", "Mm -hmm", "Umm, hmm.", "ööh — MHMM"] {
             XCTAssertNil(MeetingPublication.turnText(filler), filler)

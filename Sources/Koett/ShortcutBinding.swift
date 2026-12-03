@@ -43,7 +43,7 @@ struct ShortcutBinding: Codable, Equatable {
         dictation: ShortcutBinding, media: ShortcutBinding, assistant: ShortcutBinding?,
         dictationUsesToggle: Bool
     ) -> Bool {
-        isValid && !modifierOnly
+        isValid && !modifierOnly && hasChordModifier
             && !Self.shortcutsConflict(dictation: dictation, media: self, dictationUsesToggle: dictationUsesToggle)
             && !conflicts(with: media) && assistant.map { !conflicts(with: $0) } != false
     }
@@ -69,6 +69,11 @@ struct ShortcutBinding: Codable, Equatable {
             return Self.modifierSymbols(modifiers)
         }
         return Self.modifierSymbols(modifiers) + keyName
+    }
+
+    /// Command, Option or Control: without one, a printable key fires while typing.
+    var hasChordModifier: Bool {
+        !modifiers.intersection([.command, .option, .control]).isEmpty
     }
 
     var isValid: Bool {

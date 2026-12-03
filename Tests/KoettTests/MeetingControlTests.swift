@@ -80,5 +80,10 @@ final class MeetingShortcutTests: XCTestCase {
                                                       dictationUsesToggle: true))
         XCTAssertFalse(ShortcutBinding.defaultDictation.isAvailableForMeeting(
             dictation: .defaultDictation, media: .defaultMedia, assistant: nil, dictationUsesToggle: true))
+        for flags: NSEvent.ModifierFlags in [[], [.shift]] {
+            let typed = ShortcutBinding(keyCodes: [46], modifiersRawValue: flags.rawValue, keyName: "M", modifierOnly: false)
+            XCTAssertFalse(typed.isAvailableForMeeting(dictation: .defaultDictation, media: .defaultMedia, assistant: nil,
+                                                       dictationUsesToggle: false))
+        }
     }
 }

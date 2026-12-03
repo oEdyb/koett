@@ -9,10 +9,13 @@ struct MeetingTranscription: Sendable {
     let library: URL
     let mode: MeetingASRMode
     let networkDenied: Bool
+    let dictionary: [DictionaryEntry]
 
     init(root: URL, history: TranscriptStore, bundle: Bundle = .main, mode: MeetingASRMode = .parakeet,
-         models: URL? = nil, executable: URL? = nil, library: URL? = nil, networkDenied: Bool = false) {
+         models: URL? = nil, executable: URL? = nil, library: URL? = nil, networkDenied: Bool = false,
+         dictionary: [DictionaryEntry] = []) {
         self.root = root
+        self.dictionary = dictionary
         self.history = history
         self.models = models ?? URL.cachesDirectory.appending(path: "koett-meeting-models")
         let bin = bundle.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])
@@ -45,7 +48,7 @@ struct MeetingTranscription: Sendable {
             try Task.checkCancellation()
             stage = "publication"
             let assets = marks(bundle: bundle, cutoff: seal.intent.cutoff)
-            let markdown = result.render(seal: seal, assets: assets)
+            let markdown = result.render(seal: seal, assets: assets, dictionary: dictionary)
             let receipt = try MeetingPublication.commit(markdown, bundle: bundle, backends: result.backends,
                                                         fallback: result.fallback, assets: assets.map(\.path))
             _ = try MeetingPublication.replay(bundle: bundle, receipt: receipt, markdown: markdown, history: history)
@@ -146,9 +149,10 @@ struct MeetingTranscription: Sendable {
     private func marks(bundle: MeetingBundle, cutoff: UInt64) -> [Mark] {
         let directory = bundle.directory.appending(path: "assets")
         let files = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        let names = Set(files)
         return files.compactMap { name in
             let path = "assets/" + name
-            guard MeetingPublication.validAsset(path),
+            guard MeetingPublication.validAsset(path), !names.contains(MeetingMarks.tombstone(name)),
                   let stamp = name.dropFirst(5).dropLast(4).split(separator: "-").first,
                   let first = UInt64(stamp), first <= cutoff else { return nil }
             return Mark(first: first, path: path)
@@ -177,10 +181,14 @@ struct MeetingTranscription: Sendable {
         var backends: [String: Int] = [:]
         var fallback = false
 
-        func render(seal: MeetingSeal, assets: [Mark]) -> String {
+        func render(seal: MeetingSeal, assets: [Mark], dictionary: [DictionaryEntry] = []) -> String {
             var entries: [(UInt64, String)] = turns.map { turn in
-                let language = turn.language.map { "\($0), " } ?? ""
-                return (turn.first, "[\(time(turn.first))–\(time(turn.end))] **\(turn.track.label)** (\(language)\(turn.backend)): \(turn.text)")
+                let text = DictionarySpelling.apply(turn.text, entries: dictionary)
+                    .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                    .replacingOccurrences(of: "&", with: "&amp;")
+                    .replacingOccurrences(of: "<", with: "&lt;")
+                let comment = [turn.language, turn.backend].compactMap { $0 }.joined(separator: " ")
+                return (turn.first, "[\(time(turn.first))] **\(turn.track.label):** \(text) <!-- \(comment) -->")
             }
             entries += gaps.map { gap in
                 let reason: String = switch gap.cause {
@@ -200,8 +208,8 @@ struct MeetingTranscription: Sendable {
         }
 
         private func time(_ frames: UInt64) -> String {
-            let ms = frames / 16
-            return String(format: "%02llu:%02llu:%02llu.%03llu", ms / 3_600_000, ms / 60_000 % 60, ms / 1_000 % 60, ms % 1_000)
+            let seconds = frames / UInt64(MeetingASRRequest.rate)
+            return String(format: "%02llu:%02llu", seconds / 60, seconds % 60)
         }
     }
 }

@@ -75,7 +75,8 @@ enum MeetingPublication {
         if !state.historyIndexed {
             do {
                 let model = receipt.fallback ? "meeting-parakeet-v3-fallback" : "meeting-local"
-                try history.upsertMeeting(id: bundle.manifest.id, date: bundle.manifest.startedAt, model: model, text: markdown)
+                try history.upsertMeeting(id: bundle.manifest.id, date: bundle.manifest.startedAt, model: model,
+                                          text: historyText(markdown))
                 state.historyIndexed = true
                 state.historyIssue = nil
             } catch { state.historyIssue = error.localizedDescription }
@@ -130,6 +131,14 @@ enum MeetingPublication {
             }
         }
         throw MeetingCommandError(code: "vault_conflict", message: "All nine meeting note names are taken. Move one aside and retry export.")
+    }
+
+    /// Drops the trailing `<!-- language backend -->` comment that each turn line carries.
+    static func historyText(_ markdown: String) -> String {
+        markdown.split(separator: "\n", omittingEmptySubsequences: false).map { line in
+            guard line.hasSuffix(" -->"), let comment = line.range(of: " <!-- ", options: .backwards) else { return String(line) }
+            return String(line[..<comment.lowerBound])
+        }.joined(separator: "\n")
     }
 
     static func turnText(_ text: String) -> String? {

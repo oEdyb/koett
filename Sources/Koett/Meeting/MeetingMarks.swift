@@ -57,9 +57,18 @@ final class MeetingMarks: @unchecked Sendable {
         }
     }
 
+    /// Marks `name` as withdrawn when its PNG could not be deleted; publication skips it.
+    static func tombstone(_ name: String) -> String { name + ".undone" }
+
     func undo(_ id: UInt64) {
         queue.async { [self] in
-            if case let .written(url) = marks[id] { try? FileManager.default.removeItem(at: url) }
+            if case let .written(url) = marks[id] {
+                do { try FileManager.default.removeItem(at: url) }
+                catch {
+                    let tombstone = url.deletingLastPathComponent().appending(path: Self.tombstone(url.lastPathComponent))
+                    try? MeetingFiles.write(Data(), to: tombstone, replace: false)
+                }
+            }
             marks[id] = .undone
         }
     }
