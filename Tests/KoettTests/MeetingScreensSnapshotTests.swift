@@ -27,11 +27,11 @@ final class MeetingScreensSnapshotTests: XCTestCase {
         try store.upsertMeeting(id: meeting, date: start, model: "parakeet-v3", text: """
             # Meeting
 
-            [00:00–00:04] **You** (en, parakeet-v3): Shall we go through the launch checklist?
+            [00:00] **You:** Shall we go through the launch checklist?
 
-            [00:04–00:10] **Other** (en, parakeet-v3): Yes. The pricing page is done, the email goes out Thursday.
+            [00:04] **Other:** Yes. The pricing page is done, the email goes out Thursday.
 
-            [00:11–00:14] **You** (sv, parakeet-v3): Bra. Jag ritar flödet på tavlan.
+            [00:11] **You:** Bra. Jag ritar flödet på tavlan.
 
             [00:12] ![Meeting mark](assets/mark-192000-1.png)
 

@@ -187,7 +187,7 @@ struct MeetingTranscription: Sendable {
                     .split(whereSeparator: \.isWhitespace).joined(separator: " ")
                     .replacingOccurrences(of: "&", with: "&amp;")
                     .replacingOccurrences(of: "<", with: "&lt;")
-                let comment = [turn.language, turn.backend].compactMap { $0 }.joined(separator: " ")
+                let comment = (turn.language ?? "und") + " " + turn.backend
                 return (turn.first, "[\(time(turn.first))] **\(turn.track.label):** \(text) <!-- \(comment) -->")
             }
             entries += gaps.map { gap in
@@ -197,7 +197,7 @@ struct MeetingTranscription: Sendable {
                 case .overrun: "capture overrun"
                 case .unstamped: "missing timestamp"
                 }
-                return (gap.first, "[\(time(gap.first))–\(time(gap.end))] **\(gap.track.label)** audio gap (\(reason)).")
+                return (gap.first, "[\(time(gap.first))] **\(gap.track.label):** audio gap (\(reason)).")
             }
             entries += assets.map { ($0.first, "[\(time($0.first))] ![Meeting mark](\($0.path))") }
             let body = entries.sorted { ($0.0, $0.1) < ($1.0, $1.1) }.map(\.1).joined(separator: "\n\n")
