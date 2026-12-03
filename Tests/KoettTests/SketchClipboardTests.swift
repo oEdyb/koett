@@ -275,4 +275,9 @@ final class SketchClipboardTests: XCTestCase {
         controller.persistTranscript("Same words", model: "test", keepAsLast: true)
         XCTAssertNil(controller.lastTranscriptImage)
     }
+
+    func testDrawingSettleKeepsTheTextWithinOneShortBudget() {
+        XCTAssertLessThanOrEqual(SketchPaste.drawingSettle, .milliseconds(300))
+        XCTAssertGreaterThanOrEqual(SketchPaste.afterRead, .milliseconds(100))
+    }
 }
