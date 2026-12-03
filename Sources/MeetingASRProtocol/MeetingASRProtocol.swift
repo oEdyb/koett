@@ -5,6 +5,34 @@ public enum MeetingASRMode: String, Codable, CaseIterable, Sendable {
     case routed, turbo, parakeet
 }
 
+package struct MeetingLanguageScores {
+    private static let minimumOwnEnglishProbability: Float = 0.20
+
+    private let english: Float
+    private let swedish: Float
+
+    package init(english: Float, swedish: Float) {
+        self.english = english
+        self.swedish = swedish
+    }
+
+    private var confidence: Float {
+        let total = english + swedish
+        return total > 0 ? max(english, swedish) / total : 0
+    }
+
+    package func route(speechFrames: Int, context: () throws -> Self?) rethrows -> String {
+        guard english >= Self.minimumOwnEnglishProbability else { return "sv" }
+        let scores: Self
+        if speechFrames < 3 * MeetingASRRequest.rate, confidence < 0.99 {
+            scores = try context() ?? self
+        } else {
+            scores = self
+        }
+        return scores.english > scores.swedish ? "en" : "sv"
+    }
+}
+
 public struct MeetingASRRequest: Codable, Sendable {
     public static let rate = 16_000
     public static let maxFrames = 32 * rate

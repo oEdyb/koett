@@ -4,6 +4,21 @@ import XCTest
 @testable import Koett
 
 final class MeetingPublicationTests: XCTestCase {
+    func testJoinsHyphenatedWordsAndKeepsStandaloneDashes() {
+        XCTAssertEqual(MeetingPublication.turnText("Marketplace -sheetet - Do -do -listan – och — klart."),
+                       "Marketplace-sheetet - Do-do-listan – och — klart.")
+        XCTAssertEqual(MeetingPublication.turnText("USB -3 -- -en — -Åke"), "USB-3 -- -en — -Åke")
+    }
+
+    func testDropsOnlyFillerTurns() {
+        for filler in ["Mm", "Mmm.", "Hmm", "Oh!", "Uh...", "Eh…", "Mm -hmm", "Umm, hmm.", "ööh — MHMM"] {
+            XCTAssertNil(MeetingPublication.turnText(filler), filler)
+        }
+        for word in ["Ja", "Nej", "Yeah", "Okay", "Precis", "Eh, nej", "Mm 2", "M", "—", "…"] {
+            XCTAssertEqual(MeetingPublication.turnText(word), word)
+        }
+    }
+
     func testKillAndReplayAtEachPublicationCheckpoint() throws {
         let root = try meetingTestDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -207,6 +222,32 @@ final class MeetingHistoryTests: XCTestCase {
 }
 
 final class MeetingASRTests: XCTestCase {
+    func testEnglishNeedsAtLeastTwentyPercentOnOwnAudio() {
+        let englishContext = MeetingLanguageScores(english: 0.95, swedish: 0.02)
+        XCTAssertEqual(MeetingLanguageScores(english: 0.19, swedish: 0.15).route(speechFrames: 16_000) {
+            XCTFail("Nearby speech cannot override the window’s own English score")
+            return englishContext
+        }, "sv")
+        XCTAssertEqual(MeetingLanguageScores(english: 0.20, swedish: 0.26).route(speechFrames: 16_000) { englishContext }, "en")
+        XCTAssertEqual(MeetingLanguageScores(english: 0.15, swedish: 0.02).route(speechFrames: 48_000) { nil }, "sv")
+    }
+
+    func testOnlyUncertainShortWindowsUseNearbySpeech() {
+        let open = MeetingLanguageScores(english: 0.55, swedish: 0.44)
+        let swedishContext = MeetingLanguageScores(english: 0.08, swedish: 0.90)
+        XCTAssertEqual(open.route(speechFrames: 47_999) { swedishContext }, "sv")
+        XCTAssertEqual(open.route(speechFrames: 47_999) { nil }, "en")
+        XCTAssertEqual(open.route(speechFrames: 48_000) {
+            XCTFail("Unexpected context relabel")
+            return swedishContext
+        }, "en")
+        let certain = MeetingLanguageScores(english: 0.97, swedish: 0.001)
+        XCTAssertEqual(certain.route(speechFrames: 16_000) {
+            XCTFail("Unexpected context relabel")
+            return swedishContext
+        }, "en")
+    }
+
     func testBatchKeepsSpeechCrossingTheOldBoundaryInOneRequest() throws {
         let rate = MeetingASRRequest.rate
         var audio = Array(repeating: Int16(2_000), count: 31 * rate)

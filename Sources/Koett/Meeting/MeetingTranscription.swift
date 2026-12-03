@@ -97,8 +97,9 @@ struct MeetingTranscription: Sendable {
                     for turn in reply.turns {
                         guard turn.first >= 0, turn.end >= turn.first, turn.end <= request.pcm.count / 2,
                               !turn.text.isEmpty else { throw MeetingASRError.protocolError }
+                        guard let text = MeetingPublication.turnText(turn.text) else { continue }
                         decoded.turns.append(.init(first: first + UInt64(turn.first), end: first + UInt64(turn.end),
-                                                   track: track, text: turn.text, language: turn.language, backend: turn.backend))
+                                                   track: track, text: text, language: turn.language, backend: turn.backend))
                         decoded.backends[turn.backend, default: 0] += 1
                     }
                     let trackFraction = min(1, Double(first) / Double(max(1, seal.intent.cutoff)))
@@ -179,8 +180,7 @@ struct MeetingTranscription: Sendable {
         func render(seal: MeetingSeal, assets: [Mark]) -> String {
             var entries: [(UInt64, String)] = turns.map { turn in
                 let language = turn.language.map { "\($0), " } ?? ""
-                let text = turn.text.replacingOccurrences(of: "\n", with: " ")
-                return (turn.first, "[\(time(turn.first))–\(time(turn.end))] **\(turn.track.label)** (\(language)\(turn.backend)): \(text)")
+                return (turn.first, "[\(time(turn.first))–\(time(turn.end))] **\(turn.track.label)** (\(language)\(turn.backend)): \(turn.text)")
             }
             entries += gaps.map { gap in
                 let reason: String = switch gap.cause {

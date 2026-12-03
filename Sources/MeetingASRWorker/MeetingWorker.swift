@@ -117,12 +117,11 @@ private final class Engines {
             let speech = spans[index]
             let window = padded(speech, count: samples.count)
             let audio = Array(samples[window])
-            let (language, confidence) = try bridge.language(turbo, audio)
-            if speech.count < 48_000, confidence < 0.99 {
+            let own = try bridge.language(turbo, audio)
+            return try own.route(speechFrames: speech.count) {
                 let extra = context(index, spans, samples, window)
-                if extra.count > audio.count { return try bridge.language(turbo, extra).0 }
+                return extra.count > audio.count ? try bridge.language(turbo, extra) : nil
             }
-            return language
         }
         var turns: [MeetingASRTurn] = []
         var first = spans.startIndex

@@ -132,6 +132,43 @@ enum MeetingPublication {
         throw MeetingCommandError(code: "vault_conflict", message: "All nine meeting note names are taken. Move one aside and retry export.")
     }
 
+    static func turnText(_ text: String) -> String? {
+        var joined = ""
+        var previousIsDash = false
+        for word in text.split(whereSeparator: \.isWhitespace) {
+            let suffix = word.dropFirst()
+            let hyphenated = word.first == "-" && suffix.unicodeScalars.first.map {
+                $0.properties.isAlphabetic || $0.properties.numericType != nil
+            } == true
+            if !joined.isEmpty && (previousIsDash || !hyphenated) { joined.append(" ") }
+            joined.append(contentsOf: word)
+            previousIsDash = ["-", "--", "–", "—"].contains(word)
+        }
+        guard !joined.isEmpty else { return nil }
+
+        return isFillerOnly(joined) ? nil : joined
+    }
+
+    private static func isFillerOnly(_ turn: String) -> Bool {
+        let tokens = turn.unicodeScalars.split { scalar in
+            scalar.properties.isWhitespace || (scalar.isASCII && (33...126).contains(scalar.value)
+                && !scalar.properties.isAlphabetic && scalar.properties.numericType == nil)
+                || ["…", "–", "—"].contains(scalar)
+        }
+        return !tokens.isEmpty && tokens.allSatisfy { token in
+            var previous: Unicode.Scalar?
+            var collapsed = String.UnicodeScalarView()
+            for scalar in token {
+                for letter in String(scalar).lowercased().unicodeScalars where letter != previous {
+                    collapsed.append(letter)
+                    previous = letter
+                }
+            }
+            let sound = String(collapsed)
+            return ["hm", "mhm", "oh", "uh", "um", "eh", "öh"].contains(sound) || (sound == "m" && token.count > 1)
+        }
+    }
+
     static func validAsset(_ path: String) -> Bool {
         path.range(of: #"^assets/mark-[0-9]+(?:-[0-9]+)?\.png$"#, options: .regularExpression) != nil
     }

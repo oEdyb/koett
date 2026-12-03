@@ -59,13 +59,12 @@ final class WhisperBridge {
         return model
     }
 
-    func language(_ model: OpaquePointer, _ samples: [Float]) throws -> (String, Float) {
+    func language(_ model: OpaquePointer, _ samples: [Float]) throws -> MeetingLanguageScores {
         var scores: [Float] = [0, 0]
         guard detect(model, samples, Int32(samples.count), &scores) == 0 else {
             throw MeetingASRError.inference("Whisper could not identify the spoken language.")
         }
-        let total = scores[0] + scores[1]
-        return (scores[1] > scores[0] ? "sv" : "en", total > 0 ? max(scores[0], scores[1]) / total : 0)
+        return .init(english: scores[0], swedish: scores[1])
     }
 
     func words(_ model: OpaquePointer, _ samples: [Float], _ language: String) throws -> [Word] {
