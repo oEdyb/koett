@@ -3,9 +3,13 @@ import AVFoundation
 import Foundation
 
 enum RecordingOverlayFormat {
+    /// m:ss, and h:mm:ss from the first hour on.
     static func elapsedTime(_ duration: TimeInterval) -> String {
-        let totalSeconds = max(0, Int(duration))
-        return String(format: "%d:%02d", totalSeconds / 60, totalSeconds % 60)
+        let totalSeconds = duration.isFinite ? max(0, Int(duration)) : 0
+        let (hours, minutes, seconds) = (totalSeconds / 3_600, totalSeconds / 60 % 60, totalSeconds % 60)
+        return hours > 0
+            ? String(format: "%d:%02d:%02d", hours, minutes, seconds)
+            : String(format: "%d:%02d", minutes, seconds)
     }
 
     static func level(forDecibels decibels: Float) -> CGFloat {
@@ -73,11 +77,29 @@ final class RecordingOverlayController: NSObject {
     static let morphDuration: TimeInterval = 0.24
     static let fadeDuration: TimeInterval = 0.25
 
+    /// A Saving meeting stays at least this long, and through sealing.
+    static let savingHold: TimeInterval = 1.2
+    static let glowDefaultsKey = "pillGlow"
+
     let pillView = PillView(
         frame: NSRect(x: 0, y: 0, width: PillView.width, height: PillView.rowHeight)
     )
+    private(set) lazy var stage = PillStage(pill: pillView)
     private lazy var panel: NSPanel = makePanel()
     private let position: PillPosition
+    private let defaults: UserDefaults
+    var task = PillTask.dictation
+    private var pointerMonitors: [Any] = []
+    private var lastClock: String?
+    private(set) var meetingState: MeetingPillState?
+    private var meetingID: UUID?
+    private var meetingShown: MeetingConfirmShown?
+    private var meetingPress: MeetingPress?
+    private var savingSince: TimeInterval?
+    /// Sends a meeting command from the pill (Stop and the stop choices).
+    var onMeetingCommand: ((MeetingCommand) -> Void)?
+    /// Where the pointer is on screen; the panel takes clicks only over targets.
+    var pointerLocation: () -> NSPoint = { NSEvent.mouseLocation }
     private var dragging = false
     private weak var recorder: MicrophoneRecorder?
     private var startedAt: TimeInterval?
@@ -108,7 +130,9 @@ final class RecordingOverlayController: NSObject {
 
     init(defaults: UserDefaults = .standard) {
         position = PillPosition(defaults: defaults)
+        self.defaults = defaults
         super.init()
+        stage.glowEnabled = glowEnabled
         NotificationCenter.default.addObserver(self, selector: #selector(screensChanged),
             name: NSApplication.didChangeScreenParametersNotification, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(
@@ -117,7 +141,23 @@ final class RecordingOverlayController: NSObject {
             name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
             object: NSWorkspace.shared
         )
-        pillView.onHoverChange = { [weak self] in self?.hoverChanged() }
+        stage.onHoverChange = { [weak self] in self?.hoverChanged() }
+        stage.onPointer = { [weak self] in self?.followPointer() }
+        stage.stopChip.action = { [weak self] in
+            guard let self, let meetingID, case .live = meetingState?.phase else { return }
+            onMeetingCommand?(.stop(meetingID))
+        }
+        for (choice, chip) in stage.choiceChips {
+            chip.onPressBegan = { [weak self] in
+                guard let self else { return }
+                meetingPress = MeetingPress(key: meetingShown?.key, at: ProcessInfo.processInfo.systemUptime)
+            }
+            chip.action = { [weak self] in
+                guard let self, let press = meetingPress else { return }
+                meetingPress = nil
+                if let command = choice.command(press, shown: meetingShown) { onMeetingCommand?(command) }
+            }
+        }
         pillView.onDismiss = { [weak self] in self?.fadeOut() }
         pillView.onDrag = { [weak self] origin in
             guard let self else { return }
@@ -127,8 +167,11 @@ final class RecordingOverlayController: NSObject {
         pillView.onDragEnd = { [weak self] in
             guard let self else { return }
             dragging = false
-            panel.setFrameOrigin(position.save(origin: panel.frame.origin, size: panel.frame.size,
-                                               displays: PillDisplay.current))
+            let shift = (pillView.frame.width - PillView.width) / 2
+            let origin = NSPoint(x: panel.frame.minX + PillStage.marginX + shift, y: panel.frame.minY + PillStage.marginY)
+            _ = position.save(origin: origin, size: NSSize(width: PillView.width, height: PillView.rowHeight),
+                              displays: PillDisplay.current)
+            layoutPanel()
             hoverChanged()
         }
         pillView.copyButton.action = { [weak self] in self?.copyResult(to: .general) }
@@ -147,8 +190,10 @@ final class RecordingOverlayController: NSObject {
     /// The pill clock's origin (`systemUptime`) for the current dictation.
     var recordingStartedAt: TimeInterval? { startedAt }
 
-    func start(recorder: MicrophoneRecorder, onCancel: (() -> Void)? = nil, sketchSession: UInt64? = nil) {
+    func start(recorder: MicrophoneRecorder, onCancel: (() -> Void)? = nil, sketchSession: UInt64? = nil,
+               task: PillTask = .dictation) {
         stop()
+        self.task = task
         self.recorder = recorder
         self.sketchSession = sketchSession
         startedAt = ProcessInfo.processInfo.systemUptime
@@ -157,14 +202,15 @@ final class RecordingOverlayController: NSObject {
         pillView.timeline.reset()
         pillView.elapsed = 0
         pillView.hasRecordingControls = onCancel != nil
-        pillView.cancelButton.action = onCancel
+        stage.cancelChip.action = onCancel
         show(.recording)
         startTimer()
     }
 
     func endCancellation() {
-        pillView.cancelButton.action = nil
+        stage.cancelChip.action = nil
         pillView.hasRecordingControls = false
+        updateLane()
     }
 
     func showCancelled() {
@@ -195,10 +241,12 @@ final class RecordingOverlayController: NSObject {
         hide()
     }
 
-    func showStatus(_ text: String) {
+    func showStatus(_ text: String, task: PillTask? = nil) {
         sketchSession = nil
         pillView.timeline.reset()
+        self.task = task ?? .dictation
         show(.status(text))
+        if task != nil { updateLane() }
     }
 
     func showProgress(_ text: String, accessibilityLabel: String, fraction: Double) {
@@ -356,10 +404,18 @@ final class RecordingOverlayController: NSObject {
             timer = nil
             recorder = nil
         }
+        lastClock = nil
         pillView.copyTitle = "Copy"
         pillView.content = content
+        if content != .meeting && content != .meetingSaving {
+            meetingState = nil
+            savingSince = nil
+        }
         layoutPanel()
+        updateLane(animated: false)
         panel.orderFrontRegardless()
+        installPointerMonitors()
+        followPointer()
     }
 
     private func hide() {
@@ -376,7 +432,12 @@ final class RecordingOverlayController: NSObject {
         isShowingTranscribing = false
         resultText = nil
         resultPNG = nil
-        pillView.setHovered(false)
+        meetingState = nil
+        savingSince = nil
+        removePointerMonitors()
+        stage.pointer(at: nil)
+        stage.showLane(notice: nil, chips: [], animated: false)
+        panel.ignoresMouseEvents = true
         panel.orderOut(nil)
         panel.alphaValue = 1
     }
@@ -404,7 +465,7 @@ final class RecordingOverlayController: NSObject {
     }
 
     private func hoverChanged() {
-        layoutPanel()
+        updateLane()
         if !pillView.hovered && dismissOnExit {
             dismissOnExit = false
             dismiss(after: 0.8)
@@ -490,7 +551,9 @@ final class RecordingOverlayController: NSObject {
             let level = recorder.isPaused ? 0 : RecordingOverlayFormat.level(forDecibels: recorder.averagePower)
             pillView.timeline.push(elapsedMs: Self.milliseconds(now - startedAt), level: Double(level))
             pillView.elapsed = now - startedAt
-        case .transcribing:
+            refreshClockWidth()
+            breathe(now)
+        case .transcribing, .meetingSaving:
             guard !reduceMotion else { return }
             pillView.spin = CGFloat(now * 5).truncatingRemainder(dividingBy: 2 * .pi)
         default:
@@ -501,6 +564,164 @@ final class RecordingOverlayController: NSObject {
             lastRedraw = now
             pillView.needsDisplay = true
         }
+    }
+
+    // MARK: Lane, light and pointer
+
+    var glowEnabled: Bool {
+        get { defaults.object(forKey: Self.glowDefaultsKey) as? Bool ?? true }
+        set {
+            defaults.set(newValue, forKey: Self.glowDefaultsKey)
+            stage.glowEnabled = newValue
+        }
+    }
+
+    /// The light for what the pill shows now.
+    var light: PillLight {
+        let drawing = pillView.timeline.isDrawing
+        switch pillView.content {
+        case .recording where drawing: return .drawing
+        case .meeting where drawing: return .meetingDrawing
+        case .meeting: return meetingState?.light ?? .meeting
+        case .recording, .transcribing:
+            return switch task {
+            case .dictation: .dictation
+            case .ask: .ask
+            case .media: .media
+            }
+        case .status where task == .media: return .media
+        default: return .calm
+        }
+    }
+
+    /// Chips and notice above the pill: ✕ for a dictation on hover, Stop for a
+    /// meeting on hover, the stop choices while a stop waits for an answer.
+    func updateLane(animated: Bool = true) {
+        var chips: [PillButton] = []
+        var notice: String?
+        switch pillView.content {
+        case .meeting:
+            if case .confirm = meetingState?.phase {
+                chips = MeetingChoice.allCases.compactMap { stage.choiceChips[$0] }
+            } else if pillView.hovered {
+                chips = [stage.stopChip]
+            }
+            notice = meetingState?.notice
+        case .recording, .transcribing:
+            if pillView.showsActions, stage.cancelChip.action != nil { chips = [stage.cancelChip] }
+            if case .recording = pillView.content { notice = pillView.recordingNotice }
+        default: break
+        }
+        let armed = meetingShown?.armed(at: ProcessInfo.processInfo.systemUptime) ?? false
+        stage.choiceChips[.finish]?.waiting = !armed
+        stage.choiceChips[.noTranscript]?.waiting = !armed
+        stage.showLane(notice: notice, chips: chips, animated: animated && !reduceMotion && panel.isVisible)
+        stage.light = light
+        if !pillView.content.records { stage.breath = 1 }
+        followPointer()
+    }
+
+    private func breathe(_ now: TimeInterval) {
+        guard !reduceMotion, let period = stage.light.breathPeriod else {
+            stage.breath = 1
+            return
+        }
+        stage.breath = CGFloat(0.85 - 0.15 * cos(2 * .pi * now / period))
+    }
+
+    /// Widens the pill when its clock text needs more room (10:00, 1:00:00).
+    private func refreshClockWidth() {
+        let clock = pillView.clockText
+        guard clock != lastClock else { return }
+        lastClock = clock
+        if PillView.width(forClock: clock) != pillView.frame.width { layoutPanel() }
+    }
+
+    /// The panel takes the pointer only over the pill and its chips; the glow
+    /// margin and the rest of the surface pass clicks through.
+    private func followPointer() {
+        guard isPresented, !dragging else { return }
+        let inside = stage.pointer(at: panel.convertPoint(fromScreen: pointerLocation()))
+        panel.ignoresMouseEvents = !inside
+    }
+
+    private func installPointerMonitors() {
+        guard pointerMonitors.isEmpty else { return }
+        let events: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged]
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: events, handler: { [weak self] _ in
+            MainActor.assumeIsolated { self?.followPointer() }
+        }) { pointerMonitors.append(global) }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: events, handler: { [weak self] event in
+            MainActor.assumeIsolated { self?.followPointer() }
+            return event
+        }) { pointerMonitors.append(local) }
+    }
+
+    private func removePointerMonitors() {
+        pointerMonitors.forEach(NSEvent.removeMonitor)
+        pointerMonitors = []
+    }
+
+    // MARK: Meeting
+
+    /// Shows a live meeting, its stop choices and Saving. Processing and idle
+    /// leave the pill: Saving holds for `savingHold`, then fades unless a
+    /// dictation claimed the pill; an interrupted meeting leaves its issue.
+    func showMeeting(_ snapshot: MeetingSnapshot, shown: MeetingConfirmShown?) {
+        meetingShown = shown
+        meetingID = snapshot.id
+        let now = ProcessInfo.processInfo.systemUptime
+        let ours = pillView.content == .meeting || pillView.content == .meetingSaving
+        guard let state = MeetingPillState(snapshot) else {
+            if ours { endMeeting(issue: snapshot.phase == .idle ? snapshot.issue : nil, now: now) }
+            return
+        }
+        if state.phase == .saving {
+            if pillView.content != .meetingSaving {
+                if !ours { pillView.timeline.reset() }
+                show(.meetingSaving)
+                savingSince = now
+                startTimer()
+            }
+        } else if pillView.content != .meeting {
+            sketchSession = nil
+            pillView.timeline.reset()
+            show(.meeting)
+        }
+        meetingState = state
+        pillView.elapsed = state.elapsed
+        if state.phase != .saving {
+            pillView.timeline.push(elapsedMs: Self.milliseconds(state.elapsed), you: state.you, other: state.other)
+            pillView.recordingNotice = state.notice
+        }
+        refreshClockWidth()
+        updateLane()
+        breathe(now)
+        if now - lastRedraw >= RecordingOverlayFormat.redrawInterval(reduceMotion: reduceMotion) {
+            lastRedraw = now
+            pillView.needsDisplay = true
+        }
+    }
+
+    private func endMeeting(issue: String?, now: TimeInterval) {
+        let remaining = max(0, (savingSince ?? now) + Self.savingHold - now)
+        meetingState = nil
+        guard let issue else {
+            dismiss(after: remaining, holdWhileHovered: false)
+            return
+        }
+        dismissWorkItem?.cancel()
+        let workItem = DispatchWorkItem { [weak self] in
+            guard let self, pillView.content == .meetingSaving || pillView.content == .meeting else { return }
+            showError(MeetingPillState.firstSentence(issue) + " · Audio kept", keepUntilClicked: true)
+        }
+        dismissWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + remaining, execute: workItem)
+    }
+
+    /// Drawings during a meeting band its strip until another session takes the pill.
+    func beginMeetingSketches(session: UInt64) {
+        sketchSession = session
     }
 
     @objc private func displayOptionsDidChange(_ notification: Notification) {
@@ -542,7 +763,7 @@ final class RecordingOverlayController: NSObject {
         )
         panel.backgroundColor = .clear
         panel.isOpaque = false
-        panel.hasShadow = true
+        panel.hasShadow = false
         panel.isFloatingPanel = true
         panel.becomesKeyOnlyIfNeeded = true
         panel.hidesOnDeactivate = false
@@ -558,7 +779,7 @@ final class RecordingOverlayController: NSObject {
         ]
         panel.animationBehavior = .none
         panel.isReleasedWhenClosed = false
-        panel.contentView = pillView
+        panel.contentView = stage
         return panel
     }
 
@@ -569,19 +790,20 @@ final class RecordingOverlayController: NSObject {
     }
 
     private func layoutPanel() {
-        let size = NSSize(width: PillView.width, height: pillView.preferredHeight)
-        panel.ignoresMouseEvents = false
         guard !dragging else { return }
-        guard let origin = position.origin(size: size, displays: PillDisplay.current,
-                                           preferredDisplayID: PillDisplay.mainID) else {
-            panel.setContentSize(size)
-            pillView.frame = NSRect(origin: .zero, size: size)
+        let base = NSSize(width: PillView.width, height: PillView.rowHeight)
+        let width = PillView.width(forClock: pillView.clockText)
+        let displays = PillDisplay.current
+        guard var origin = position.origin(size: base, displays: displays, preferredDisplayID: PillDisplay.mainID) else {
+            stage.layoutPill(width: width, laneBelow: false)
+            panel.setContentSize(stage.frame.size)
             return
         }
-        panel.setFrame(
-            NSRect(origin: origin, size: size),
-            display: true
-        )
-        pillView.frame = NSRect(origin: .zero, size: size)
+        origin.x -= (width - base.width) / 2
+        let pill = NSRect(origin: origin, size: NSSize(width: width, height: base.height))
+        stage.layoutPill(width: width, laneBelow: PillPosition.laneBelow(pill, displays: displays))
+        panel.setFrame(NSRect(origin: NSPoint(x: origin.x - PillStage.marginX, y: origin.y - PillStage.marginY),
+                              size: stage.frame.size), display: true)
+        followPointer()
     }
 }

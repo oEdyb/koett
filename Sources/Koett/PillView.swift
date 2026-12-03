@@ -13,16 +13,37 @@ enum PillContent: Equatable {
     case status(String)
     case error(String)
     case progress(text: String, fraction: Double)
+    /// A meeting that records or waits for a stop choice: two lanes and the clock.
+    case meeting
+    /// A meeting saving its audio: frozen, dimmed lanes and the frozen clock.
+    case meetingSaving
 }
 
-/// The recording pill. Every state is one 300×48 row; hover actions replace
-/// the strip inside the row instead of growing the pill.
+/// The recording pill. Every state is one 48 pt row, 300 pt wide unless its
+/// clock needs more; controls sit in chips above it (`PillStage`).
 @MainActor
 final class PillView: NSView {
     static let width: CGFloat = 300
     static let rowHeight: CGFloat = 48
     private static let stripX: CGFloat = 44
     private static let step: CGFloat = 3
+    /// The clock ends this far inside the pill, in a box that fits 10:00:05.
+    private static let clockInset: CGFloat = 16
+    private static let clockBox: CGFloat = 64
+    private static let clockGrowth: CGFloat = 64
+    /// Meeting lanes draw a side quieter than this as nothing.
+    private static let laneFloor = 0.12
+    private static let clockFont = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium)
+
+    /// The pill's width for a clock: a longer clock widens the pill by the
+    /// difference from 0:00, so the strip and the gap to the clock stay put.
+    static func width(forClock text: String?) -> CGFloat {
+        guard let text else { return width }
+        func measure(_ value: String) -> CGFloat {
+            ceil(NSAttributedString(string: value, attributes: [.font: clockFont]).size().width)
+        }
+        return width + min(clockGrowth, max(0, measure(text) - measure("0:00")))
+    }
 
     var content = PillContent.status("") {
         didSet {
@@ -41,6 +62,10 @@ final class PillView: NSView {
     var hasRecordingControls = false {
         didSet { refreshControls() }
     }
+    /// The mode's rim; the stage draws the matching light around the pill.
+    var light = PillLight.calm {
+        didSet { if light != oldValue { needsDisplay = true } }
+    }
     /// The state being morphed away from, drawn underneath at `1 - morph`.
     var morphFrom: PillContent? {
         didSet { needsDisplay = true }
@@ -57,17 +82,15 @@ final class PillView: NSView {
     /// A click on the pill body (not a button) of a result or error.
     var onDismiss: (() -> Void)?
 
-    let cancelButton = PillButton(title: "Cancel", style: .cancel)
     let pasteButton = PillButton(title: "Paste")
     let copyButton = PillButton(title: "Copy")
     let statusElement = NSView()
-    private var trackingArea: NSTrackingArea?
     var onDrag: ((NSPoint) -> Void)?
     var onDragEnd: (() -> Void)?
     private var dragStart: NSPoint?
     private var dragOrigin: NSPoint?
     private var dragged = false
-    private var buttons: [PillButton] { [cancelButton, pasteButton, copyButton] }
+    var buttons: [PillButton] { [pasteButton, copyButton] }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -87,7 +110,7 @@ final class PillView: NSView {
     override var isOpaque: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    /// True while the cancel icon occupies the timer slot.
+    /// True while the Cancel chip shows above the pill.
     var showsActions: Bool {
         switch content {
         case .recording, .transcribing: hasRecordingControls && hovered
@@ -99,8 +122,16 @@ final class PillView: NSView {
         switch content {
         case .recording, .transcribing: hasRecordingControls
         case .done, .copied, .partial, .notPasted, .media, .error: true
-        case .cancelled: true
-        case .status, .progress: false
+        case .cancelled, .meeting: true
+        case .status, .progress, .meetingSaving: false
+        }
+    }
+
+    /// The clock this row shows, if any; it sets the pill's width.
+    var clockText: String? {
+        switch content {
+        case .recording, .meeting, .meetingSaving: RecordingOverlayFormat.elapsedTime(elapsed)
+        default: nil
         }
     }
 
@@ -132,8 +163,6 @@ final class PillView: NSView {
         needsDisplay = true
     }
 
-    override func mouseEntered(with event: NSEvent) { setHovered(true) }
-    override func mouseExited(with event: NSEvent) { setHovered(false) }
     override func hitTest(_ point: NSPoint) -> NSView? {
         let hit = super.hitTest(point)
         return hit === statusElement ? self : hit
@@ -168,37 +197,20 @@ final class PillView: NSView {
         }
     }
 
-    override func updateTrackingAreas() {
-        if let trackingArea { removeTrackingArea(trackingArea) }
-        let area = NSTrackingArea(
-            rect: .zero,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-            owner: self
-        )
-        addTrackingArea(area)
-        trackingArea = area
-        super.updateTrackingAreas()
-    }
-
     private var palette: PillPalette { PillPalette.resolve(effectiveAppearance) }
 
     // MARK: Controls
 
     private func refreshControls() {
-        let actions = showsActions
-        let recording = if case .recording = content { true } else { false }
-        let transcribing = if case .transcribing = content { true } else { false }
         let resultRow = switch content {
         case .done, .media: true
         default: false
         }
-        cancelButton.isHidden = !(actions && (recording || transcribing))
         pasteButton.isHidden = content != .notPasted
         copyButton.isHidden = !(resultRow || content == .notPasted)
         copyButton.opacity = morphFrom == nil ? 1 : morph
 
         let y = (Self.rowHeight - PillButton.height) / 2
-        cancelButton.frame = NSRect(x: bounds.width - 42, y: y, width: PillButton.height, height: PillButton.height)
         var right = bounds.width - 11
         for button in [copyButton, pasteButton] where !button.isHidden {
             let width = button.fittingWidth
@@ -249,6 +261,8 @@ final class PillView: NSView {
         case .notPasted: staticText("Copy failed · Text saved")
         case .status(let text), .error(let text): staticText(text)
         case .progress(let text, let fraction): progress(text, fraction)
+        case .meeting: staticText(["Meeting recording", recordingNotice].compactMap { $0 }.joined(separator: " · "))
+        case .meetingSaving: staticText("Saving meeting")
         }
     }
 
@@ -259,14 +273,10 @@ final class PillView: NSView {
         let pill = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 23, yRadius: 23)
         palette.background.setFill()
         pill.fill()
-        let drawing = timeline.isDrawing && { if case .recording = content { true } else { false } }()
-        if drawing {
-            palette.accent.setStroke()
-            pill.lineWidth = 2
-        } else {
-            palette.stroke.setStroke()
-            pill.lineWidth = 1
-        }
+        let drawing = timeline.isDrawing && content.records
+        let rim = palette.rim(light)
+        rim.color.setStroke()
+        pill.lineWidth = rim.width
         pill.stroke()
 
         if let morphFrom, morph < 1 {
@@ -286,8 +296,7 @@ final class PillView: NSView {
         drawGlyph(content, cy: cy, palette: palette, drawing: drawing)
         context.translateBy(x: shift, y: 0)
         let stripContent = switch content {
-        case .recording: !timeline.isEmpty && recordingNotice == nil
-        case .transcribing: !timeline.isEmpty
+        case .recording, .transcribing, .meeting, .meetingSaving: !timeline.isEmpty
         default: false
         }
         if stripContent {
@@ -304,7 +313,7 @@ final class PillView: NSView {
         path.lineCapStyle = .round
         path.lineJoinStyle = .round
         switch content {
-        case .recording where drawing:
+        case .recording where drawing, .meeting where drawing:
             path.lineWidth = 1.8
             path.move(to: NSPoint(x: 18, y: cy - 6))
             path.line(to: NSPoint(x: 19, y: cy - 2))
@@ -313,9 +322,12 @@ final class PillView: NSView {
             path.line(to: NSPoint(x: 21.5, y: cy - 4.5))
             path.close()
             path.stroke()
+        case .meeting:
+            palette.meeting.setFill()
+            NSBezierPath(ovalIn: NSRect(x: 19, y: cy - 4, width: 8, height: 8)).fill()
         case .recording, .cancelled, .status, .progress:
             NSBezierPath(ovalIn: NSRect(x: 19, y: cy - 4, width: 8, height: 8)).fill()
-        case .transcribing:
+        case .transcribing, .meetingSaving:
             let ring = NSBezierPath(ovalIn: NSRect(x: 17, y: cy - 6, width: 12, height: 12))
             ring.lineWidth = 2
             palette.dim.setStroke()
@@ -325,7 +337,7 @@ final class PillView: NSView {
             arc.lineCapStyle = .round
             let start = -spin * 180 / .pi
             arc.appendArc(withCenter: NSPoint(x: 23, y: cy), radius: 6, startAngle: start, endAngle: start - 92, clockwise: true)
-            palette.accent.setStroke()
+            (content == .meetingSaving ? palette.meeting : palette.accent).setStroke()
             arc.stroke()
         case .notPasted, .error:
             path.lineWidth = 1.8
@@ -349,7 +361,11 @@ final class PillView: NSView {
     }
 
     private func drawStrip(_ content: PillContent, cy: CGFloat, palette: PillPalette) {
-        let transcribing = if case .transcribing = content { true } else { false }
+        let transcribing = switch content {
+        case .transcribing, .meetingSaving: true
+        default: false
+        }
+        let lanes = content == .meeting || content == .meetingSaving
         func x(_ unit: Double) -> CGFloat { Self.stripX + CGFloat(unit) * Self.step }
         let bands = timeline.sketches.compactMap { sketch in timeline.band(of: sketch).map { (sketch, $0) } }
         for (sketch, band) in bands {
@@ -367,6 +383,10 @@ final class PillView: NSView {
         for bar in timeline.bars() {
             let alpha = CGFloat(min(1, max(0, (bar.x + 1) / fade)))
             let left = x(bar.x)
+            if lanes {
+                drawLanes(bar.column, left: left, cy: cy, alpha: alpha, dim: transcribing, palette: palette)
+                continue
+            }
             guard let level = bar.level, level >= PillTimeline.silentLevel else {
                 palette.dim.withAlphaComponent(palette.dim.alphaComponent * alpha).setFill()
                 NSBezierPath(roundedRect: NSRect(x: left, y: cy - 1, width: 2, height: 2), xRadius: 1, yRadius: 1).fill()
@@ -396,20 +416,43 @@ final class PillView: NSView {
         }
     }
 
+    /// You above the centre line, the other side below it in the meeting colour;
+    /// a reconnecting side leaves an amber dot on its side of the line.
+    private func drawLanes(
+        _ column: PillTimeline.Column?, left: CGFloat, cy: CGFloat, alpha: CGFloat, dim: Bool, palette: PillPalette
+    ) {
+        func fill(_ color: NSColor, _ rect: NSRect) {
+            color.withAlphaComponent(color.alphaComponent * alpha).setFill()
+            NSBezierPath(roundedRect: rect, xRadius: 1, yRadius: 1).fill()
+        }
+        let silence = NSRect(x: left, y: cy - 1, width: 2, height: 2)
+        guard let column else { return fill(palette.dim, silence) }
+        let you = !column.lostYou && column.you >= Self.laneFloor ? column.you : nil
+        let other = !column.lostOther && column.other >= Self.laneFloor ? column.other : nil
+        if let you {
+            let height = 2.5 + CGFloat(you) * 15
+            fill(dim ? palette.dim : palette.bar, NSRect(x: left, y: cy + 0.75, width: 2, height: height))
+        }
+        if let other {
+            let height = 2.5 + CGFloat(other) * 15
+            fill(dim ? palette.dim : palette.meeting.withAlphaComponent(0.95),
+                 NSRect(x: left, y: cy - 0.75 - height, width: 2, height: height))
+        }
+        if column.lostYou { fill(palette.amber.withAlphaComponent(0.75), NSRect(x: left, y: cy + 2.5, width: 2, height: 2)) }
+        if column.lostOther { fill(palette.amber.withAlphaComponent(0.75), NSRect(x: left, y: cy - 4.5, width: 2, height: 2)) }
+        if you == nil && other == nil && !column.lostYou && !column.lostOther { fill(palette.dim, silence) }
+    }
+
     private func drawRowText(_ content: PillContent, palette: PillPalette, hasStrip: Bool) {
         let height = Self.rowHeight
-        let clockRect = NSRect(x: 238, y: 0, width: 46, height: height)
-        let textRect = NSRect(x: 40, y: 0, width: 246, height: height)
+        let clockRect = NSRect(x: bounds.width - Self.clockInset - Self.clockBox, y: 0, width: Self.clockBox, height: height)
+        let textRect = NSRect(x: 40, y: 0, width: bounds.width - 54, height: height)
         let resultRect = NSRect(x: 44, y: 0, width: max(0, textRight - 44), height: height)
         switch content {
-        case .recording:
-            if let recordingNotice {
-                drawText(recordingNotice, in: NSRect(x: 44, y: 0, width: 180, height: height), alignment: .left, color: palette.text)
-            }
-            if !showsActions {
-                drawText(RecordingOverlayFormat.elapsedTime(elapsed), in: clockRect, alignment: .right, monospaced: true, color: palette.text)
-            }
-        case .transcribing(let fraction?) where hasStrip && !showsActions:
+        case .recording, .meeting, .meetingSaving:
+            drawText(RecordingOverlayFormat.elapsedTime(elapsed), in: clockRect, alignment: .right, monospaced: true,
+                     color: content == .meetingSaving ? palette.text.withAlphaComponent(0.62) : palette.text)
+        case .transcribing(let fraction?) where hasStrip:
             drawText("\(Int((fraction * 100).rounded()))%", in: clockRect, alignment: .right, monospaced: true, color: palette.text.withAlphaComponent(0.62))
         case .transcribing where !hasStrip:
             drawText("Transcribing…", in: textRect, alignment: .left, color: palette.text)
@@ -467,4 +510,9 @@ final class PillView: NSView {
         let height = string.size().height
         string.draw(in: NSRect(x: rect.minX, y: rect.midY - height / 2, width: rect.width, height: height))
     }
+}
+
+extension PillContent {
+    /// Audio is being captured in this row.
+    var records: Bool { self == .recording || self == .meeting }
 }

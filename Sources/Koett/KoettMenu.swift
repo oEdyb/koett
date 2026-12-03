@@ -12,6 +12,8 @@ extension KoettController {
         menu.addItem(historyItem)
         menu.addItem(menuItem(title: "Dictionary…", action: #selector(openDictionary), selected: false))
         menu.addItem(.separator())
+        addMeetingMenu(to: menu)
+        menu.addItem(.separator())
         if isPreparing {
             let item = NSMenuItem(
                 title: setupStatus.menuTitle,
@@ -102,6 +104,7 @@ extension KoettController {
         pauseMedia.isEnabled = state == .ready
         pauseMedia.toolTip = "Pauses visible Music, Spotify, VLC, QuickTime and YouTube controls using existing Accessibility access. Unsupported or paused players stay untouched. Resume playback manually."
         menu.addItem(pauseMedia)
+        menu.addItem(pillGlowMenuItem())
 
         let formattingMode = s1MiniEnabled ? "S1-mini" : "Raw"
         let formattingItem = menuItem(
@@ -142,6 +145,7 @@ extension KoettController {
         )
         mediaShortcutItem.isEnabled = state == .ready
         menu.addItem(mediaShortcutItem)
+        menu.addItem(meetingShortcutMenuItem())
         for (title, action) in [("Transcribe Media File…", #selector(transcribeMediaFile)),
                                 ("Transcribe Media URL…", #selector(transcribeMediaURL))] {
             let item = menuItem(title: title, action: action, selected: false)
@@ -172,6 +176,7 @@ extension KoettController {
             action: #selector(openMediaTranscripts),
             selected: false
         ))
+        menu.addItem(meetingNotesMenuItem())
         menu.addItem(.separator())
         if let latestOutcome = recordingOverlay.latestOutcome {
             let latestItem = NSMenuItem(

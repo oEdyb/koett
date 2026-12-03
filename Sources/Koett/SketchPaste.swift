@@ -9,9 +9,10 @@ import Synchronization
 enum SketchPaste {
     static let readTimeout: Duration = .milliseconds(1_500)
     static let afterRead: Duration = .milliseconds(160)
-    /// T3 Code finishes preparing an image attachment within about 250 ms even under load;
-    /// a text pasted while that runs can be wiped by the editor reset that ends it.
-    static let drawingSettle: Duration = .seconds(1)
+    /// Gap from the target reading the drawing to the text key. Contact sheets are capped at
+    /// 1600 px, where T3 Code attaches the image well within 250 ms even under load; a text
+    /// pasted while that runs can be wiped by the editor reset that ends it. Linux uses 250 ms too.
+    static let drawingSettle: Duration = .milliseconds(250)
     /// nspasteboard.org's marker for data that is about to be replaced.
     static let transientType = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
 

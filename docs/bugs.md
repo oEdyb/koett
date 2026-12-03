@@ -383,3 +383,10 @@ removed: on Linux Wayland fallback, the drawing stays untouched on the clipboard
 its pipe closes, then text clipboard offer, `PasteGate` and virtual-keyboard setup overlap with the
 remaining budget up to 250 ms (re-checking ownership, focus and modifiers right before posting).
 X11 keeps one 350 ms wait. The Mac and Windows keep 1 s until the same change is measured there.
+
+## 2026-12-03: drawing paste waited 1 s before the spoken text on macOS
+
+The Mac still waited `SketchPaste.drawingSettle` (1 s) between the target reading the drawing and
+the text key, so the gap was noticeable. That was its only stacked wait: `PasteCoordinator.prepare`
+pauses only while a modifier is held. The 1600 px contact-sheet cap and the T3 Code timing above
+apply to the Mac too, so `drawingSettle` is now 250 ms, the same as Linux. Windows keeps 1 s.
