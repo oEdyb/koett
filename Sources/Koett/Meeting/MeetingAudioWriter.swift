@@ -48,7 +48,7 @@ final class MeetingAudioWriter: @unchecked Sendable {
         }
     }
 
-    func finish(_ intent: MeetingIntent) async throws {
+    func finish(_ intent: MeetingIntent, markIssues: [String] = []) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             queue.async {
                 self.timer.cancel()
@@ -61,7 +61,7 @@ final class MeetingAudioWriter: @unchecked Sendable {
                         let seal = $0.journal.seal
                         return MeetingTrackSeal(validBytes: seal.validBytes, capturedUntil: min(seal.capturedUntil, intent.cutoff))
                     }
-                    let seal = MeetingSeal(intent: intent, tracks: seals)
+                    let seal = MeetingSeal(intent: intent, tracks: seals, markIssues: markIssues)
                     try MeetingBundle.write(seal, "seal.json", in: self.directory)
                 })
             }

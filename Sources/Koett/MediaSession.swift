@@ -28,7 +28,7 @@ extension KoettController {
         guard canStartSession else { return }
         if AssistantAvailability.isEnabled { assistantSpeech.stop() }
         state = .media
-        recordingOverlay.showStatus("Fetching audio…")
+        recordingOverlay.showStatus("Fetching audio…", task: .media)
         Task { @MainActor [weak self] in await self?.transcribeMedia(load: load) }
     }
 
@@ -37,7 +37,7 @@ extension KoettController {
         do {
             let download = try await load()
             do {
-                recordingOverlay.showStatus("Transcribing locally…")
+                recordingOverlay.showStatus("Transcribing locally…", task: .media)
                 let decoderLayers = await manager.decoderLayerCount
                 var decoderState = TdtDecoderState.make(decoderLayers: decoderLayers)
                 let result = try await manager.transcribe(

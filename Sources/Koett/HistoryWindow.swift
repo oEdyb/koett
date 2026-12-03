@@ -5,10 +5,11 @@ import UniformTypeIdentifiers
 @MainActor
 final class HistoryWindowController {
     let model: HistoryModel
-    private let window: NSWindow
+    let window: NSWindow
 
-    init(store: TranscriptStore, dictionary: DictionaryStore, record: @escaping @MainActor () -> Void) {
-        model = HistoryModel(store: store)
+    init(store: TranscriptStore, dictionary: DictionaryStore, meetingRoot: URL? = nil,
+         record: @escaping @MainActor () -> Void) {
+        model = HistoryModel(store: store, meetingRoot: meetingRoot)
         window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 960, height: 680),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -110,9 +111,14 @@ private struct HistoryView: View {
                 List(selection: Binding(get: { model.selectedID }, set: { model.select($0) })) {
                     ForEach(model.rows) { row in
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(row.createdAtMS == 0 ? "Unknown date" : row.date.formatted(date: .abbreviated, time: .shortened))
-                                .font(.caption).foregroundStyle(.secondary)
-                            Text(row.preview.isEmpty ? "Empty cleaned transcript" : row.preview)
+                            HStack(spacing: 4) {
+                                if row.meetingID != nil {
+                                    Image(systemName: "person.2.fill").accessibilityLabel("Meeting")
+                                }
+                                Text(row.createdAtMS == 0 ? "Unknown date" : row.date.formatted(date: .abbreviated, time: .shortened))
+                            }
+                            .font(.caption).foregroundStyle(.secondary)
+                            Text(row.listPreview.isEmpty ? "Empty cleaned transcript" : row.listPreview)
                                 .lineLimit(2)
                         }
                         .padding(.vertical, 6)
@@ -152,14 +158,18 @@ private struct HistoryView: View {
                             Button("Markdown…") { export(transcript, markdown: true) }
                         } label: { Label("Export", systemImage: "square.and.arrow.up") }
                         .menuStyle(.borderlessButton).fixedSize()
-                        Button("Fix a Word…", systemImage: "character.cursor.ibeam") { fixing = transcript }
-                            .disabled(transcript.id.hasPrefix("archive-") || transcript.text.isEmpty)
+                        if let meeting = HistorySummary.meetingID(transcript.id) {
+                            Button("Open Note", systemImage: "doc.text") { openNote(meeting) }
+                        } else {
+                            Button("Fix a Word…", systemImage: "character.cursor.ibeam") { fixing = transcript }
+                                .disabled(transcript.id.hasPrefix("archive-") || transcript.text.isEmpty)
+                        }
                     }
                 }.padding(20)
                 Divider()
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
-                        Text(transcript.text.isEmpty ? "Empty cleaned transcript" : transcript.text)
+                        Text(Self.body(transcript))
                             .font(.system(size: 16)).textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         if let raw = transcript.rawText {
@@ -196,6 +206,23 @@ private struct HistoryView: View {
                 copied = false
             }
         } else { actionError = "Could not copy transcript. Try Export." }
+    }
+
+    /// A meeting note shows its speakers in bold; other transcripts stay plain text.
+    private static func body(_ transcript: TranscriptRecord) -> AttributedString {
+        guard !transcript.text.isEmpty else { return AttributedString("Empty cleaned transcript") }
+        guard HistorySummary.meetingID(transcript.id) != nil else { return AttributedString(transcript.text) }
+        let note = transcript.text.hasPrefix("# Meeting\n") ? String(transcript.text.dropFirst("# Meeting\n".count)) : transcript.text
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        return (try? AttributedString(markdown: note.trimmingCharacters(in: .newlines), options: options))
+            ?? AttributedString(transcript.text)
+    }
+
+    private func openNote(_ meeting: UUID) {
+        Task { @MainActor in
+            do { NSWorkspace.shared.open(try await model.meetingNote(meeting)) }
+            catch { actionError = error.localizedDescription }
+        }
     }
 
     private func export(_ transcript: TranscriptRecord, markdown: Bool) {

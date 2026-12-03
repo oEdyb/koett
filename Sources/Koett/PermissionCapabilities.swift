@@ -23,6 +23,8 @@ enum PermissionCapabilities {
             ) else { return false }
             CFMachPortInvalidate(tap)
             return true
+        case .systemAudio:
+            return UserDefaults.standard.bool(forKey: PermissionKind.systemAudioVerifiedKey)
         case .screenRecording:
             do {
                 let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
