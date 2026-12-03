@@ -58,9 +58,11 @@ final class PermissionsWindowController: NSObject, NSWindowDelegate {
         window.title = "Koett Permissions"
         window.level = .normal
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: PermissionsView(model: model) { [weak self] in
+        let content = NSHostingView(rootView: PermissionsView(model: model) { [weak self] in
             self?.window.close()
         })
+        window.contentView = content
+        window.setContentSize(content.fittingSize)
         window.delegate = self
         window.center()
     }

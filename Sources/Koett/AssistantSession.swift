@@ -52,7 +52,7 @@ extension KoettController {
                 try await ScreenContextCapture.captureJPEG(displayID: displayID)
             }
             state = .assistantRecording
-            recordingOverlay.start(recorder: newRecorder)
+            recordingOverlay.start(recorder: newRecorder, task: .ask)
             assistantPanel.showListening(on: displayID)
             play(startSound)
             rebuildMenu()

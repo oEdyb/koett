@@ -34,7 +34,7 @@ extension KoettController {
         menu.addItem(lock)
         let undo = menuItem(title: "Undo Last Drawing", action: #selector(undoLastDrawing), selected: false)
         undo.tag = Self.sketchUndoTag
-        undo.isEnabled = state == .recording && sketchOverlay.canUndo
+        undo.isEnabled = sketchesLive && sketchOverlay.canUndo
         menu.addItem(undo)
         let context = menuItem(title: "Include Page Details in Pins", action: #selector(togglePinContext),
                                selected: microphoneDefaults.object(forKey: "pinContext") as? Bool ?? true)
@@ -69,8 +69,11 @@ extension KoettController {
         return root
     }
 
+    /// A dictation or a meeting owns the sketch overlay now.
+    var sketchesLive: Bool { state == .recording || meetingUI.sketchMeeting != nil }
+
     @objc func undoLastDrawing() {
-        guard state == .recording else { return }
+        guard sketchesLive else { return }
         sketchOverlay.undoLast()
     }
 
@@ -139,7 +142,7 @@ extension KoettController {
 
     func refreshSketchPasteChordItem(in menu: NSMenu) {
         let draw = menu.items.first { $0.submenu?.title == "Draw on Screen" }?.submenu
-        draw?.item(withTag: Self.sketchUndoTag)?.isEnabled = state == .recording && sketchOverlay.canUndo
+        draw?.item(withTag: Self.sketchUndoTag)?.isEnabled = sketchesLive && sketchOverlay.canUndo
         if let lock = draw?.item(withTag: Self.drawLockTag) {
             lock.title = drawLockMenuTitle
             lock.state = sketchOverlay.isLocked ? .on : .off

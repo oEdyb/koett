@@ -48,6 +48,15 @@ struct PillPosition {
         return point
     }
 
+    /// True when the chip lane would not fit above the pill on its display.
+    static func laneBelow(_ pill: NSRect, displays: [PillDisplay]) -> Bool {
+        let center = NSPoint(x: pill.midX, y: pill.midY)
+        guard let display = displays.first(where: { NSPointInRect(center, $0.visibleFrame) }) ?? displays.first else {
+            return false
+        }
+        return pill.maxY + PillStage.laneGap + PillStage.laneHeight > display.visibleFrame.maxY
+    }
+
     private func clamp(_ point: NSPoint, size: NSSize, to frame: NSRect) -> NSPoint {
         NSPoint(x: min(max(point.x, frame.minX), max(frame.minX, frame.maxX - size.width)),
                 y: min(max(point.y, frame.minY), max(frame.minY, frame.maxY - size.height)))

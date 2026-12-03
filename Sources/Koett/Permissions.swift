@@ -3,17 +3,22 @@ import AVFoundation
 
 /// The macOS privacy permissions Koett uses. Input Monitoring is not listed:
 /// the shortcut's event tap and the draw key's modifier monitors run on
-/// Accessibility alone.
+/// Accessibility alone. macOS offers no status query for System Audio
+/// Recording, so it counts as allowed once a meeting has received system sound.
 enum PermissionKind: String, CaseIterable, Sendable {
     case microphone
     case accessibility
     case screenRecording
+    case systemAudio
+
+    static let systemAudioVerifiedKey = "systemAudioVerified"
 
     var title: String {
         switch self {
         case .microphone: "Microphone"
         case .accessibility: "Accessibility"
         case .screenRecording: "Screen Recording"
+        case .systemAudio: "System Audio"
         }
     }
 
@@ -22,6 +27,7 @@ enum PermissionKind: String, CaseIterable, Sendable {
         case .microphone: "To hear you"
         case .accessibility: "For shortcuts and pasting"
         case .screenRecording: "For drawing and pins"
+        case .systemAudio: "For meetings"
         }
     }
 
@@ -30,17 +36,19 @@ enum PermissionKind: String, CaseIterable, Sendable {
         case .microphone: "mic"
         case .accessibility: "keyboard"
         case .screenRecording: "rectangle.dashed"
+        case .systemAudio: "speaker.wave.2"
         }
     }
 
     /// Dictation cannot start without these.
-    var isRequired: Bool { self != .screenRecording }
+    var isRequired: Bool { self == .microphone || self == .accessibility }
 
     var settingsURL: URL {
         let pane = switch self {
         case .microphone: "Privacy_Microphone"
         case .accessibility: "Privacy_Accessibility"
         case .screenRecording: "Privacy_ScreenCapture"
+        case .systemAudio: "Privacy_AudioCapture"
         }
         return URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)")!
     }
@@ -84,7 +92,7 @@ struct PermissionRow: Equatable, Sendable {
             default:
                 return PermissionRow(kind: kind, allowed: false, action: .openSettings, offersRelaunch: false)
             }
-        case .accessibility, .screenRecording:
+        case .accessibility, .screenRecording, .systemAudio:
             guard !granted else {
                 return PermissionRow(kind: kind, allowed: true, action: nil, offersRelaunch: false)
             }
@@ -125,6 +133,7 @@ final class PermissionCenter {
         case .microphone: AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         case .accessibility: AXIsProcessTrusted()
         case .screenRecording: CGPreflightScreenCaptureAccess()
+        case .systemAudio: defaults.bool(forKey: PermissionKind.systemAudioVerifiedKey)
         }
     }
 
@@ -157,10 +166,22 @@ final class PermissionCenter {
             _ = AXIsProcessTrustedWithOptions(options)
         case (.allow, .screenRecording):
             if !CGRequestScreenCaptureAccess() { NSWorkspace.shared.open(kind.settingsURL) }
+        case (.allow, .systemAudio):
+            requestSystemAudio()
         case (.openSettings, _):
             NSWorkspace.shared.open(kind.settingsURL)
         case (.check, _): break // PermissionsModel owns the async check.
         }
+    }
+
+    /// macOS asks for System Audio Recording the first time a tap records, so
+    /// a one-second silent tap shows the prompt; nothing it hears is kept.
+    private func requestSystemAudio() {
+        guard let source = try? MeetingSystemAudio() else {
+            NSWorkspace.shared.open(PermissionKind.systemAudio.settingsURL)
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { source.stop() }
     }
 
     /// Flags authorize attempting a check, but only the real API result marks it ready.

@@ -99,9 +99,13 @@ final class DictationLifecycleTests: XCTestCase {
             controller.recordingOverlay.start(recorder: try XCTUnwrap(controller.recorder),
                 onCancel: { controller.cancelDictation() })
             if afterStop { controller.stopRecording(releaseEventTimestamp: ProcessInfo.processInfo.systemUptime) }
-            controller.recordingOverlay.pillView.setHovered(true)
-            XCTAssertFalse(controller.recordingOverlay.pillView.cancelButton.isHidden)
-            XCTAssertTrue(controller.recordingOverlay.pillView.cancelButton.accessibilityPerformPress())
+            let overlay = controller.recordingOverlay
+            let pill = NSPoint(x: overlay.stage.pillFrame.midX, y: overlay.stage.pillFrame.midY)
+            let screen = overlay.stage.window?.convertPoint(toScreen: pill) ?? pill
+            overlay.pointerLocation = { screen }
+            overlay.stage.pointer(at: pill)
+            XCTAssertFalse(controller.recordingOverlay.stage.cancelChip.isHidden)
+            XCTAssertTrue(controller.recordingOverlay.stage.cancelChip.accessibilityPerformPress())
             XCTAssertNil(controller.activeDictationID)
             XCTAssertEqual(controller.recordingOverlay.pillView.content, .cancelled)
             for _ in 0..<300 where controller.state != .ready { try await Task.sleep(for: .milliseconds(10)) }
@@ -176,10 +180,10 @@ final class DictationLifecycleTests: XCTestCase {
         XCTAssertEqual(controller.activeDictationID, second, "a stale Cancel does not touch the next dictation")
         XCTAssertTrue(controller.escapeMonitor.isActive)
         controller.recordingOverlay.pillView.hasRecordingControls = true
-        controller.recordingOverlay.pillView.cancelButton.action = { XCTFail("Delivery has already begun") }
+        controller.recordingOverlay.stage.cancelChip.action = { XCTFail("Delivery has already begun") }
         XCTAssertTrue(controller.claimDelivery(second))
         XCTAssertFalse(controller.recordingOverlay.pillView.hasRecordingControls)
-        XCTAssertNil(controller.recordingOverlay.pillView.cancelButton.action)
+        XCTAssertNil(controller.recordingOverlay.stage.cancelChip.action)
         XCTAssertFalse(controller.escapeMonitor.isActive, "Esc stops applying once delivery starts")
         controller.cancelDictation()
         XCTAssertFalse(controller.claimDelivery(second))

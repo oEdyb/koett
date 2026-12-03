@@ -223,19 +223,42 @@ in `docs/decisions.md`.
 ### Shape
 
 - **One row, always.** Every state is a 300×48 capsule (radius 23). Nothing ever
-  grows taller. Hover actions, results, Not pasted and errors all fit inside
-  that row. A taller pill read as "goes big" and was rejected.
+  grows taller. Results, Not pasted and errors fit inside that row. A taller
+  pill read as "goes big" and was rejected.
 - **Fixed width from the first frame.** The level strip spans its full width
   (64 columns, 3 px pitch, 2 px bars) on the very first sample; time before the
-  start draws as dim silence dots. The pill never gets longer as you talk.
+  start draws as dim silence dots. The pill never gets longer as you talk. The
+  clock reads `m:ss`, then `h:mm:ss` from one hour; a clock wider than `0:00`
+  widens the pill by exactly the measured difference (at most 64 pt) around its
+  centre, so the strip and the gap to the clock stay put.
+- **Controls are chips above the pill.** Cancel (✕) for a dictation and Stop
+  for a meeting appear on hover in a lane 8 pt above the pill (below it when the
+  pill hugs the top of the screen). The pill, each shown chip and the gap
+  between them form one hover region; the glow margin and the rest of the panel
+  pass clicks through. A notice (amber dot) shares the lane on the left.
+- **One panel, one surface.** The nonactivating panel is the pill plus 32 pt
+  and 48 pt margins for its drop shadow, its light and the lane. The light is a
+  centred, faint two-layer glow (6 and 14 pt blur) drawn over the drop shadow and
+  only outside the face, one colour per mode: cyan dictation, violet Ask, green
+  media, red drawing, indigo meeting, red into indigo for drawing in a meeting,
+  amber for live problems, fainter indigo while a stop waits for an answer. It
+  breathes while audio is captured unless Reduce Motion is on. The **Pill Glow**
+  menu setting (default on) turns it off; the rim still shows the mode.
 - **The strip is a rolling window, not a whole-dictation overview.** Mac: the
   last 9.6 s, as 64 columns of 150 ms. The newest audio enters at the right
   edge; columns slide left by elapsed time, with sub-column precision, and fade
   out over the left six columns. Nothing is ever re-binned, so 0:05 and 20:00
   look the same, and memory stays at 66 columns.
 - **Fixed slots in the row:** glyph centered at x = 23; strip from x = 44 to
-  236; clock right-aligned in 238–284. While hovered, the Cancel X replaces only
-  this clock slot. The strip, glyph, panel size and position stay unchanged.
+  236; clock right-aligned 16 pt inside the right edge. Hover never changes the
+  row: glyph, strip, clock, panel size and position stay put.
+- **Meetings draw two voices.** You above the centre line, Other in indigo
+  below it, each from its track's real level. A reconnecting side draws flat
+  with amber dots and says so in the lane and to VoiceOver. Stop shows
+  Finish / No transcript / Continue as chips; Finish and No transcript arm 500 ms
+  after a new stop token shows and answer only the token on screen when the
+  press began. Saving freezes the clock, dims the strip and holds at least
+  1.2 s and through sealing, then fades unless a dictation claims the pill.
 - **Light and dark follow the system.** Use the shared palette
   (`PillPalette` / Linux `DARK`/`LIGHT`); coral is the only accent.
 
@@ -244,7 +267,7 @@ in `docs/decisions.md`.
 | State | Row content | Leaves |
 | --- | --- | --- |
 | Recording | coral dot (pen while drawing), strip, `m:ss` | on stop or Cancel |
-| Hover while recording or transcribing | the strip stays visible; one Cancel X replaces the timer/progress slot when cancellation is available | when the pointer leaves |
+| Hover while recording or transcribing | the row is unchanged; a ✕ chip shows above the pill when cancellation is available | when the pointer leaves the pill and chip |
 | Transcribing | spinner, frozen dimmed strip, `NN%` only when the engine reports real progress | on result, error or Cancel |
 | Cancelled | same-size in-place confirmation; no retained recording or delivered text | 1.75 s, including while hovered |
 | Done | 5-bar coral mark, one-line preview, **Copy** on the right | 1.75 s, held while hovered |
@@ -284,9 +307,10 @@ after paste has begun.
 ### How a pill change is verified
 
 1. Render every state off-screen in dark and light with
-   `KOETT_PILL_SNAPSHOT_DIR="$HOME/.cache/koett-pill" swift test --filter PillSnapshotTests` (Mac),
-   so the user's screen is never driven. Include recording at **0:05, 1:00, 5:00 and
-   20:00**, hover, drawing, transcribing, Cancelled, Done, Not pasted and error.
+   `KOETT_PILL_SNAPSHOT_DIR="$HOME/.cache/koett-pill" swift test --filter 'PillSnapshotTests|MeetingScreensSnapshotTests'` (Mac),
+   so the user's screen is never driven. It renders every mode through the
+   overlay controller in dark and light with the glow on and off, writes
+   `mac-contact-sheet.png`, and renders History and Permissions with a meeting.
 2. Render the morph at t = 0, 0.25, 0.5, 0.75 and 1, and look at the frames
    stacked. A frame where two glyphs or texts fight is a bug.
 3. Look at every PNG before claiming done; keep them in a private cache outside the tracked tree and in

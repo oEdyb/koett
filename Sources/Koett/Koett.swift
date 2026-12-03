@@ -32,6 +32,7 @@ final class KoettController: NSObject {
         record: { [weak self] in self?.pasteDiagnostics.record($0) }
     )
     lazy var meeting = makeMeetingController()
+    let meetingUI = MeetingUIState()
     var controlRequested = false
     var controlServer: LocalControlServer?
     var automaticPasteTarget: PasteTarget?
@@ -138,7 +139,7 @@ final class KoettController: NSObject {
     var statusItem: NSStatusItem?
     var isPreparing = false
     var isRelaunching = false
-    private var isCapturingShortcut = false
+    var isCapturingShortcut = false
     var startupErrorMessage: String?
     var startupErrorCode: StartupErrorCode?
     var setupStatus = SetupStatus.checkingMicrophone
@@ -720,7 +721,8 @@ final class KoettController: NSObject {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             if historyWindow == nil {
-                historyWindow = HistoryWindowController(store: transcriptStore, dictionary: dictionaryStore) { [weak self] in
+                historyWindow = HistoryWindowController(store: transcriptStore, dictionary: dictionaryStore,
+                                                        meetingRoot: meeting.root) { [weak self] in
                     guard let self, state == .ready else { return }
                     NSApp.hide(nil)
                     startRecordingIfReady()
@@ -883,6 +885,8 @@ final class KoettController: NSObject {
         saveShortcut(dictationShortcut, key: "dictationShortcut")
         saveShortcut(mediaShortcut, key: "mediaShortcut")
         if AssistantAvailability.isEnabled { saveShortcut(assistantShortcut, key: "assistantShortcut") }
+        microphoneDefaults.set(false, forKey: "meetingShortcutEnabled")
+        try? configureMeetingShortcut(.defaultMeeting)
         rebuildMenu()
     }
 

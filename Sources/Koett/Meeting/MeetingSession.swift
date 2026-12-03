@@ -45,6 +45,8 @@ final class MeetingController {
     private var progress: Double?
     var onSnapshot: ((MeetingSnapshot) -> Void)?
     var process: ((UUID, @escaping @MainActor @Sendable (Double) -> Void) async throws -> Void)?
+    /// Drains the meeting's drawings before the seal; returns marks that did not land.
+    var sealMarks: (@MainActor (UUID) async -> [String])?
 
     init(
         root: URL, canStart: @escaping () -> Bool, reserve: @escaping (Bool) -> Void,
@@ -264,9 +266,10 @@ final class MeetingController {
         let id = capture.bundle.manifest.id
         let writer = capture.writer
         Task { [weak self] in
+            let markIssues = await self?.sealMarks?(id) ?? []
             var saved = false
             do {
-                try await writer.finish(intent)
+                try await writer.finish(intent, markIssues: markIssues)
                 saved = true
             } catch {
                 self?.issue = "Could not finish saving. Use meeting recovery. \(error.localizedDescription)"
