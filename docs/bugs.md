@@ -398,3 +398,12 @@ leaves a playable file). The file is deleted only after the transcript reaches h
 (`transcript_saved`); a cancel, failure, empty transcript or unsaved question keeps it and
 prints one `Koett: kept recording <path>` line. Ask recordings are deleted once the question is
 saved. The Mac app does not spool yet; it still discards audio on ✕.
+
+Open after review of 6202eecc (2026-12-06), not fixed on this branch: Windows Cancel while a
+drawing's text paste is pending can delete the WAV (windows.rs ~1957/~2360); a stuck Windows mic
+reader can make the spool writer's join wait forever (recovery.rs Spool::finish); macOS still
+writes audio to a temp file and its ✕ deletes it (DictationSession.swift ~114/~195), and a
+dictation shortcut bound to a modified Esc (e.g. Ctrl+Esc) can still stop recording
+(ShortcutBinding.swift ~379, Koett.swift ~619). A History write that falls back to Failed
+Transcripts still deletes the WAV (the text is kept on disk). Verified live on Linux 2026-12-06:
+`koett start` + `koett cancel` kept recording-<pid>-0.wav (2.1 s) with the two log lines.
