@@ -1075,7 +1075,9 @@ fn run(
                             let storage =
                                 crate::history::append_question_resilient(&model, &transcript.text);
                             if let Some(audio_file) = audio_file {
-                                if storage.is_ok() {
+                                if transcript.text.trim().is_empty() {
+                                    audio_file.keep("no question heard");
+                                } else if storage.is_ok() {
                                     audio_file.discard();
                                 } else {
                                     audio_file.keep("question unsaved");
