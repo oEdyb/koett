@@ -144,6 +144,9 @@ struct WindowsApp {
     clock: Instant,
     last_transcript: String,
     pill_media: bool,
+    /// The dictation whose transcript is being delivered; its spooled audio is
+    /// deleted once history has the transcript.
+    delivering: Option<u64>,
     last_pill_redraw: Cell<Option<Instant>>,
     last_pill_key: Cell<Option<pill_state::PaintKey>>,
     shortcut_window: HWND,
@@ -303,6 +306,7 @@ pub fn run() -> Result<(), String> {
         draw_lock_pending: false,
         pill_pressed: false,
         pending_result: None,
+        delivering: None,
         staged: None,
         last_bundle: None,
         clipboard_restore: None,
@@ -752,7 +756,8 @@ unsafe extern "system" fn window_proc(
                             }
                         }
                         3 if app.draw_locked || app.draw_lock_pending => app.unlock_drawing(),
-                        3 => app.handle_menu(MENU_CANCEL),
+                        // Esc never cancels a dictation; it only stops a media transcription.
+                        3 if app.pill_media && media_view::active() => app.handle_menu(MENU_CANCEL),
                         4 if app.draw_locked => {
                             if let Some(board) = app.drawing.as_mut() {
                                 board.undo_stroke();
@@ -1056,8 +1061,11 @@ impl WindowsApp {
         }
     }
     fn recording_hotkeys(&mut self) {
-        if unsafe { RegisterHotKey(Some(self.hwnd), 3, MOD_NOREPEAT, 0x1b) }.is_err() {
-            self.notify_drawing("Escape shortcut unavailable; use Cancel in the pill or tray");
+        // Esc is grabbed only to leave draw lock; it never cancels a dictation.
+        if self.drawing.is_some()
+            && unsafe { RegisterHotKey(Some(self.hwnd), 3, MOD_NOREPEAT, 0x1b) }.is_err()
+        {
+            self.notify_drawing("Escape unavailable for leaving draw lock");
         }
         if self.drawing.is_some() && !self.settings.draw_lock_shortcut.is_empty() {
             match self.settings.draw_lock_shortcut.parse::<Shortcut>() {
@@ -1542,8 +1550,10 @@ impl WindowsApp {
                         .as_ref()
                         .is_some_and(|engine| engine.dictation_cancelled(session))
                     {
+                        crate::transcription::recovery::transcript_dropped(session, "cancelled");
                         continue;
                     }
+                    self.delivering = Some(session);
                     match Settings::load() {
                         Ok(saved) => self.settings.replacements = saved.replacements,
                         Err(error) => eprintln!(
@@ -2298,6 +2308,9 @@ impl WindowsApp {
             return;
         }
         if text.trim().is_empty() {
+            if let Some(session) = self.delivering.take() {
+                crate::transcription::recovery::transcript_dropped(session, "no speech heard");
+            }
             self.discard_drawing();
             self.status = AppStatus::Ready;
             self.capture_pending = false;
@@ -2346,6 +2359,9 @@ impl WindowsApp {
         let failed = delivery_error.is_some();
         let storage = history::append_transcript_with_raw_resilient(model, text, raw);
         let saved = storage.is_ok();
+        if saved && let Some(session) = self.delivering.take() {
+            crate::transcription::recovery::transcript_saved(session);
+        }
         let history_error = match storage {
             Ok(Some(path)) => Some(format!(
                 "The main transcript history failed. Koett saved this transcript to {}",
@@ -3156,6 +3172,7 @@ mod tests {
             draw_lock_pending: false,
             pill_pressed: false,
             pending_result: None,
+            delivering: None,
             staged: None,
             last_bundle: None,
             clipboard_restore: None,

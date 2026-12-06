@@ -107,11 +107,10 @@ extension KoettController {
         return true
     }
 
+    /// Esc only leaves draw lock; it never cancels a dictation.
     func handleDictationEscape() {
         if state == .recording, sketchOverlay.isLocked {
             sketchOverlay.toggleLock()
-        } else {
-            cancelDictation()
         }
     }
 

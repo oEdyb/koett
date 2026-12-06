@@ -10,7 +10,7 @@ use crate::model::{self, ModelProgress};
 use crate::settings::Settings;
 use crate::state::{AppEvent, AppStatus};
 use crate::transcription::{
-    BackgroundSession, ParakeetTranscriber, Transcript, TranscriptionWorker,
+    BackgroundSession, ParakeetTranscriber, Transcript, TranscriptionWorker, recovery,
 };
 
 #[cfg(target_os = "linux")]
@@ -160,6 +160,7 @@ impl EngineHandle {
     /// Invalidates the active dictation at once, before the queued Cancel
     /// command reaches a worker that may be busy finishing a Stop.
     pub fn cancel_dictation(&self) {
+        eprintln!("Koett: dictation cancelled");
         self.sessions.cancel_current();
     }
 
@@ -363,6 +364,8 @@ fn run(
     let mut limit_warned = false;
     let mut capture_levels = None::<AudioLevels>;
     let mut recorder = None;
+    // The live recording's copy on disk; see `transcription::recovery`.
+    let mut spool: Option<recovery::Spool> = None;
     let mut background: Option<BackgroundSession> = None;
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     let mut media_operation: Option<MediaOperation> = None;
@@ -655,6 +658,7 @@ fn run(
             ) {
             ask_image = None;
             drop(recorder.take());
+            keep_spooled(&mut spool, "question dropped");
             drop(background.take());
             capture_started = None;
             if let Some(media) = &media {
@@ -731,6 +735,7 @@ fn run(
                     }
                     capture_started = None;
                     drop(recorder.take());
+                    keep_spooled(&mut spool, "question cancelled");
                     drop(background.take());
                     status = AppStatus::Ready;
                     send_status(&updates, &status);
@@ -975,6 +980,9 @@ fn run(
                         let offline = ask_image.is_some();
                         #[cfg(not(all(target_os = "linux", feature = "ask")))]
                         let offline = false;
+                        let (started_spool, audio_chunks) =
+                            recovery::spool(started.sample_rate(), audio_chunks);
+                        spool = started_spool;
                         let session = if offline {
                             transcription.record_offline(started.sample_rate(), audio_chunks)?
                         } else {
@@ -999,6 +1007,7 @@ fn run(
                         let _ = updates.send(EngineUpdate::RecordingStarted(levels));
                     }
                     Err(error) => {
+                        keep_spooled(&mut spool, "recording failed to start");
                         #[cfg(all(target_os = "linux", feature = "ask"))]
                         {
                             if ask_image.take().is_some() {
@@ -1035,6 +1044,7 @@ fn run(
                     .take()
                     .ok_or_else(|| "the microphone recorder is missing".to_string())
                     .and_then(MicrophoneRecorder::finish_with_warning);
+                let audio_file = spool.take().and_then(recovery::Spool::finish);
                 #[cfg(any(target_os = "linux", target_os = "windows"))]
                 if let Some(media) = &media {
                     media_notice(&updates, media.resume());
@@ -1064,6 +1074,13 @@ fn run(
                         if let Some(image) = ask_image.take() {
                             let storage =
                                 crate::history::append_question_resilient(&model, &transcript.text);
+                            if let Some(audio_file) = audio_file {
+                                if storage.is_ok() {
+                                    audio_file.discard();
+                                } else {
+                                    audio_file.keep("question unsaved");
+                                }
+                            }
                             let warning = match storage {
                                 Ok(None) => None,
                                 Ok(Some(_)) => Some("Question saved in recovery".to_string()),
@@ -1105,6 +1122,9 @@ fn run(
 
                         let session = sessions.current();
                         if sessions.is_cancelled(session) {
+                            if let Some(audio_file) = audio_file {
+                                audio_file.keep("cancelled");
+                            }
                             let _ =
                                 updates.send(EngineUpdate::Notice("Dictation cancelled".into()));
                             status = status
@@ -1132,6 +1152,13 @@ fn run(
                                 cleaner = None;
                             }
                         }
+                        if let Some(audio_file) = audio_file {
+                            if transcript.text.trim().is_empty() {
+                                audio_file.keep("no speech heard");
+                            } else {
+                                audio_file.await_history(session);
+                            }
+                        }
                         #[cfg(target_os = "linux")]
                         sessions.delivering.store(session, Ordering::Release);
                         let _ = updates.send(EngineUpdate::TranscriptReady {
@@ -1145,6 +1172,9 @@ fn run(
                         send_status(&updates, &status);
                     }
                     Err(error) => {
+                        if let Some(audio_file) = audio_file {
+                            audio_file.keep("transcription failed");
+                        }
                         #[cfg(all(target_os = "linux", feature = "ask"))]
                         {
                             if ask_image.take().is_some() {
@@ -1160,6 +1190,7 @@ fn run(
             EngineCommand::Cancel if status == AppStatus::Recording => {
                 sessions.cancel_current();
                 drop(recorder.take());
+                keep_spooled(&mut spool, "cancelled");
                 drop(background.take());
                 capture_started = None;
                 #[cfg(all(target_os = "linux", feature = "ask"))]
@@ -1193,8 +1224,9 @@ fn run(
         let _ = worker.join();
     }
     drop(cleaner);
-    drop(background.take());
     drop(recorder.take());
+    keep_spooled(&mut spool, "Koett quit while recording");
+    drop(background.take());
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     if let Some(media) = &media {
         media_notice(&updates, media.resume());
@@ -1481,6 +1513,13 @@ fn recording_limit_reached(updates: &Sender<EngineUpdate>, limit: Duration) -> E
     }
     let _ = updates.send(EngineUpdate::Notice(limit_notice(limit)));
     EngineCommand::Toggle
+}
+
+/// Stops spooling after the recorder was dropped and keeps the file.
+fn keep_spooled(spool: &mut Option<recovery::Spool>, reason: &str) {
+    if let Some(audio) = spool.take().and_then(recovery::Spool::finish) {
+        audio.keep(reason);
+    }
 }
 
 fn send_status(updates: &Sender<EngineUpdate>, status: &AppStatus) {

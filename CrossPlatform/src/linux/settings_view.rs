@@ -415,7 +415,7 @@ Hold release: koett stop
 Cancel: koett cancel
 Media: open Koett → Transcribe media
 
-Escape cancels while recording with keyboard access. Settings → Draw on screen has the setup. Otherwise use Cancel on the pill or bind koett cancel to a desktop shortcut.",
+Use Cancel on the pill or bind koett cancel to a desktop shortcut.",
         ));
         instructions.set_wrap(true);
         instructions.set_xalign(0.0);

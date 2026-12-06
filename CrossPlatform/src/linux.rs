@@ -991,21 +991,9 @@ fn run_x11(
     let mut app = LinuxEngine::new(engine);
     app.meeting_updates = tray.map(|tray| tray.sender.clone());
     let mut last_settings_check = Instant::now();
-    // Esc cancels only while recording: the grab exists for that window of
-    // time, so Esc keeps working everywhere else.
-    let escape = HotKey::new(None, global_hotkey::hotkey::Code::Escape);
-    let mut escape_registered = false;
-    let mut escape_recording = false;
+    // Esc never cancels: it belongs to whatever app has focus. Only the pill's
+    // Cancel, the tray, or `koett cancel` stop a dictation without saving.
     loop {
-        let recording = app.status == AppStatus::Recording;
-        // Once per recording: a failed grab must not retry on every loop.
-        if recording != escape_recording {
-            escape_recording = recording;
-            escape_registered = recording && hotkeys.register(escape).is_ok();
-            if !recording {
-                let _ = hotkeys.unregister(escape);
-            }
-        }
         for action in shutdown_action().into_iter().chain(actions.try_iter()) {
             let (action, paste_request) = match action {
                 TrayAction::RecoveryPaste(request) => {
@@ -1115,12 +1103,6 @@ fn run_x11(
             }
         }
         while let Ok(event) = GlobalHotKeyEvent::receiver().try_recv() {
-            if event.id == escape.id() {
-                if escape_registered && event.state == HotKeyState::Pressed {
-                    app.command(EngineCommand::Cancel, || None);
-                }
-                continue;
-            }
             let editing = SHORTCUT_EDITING.load(std::sync::atomic::Ordering::Acquire);
             if event.state == HotKeyState::Pressed {
                 held_keys.insert(event.id);
@@ -1169,7 +1151,7 @@ fn run_x11(
             }
         }
         app.poll(
-            |model, text, raw, words, target| {
+            |model, text, raw, words, target, session| {
                 let loaded = Settings::load();
                 let paste_shortcut = loaded.as_ref().unwrap_or(&settings).paste_shortcut;
                 let (spoken, warning) = completed_text(text, loaded, &settings);
@@ -1179,6 +1161,7 @@ fn run_x11(
                 let sketches = sketch::take_keyframes(Duration::from_secs(8));
                 let (final_text, sheet) = sketch_delivery(&spoken, words, &sketches);
                 if nothing_to_deliver(&final_text, sheet.is_some()) {
+                    crate::transcription::recovery::transcript_dropped(session, "no speech heard");
                     update_tray_status(tray, "@silence");
                     return Ok(());
                 }
@@ -1208,8 +1191,12 @@ fn run_x11(
                     model,
                     &final_text,
                     raw.or_else(|| (final_text != text).then_some(text)),
-                )
-                .and_then(|fallback| {
+                );
+                // The transcript is on disk (history or its fallback file); its audio can go.
+                if saved.is_ok() {
+                    crate::transcription::recovery::transcript_saved(session);
+                }
+                let saved = saved.and_then(|fallback| {
                     fallback.map_or(Ok(()), |path| {
                         Err(format!(
                             "the transcript was saved to the fallback file {}",
@@ -1754,13 +1741,13 @@ async fn run_wayland(
                 Err(error) => eprintln!("Portal task failed: {error}"),
             }
         }
-        if escape.poll(app.status == AppStatus::Recording) {
-            if sketch::DRAW_LOCKED.load(std::sync::atomic::Ordering::Acquire) {
-                // Esc leaves draw lock and keeps the sketch; a second Esc cancels.
-                sketch::ESCAPE_UNLOCK.store(true, std::sync::atomic::Ordering::Release);
-            } else {
-                app.command(EngineCommand::Cancel, || None);
-            }
+        // Esc only leaves draw lock (the overlay may not have focus); it never
+        // cancels a dictation, so keyboards are read only while draw-locked.
+        if escape.poll(
+            app.status == AppStatus::Recording
+                && sketch::DRAW_LOCKED.load(std::sync::atomic::Ordering::Acquire),
+        ) {
+            sketch::ESCAPE_UNLOCK.store(true, std::sync::atomic::Ordering::Release);
         }
         for action in shutdown_action()
             .into_iter()
@@ -1911,13 +1898,14 @@ async fn run_wayland(
         }
         let mut completed = Vec::new();
         app.poll(
-            |model, text, raw, words, target| {
+            |model, text, raw, words, target, session| {
                 completed.push((
                     model.to_owned(),
                     text.to_owned(),
                     raw.map(str::to_owned),
                     words.to_vec(),
                     target,
+                    session,
                 ));
                 Ok(())
             },
@@ -1935,7 +1923,7 @@ async fn run_wayland(
                 }
             },
         );
-        for (model, formatted, original, words, target) in completed {
+        for (model, formatted, original, words, target, session) in completed {
             let loaded = Settings::load();
             let (spoken, warning) = completed_text(&formatted, loaded.clone(), &settings);
             if let Ok(updated) = loaded {
@@ -1947,6 +1935,7 @@ async fn run_wayland(
             let sketches = sketch::take_keyframes(Duration::from_secs(8));
             let (text, sheet) = sketch_delivery(&spoken, &words, &sketches);
             if nothing_to_deliver(&text, sheet.is_some()) {
+                crate::transcription::recovery::transcript_dropped(session, "no speech heard");
                 update_tray_status(tray, "@silence");
                 continue;
             }
@@ -1972,6 +1961,9 @@ async fn run_wayland(
                 &text,
                 (text != raw).then_some(raw),
             );
+            if saved.is_ok() {
+                crate::transcription::recovery::transcript_saved(session);
+            }
             if let Err(error) = delivered {
                 update_tray_status(tray, &format!("@error:{error}"));
             }
@@ -2036,7 +2028,7 @@ mod queued_capture_tests {
                     EngineUpdate::Status(AppStatus::Ready)
                 })
                 .unwrap();
-            app.poll(|_, _, _, _, _| Ok(()), |_| {}, |_| {}, |_| {});
+            app.poll(|_, _, _, _, _, _| Ok(()), |_| {}, |_| {}, |_| {});
             assert!(!app.quit_busy());
         }
     }
@@ -2049,7 +2041,7 @@ mod queued_capture_tests {
         let mut seen = Vec::new();
         for _ in 0..2 {
             app.poll(
-                |_, _, _, _, _| Ok(()),
+                |_, _, _, _, _, _| Ok(()),
                 |status| seen.push(status.to_string()),
                 |_| {},
                 |_| {},
@@ -2114,7 +2106,7 @@ mod queued_capture_tests {
         app.toggle(|| None);
         let mut seen = Vec::new();
         app.poll(
-            |_, _, _, _, _| Ok(()),
+            |_, _, _, _, _, _| Ok(()),
             |status| seen.push(status.to_string()),
             |_| {},
             |_| {},
@@ -2178,7 +2170,7 @@ mod queued_capture_tests {
                 .unwrap();
             let mut statuses = Vec::new();
             app.poll(
-                |_, text, _, _, _| {
+                |_, text, _, _, _, _| {
                     delivered.push(text.to_string());
                     Ok(())
                 },
@@ -2215,7 +2207,7 @@ mod queued_capture_tests {
             })
             .unwrap();
         app.poll(
-            |_, text, _, _, _| {
+            |_, text, _, _, _, _| {
                 delivered.push(text.to_string());
                 Ok(())
             },
@@ -2256,7 +2248,7 @@ mod queued_capture_tests {
             .unwrap();
         let mut routed = false;
         app.poll(
-            |_, text, _, words, _| {
+            |_, text, _, words, _, _| {
                 routed = true;
                 let frames = sketch::take_keyframes(Duration::ZERO);
                 let (text, sheet) = sketch_delivery(text, words, &frames);
@@ -2304,7 +2296,7 @@ mod queued_capture_tests {
         let mut delivered = Vec::new();
         let mut notices = Vec::new();
         app.poll(
-            |_, text, _, _, _| {
+            |_, text, _, _, _, _| {
                 delivered.push(text.to_string());
                 Ok(())
             },
@@ -2325,7 +2317,7 @@ mod queued_capture_tests {
             })
             .unwrap();
         app.poll(
-            |_, text, _, _, _| {
+            |_, text, _, _, _, _| {
                 delivered.push(text.to_string());
                 Ok(())
             },
@@ -2362,7 +2354,7 @@ mod queued_capture_tests {
                 session,
             })
             .unwrap();
-        app.poll(|_, _, _, _, _| Ok(()), |_| {}, |_| {}, |_| {});
+        app.poll(|_, _, _, _, _, _| Ok(()), |_| {}, |_| {}, |_| {});
         assert!(sketch::take_keyframes(Duration::ZERO).is_empty());
         let late = sketch::Keyframe {
             order: 2,
@@ -2639,6 +2631,7 @@ impl LinuxEngine {
             Option<&str>,
             &[crate::annotation::TimedWord],
             Option<u32>,
+            u64,
         ) -> Result<(), String>,
         mut status_changed: impl FnMut(&str),
         mut recording_started: impl FnMut(crate::audio::AudioLevels),
@@ -2706,6 +2699,7 @@ impl LinuxEngine {
                     // Cancel may land after decoding finished; never paste or
                     // save a dictation the user discarded.
                     if self.engine.dictation_cancelled(session) {
+                        crate::transcription::recovery::transcript_dropped(session, "cancelled");
                         self.paste_target = None;
                         sketch::discard_recording();
                         status_changed("@notice:Dictation cancelled");
@@ -2723,6 +2717,7 @@ impl LinuxEngine {
                         transcript.raw.as_deref(),
                         &transcript.words,
                         self.paste_target.take(),
+                        session,
                     ) {
                         eprintln!("Koett: {error}");
                         interaction_error = Some(error);

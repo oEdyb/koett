@@ -383,3 +383,18 @@ removed: on Linux Wayland fallback, the drawing stays untouched on the clipboard
 its pipe closes, then text clipboard offer, `PasteGate` and virtual-keyboard setup overlap with the
 remaining budget up to 250 ms (re-checking ownership, focus and modifiers right before posting).
 X11 keeps one 350 ms wait. The Mac and Windows keep 1 s until the same change is measured there.
+
+## 2026-12-06: Esc threw away a whole dictation
+
+Esc cancelled a recording globally (X11 hotkey grab, Wayland keyboard monitor, Windows hotkey,
+Mac key monitor), and the audio lived only in memory, so one stray Esc lost minutes of speech
+with no way back. Esc now never cancels a dictation on any platform: it only leaves draw lock
+(and, on Windows, still stops a media-file transcription). Cancel is the pill's ✕, the tray or
+`koett cancel`.
+
+On Linux and Windows the recording is also written to Failed Recordings while it records
+(`transcription::recovery::spool`; the WAV header is patched about once a second so a crash
+leaves a playable file). The file is deleted only after the transcript reaches history
+(`transcript_saved`); a cancel, failure, empty transcript or unsaved question keeps it and
+prints one `Koett: kept recording <path>` line. Ask recordings are deleted once the question is
+saved. The Mac app does not spool yet; it still discards audio on ✕.

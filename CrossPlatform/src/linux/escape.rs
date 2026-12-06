@@ -28,8 +28,9 @@ pub(super) struct EscapeMonitor {
 }
 
 impl EscapeMonitor {
-    pub fn poll(&mut self, recording: bool) -> bool {
-        if !recording {
+    /// True on a fresh, unmodified Esc press while `armed` (draw lock is on).
+    pub fn poll(&mut self, armed: bool) -> bool {
+        if !armed {
             *self = Self::default();
             return false;
         }

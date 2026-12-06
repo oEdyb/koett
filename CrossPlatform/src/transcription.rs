@@ -19,7 +19,7 @@ pub use ctc_bias::status as ctc_dictionary_bias_status;
 #[cfg(target_os = "linux")]
 mod meeting;
 mod nemotron;
-mod recovery;
+pub mod recovery;
 #[cfg(target_os = "linux")]
 pub(crate) use meeting::{MAX_SPEECH_FRAMES, StreamingVad};
 pub use nemotron::NemotronTranscriber;
