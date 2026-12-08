@@ -71,14 +71,9 @@ extension KoettController {
             && state != .media
             && state != .assistantRecording
             && state != .assistantWorking
-        let parakeetItem = menuItem(
-            title: "Model: Parakeet v2",
-            action: #selector(useParakeetModel),
-            selected: speechEngine == .parakeet
-        )
-        parakeetItem.isEnabled = canChangeModel
-        menu.addItem(parakeetItem)
         for (engine, action) in [
+            (SpeechEngine.cohereTranscribe2Nano, #selector(useCohereTranscribe2NanoModel)),
+            (SpeechEngine.cohereTranscribe2, #selector(useCohereTranscribe2Model)),
             (SpeechEngine.parakeetV3, #selector(useParakeetV3Model)),
             (SpeechEngine.parakeet110m, #selector(useParakeet110MModel)),
         ] {

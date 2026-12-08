@@ -19,7 +19,7 @@ let package = Package(
         .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1"),
         .package(
             url: "https://github.com/FluidInference/FluidAudio.git",
-            exact: "0.15.6"
+            exact: "0.18.6"
         ),
     ],
     targets: [

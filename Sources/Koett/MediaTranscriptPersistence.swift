@@ -17,7 +17,7 @@ enum MediaTranscriptPersistence {
         _ text: String,
         title: String,
         source: BrowserMediaSource,
-        model: String = "Parakeet v2",
+        model: String,
         mediaStore: MediaTranscriptStore,
         recovery: TranscriptPersistence
     ) async -> Outcome {

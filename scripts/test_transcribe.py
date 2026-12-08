@@ -49,7 +49,7 @@ class TranscribeTests(unittest.TestCase):
             self.assertNotEqual(before, cli.cache_path(str(media), 'v3', False))
 
     def test_engine_cache_identity_is_separate(self):
-        with patch.object(cli, 'ENGINE', 'FluidAudio 0.15.6'):
+        with patch.object(cli, 'ENGINE', 'FluidAudio 0.18.6'):
             mac = cli.cache_path('https://example.com/v', 'v3', True)
         with patch.object(cli, 'ENGINE', 'sherpa-onnx 1.13.5'):
             linux = cli.cache_path('https://example.com/v', 'v3', True)

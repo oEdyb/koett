@@ -52,7 +52,11 @@ final class KoettController: NSObject {
     lazy var assistantPanel = AssistantPanelController()
     lazy var assistantClient = AssistantClient()
     lazy var assistantSpeech = CartesiaSpeechOutput()
-    let manager = AsrManager(config: .default)
+    enum BatchTranscriber {
+        case cohere(CohereTranscriber)
+        case parakeet(AsrManager)
+    }
+    private(set) var batchTranscriber: BatchTranscriber?
     let nemotronAdapter: NemotronStreamingAdapter?
     private(set) var startSound: AVAudioPlayer?
     private(set) var stopSound: AVAudioPlayer?
@@ -247,25 +251,7 @@ final class KoettController: NSObject {
         // opening the playback device during controller construction.
         prepareRecordingSounds()
 
-        let modelName = speechEngine == .nemotron ? SpeechEngine.parakeet.displayName : speechEngine.displayName
-        setSetupStatus(.checkingModel(modelName))
-        print("Loading \(modelName)...")
-        let models = try await AsrModels.downloadAndLoad(
-            version: speechEngine.parakeetVersion,
-            progressHandler: fluidAudioProgressHandler(model: modelName)
-        )
-        setSetupStatus(.loadingModel(modelName))
-        try await manager.loadModels(models)
-        setSetupStatus(.warmingModel(modelName))
-        print("Warming \(modelName)...")
-        let decoderLayers = await manager.decoderLayerCount
-        var decoderState = TdtDecoderState.make(decoderLayers: decoderLayers)
-        let silence = [Float](repeating: 0, count: 4_800)
-        _ = try await manager.transcribe(silence, decoderState: &decoderState)
-        startLoadingSpeechDetector()
-        let booster = vocabularyBooster
-        let dictionary = dictionaryStore.entries
-        Task { await booster.update(dictionary) }
+        try await prepareBatchTranscriber()
 
         if s1MiniEnabled {
             setSetupStatus(.checkingModel("S1-mini"))
@@ -297,6 +283,72 @@ final class KoettController: NSObject {
                 progressHandler: fluidAudioProgressHandler(model: "Nemotron 560 ms")
             )
         }
+    }
+
+    private func prepareBatchTranscriber() async throws {
+        let modelName = speechEngine.offlineEngine.displayName
+        setSetupStatus(.checkingModel(modelName))
+        print("Loading \(modelName)...")
+        let progress = fluidAudioProgressHandler(model: modelName)
+        switch speechEngine.offlineModel {
+        case let .cohere(model):
+            let cohere = try await CohereTranscriber.load(model, progressHandler: progress) { [weak self] in
+                await self?.setSetupStatus(.loadingModel(modelName))
+            }
+            setSetupStatus(.warmingModel(modelName))
+            try await cohere.warmUp()
+            batchTranscriber = .cohere(cohere)
+        case let .parakeet(version):
+            let manager = AsrManager(config: .default)
+            let models = try await AsrModels.downloadAndLoad(version: version, progressHandler: progress)
+            setSetupStatus(.loadingModel(modelName))
+            try await manager.loadModels(models)
+            setSetupStatus(.warmingModel(modelName))
+            let layers = await manager.decoderLayerCount
+            var decoder = TdtDecoderState.make(decoderLayers: layers)
+            let silence = [Float](repeating: 0, count: 4_800)
+            _ = try await manager.transcribe(silence, decoderState: &decoder)
+            batchTranscriber = .parakeet(manager)
+            startLoadingSpeechDetector()
+            let booster = vocabularyBooster
+            let dictionary = dictionaryStore.entries
+            Task { await booster.update(dictionary) }
+        }
+    }
+
+    enum TranscriptionPurpose {
+        case dictation
+        case ask
+        case media
+    }
+
+    func transcribeAudio(
+        _ url: URL,
+        for purpose: TranscriptionPurpose,
+        onProgress: (@Sendable (Double) -> Void)? = nil
+    ) async throws -> ASRResult {
+        switch batchTranscriber {
+        case let .cohere(cohere):
+            return try await cohere.transcribe(url, mode: purpose == .media ? .verbatim : .clean)
+        case let .parakeet(manager):
+            if purpose == .media {
+                let layers = await manager.decoderLayerCount
+                var decoder = TdtDecoderState.make(decoderLayers: layers)
+                return try await manager.transcribe(url, decoderState: &decoder)
+            }
+            return try await DictationTranscriber.transcribe(
+                url, using: manager, detector: speechDetector,
+                boost: purpose == .dictation ? vocabularyBooster.boost : nil,
+                onProgress: onProgress
+            )
+        case nil:
+            throw Self.failure("The speech model is not ready.")
+        }
+    }
+
+    func applyCohereSpelling(to text: String) -> String {
+        guard case .cohere = batchTranscriber else { return text }
+        return DictionarySpelling.apply(text, entries: dictionaryStore.entries)
     }
 
     func startLoadingSpeechDetector() {
@@ -333,10 +385,7 @@ final class KoettController: NSObject {
             try await prepare()
             try installHotkey()
             state = .ready
-            let engineName = speechEngine == .nemotron
-                ? "Nemotron test"
-                : "Parakeet"
-            print("Ready with \(engineName). Use the menu-bar icon to change the mode or shortcut.")
+            print("Ready with \(speechEngine.displayName). Use the menu-bar icon to change the mode or shortcut.")
         } catch {
             startupErrorMessage = error.localizedDescription
             let nsError = error as NSError
@@ -667,8 +716,12 @@ final class KoettController: NSObject {
         setRecordingMode(.toggle)
     }
 
-    @objc func useParakeetModel() {
-        setSpeechEngine(.parakeet)
+    @objc func useCohereTranscribe2NanoModel() {
+        setSpeechEngine(.cohereTranscribe2Nano)
+    }
+
+    @objc func useCohereTranscribe2Model() {
+        setSpeechEngine(.cohereTranscribe2)
     }
 
     @objc func useParakeetV3Model() {

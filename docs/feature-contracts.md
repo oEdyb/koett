@@ -102,13 +102,25 @@
 
 ### Local speech engines
 
-- Parakeet v2 through FluidAudio `0.15.6` is the default. It downloads once,
-  stays loaded, and is prewarmed at startup. Never reload it per recording.
+- Cohere Transcribe 2.0 Nano through FluidAudio `0.18.6` is the default.
+  Both Cohere models download once and prewarm at startup. Nano downloads
+  about 505 MB. The optional 2B model downloads about 4 GB.
+- Cohere uses clean output for dictation, Ask, and Nemotron recovery.
+  Media uses verbatim output. Clips under four seconds use explicit English,
+  and longer clips use language detection. Choose Parakeet v3 for Swedish.
+  Cohere provides no token timestamps, so drawing links use Koett's existing
+  time estimate. Dictionary spelling corrections still apply.
+- On the M5 MacBook Air (24 GiB), Nano's automatic and explicit English prompts
+  returned identical text on three 1–3 second English excerpts from LibriSpeech
+  and FLEURS. The explicit prompt keeps the short-clip language predictable.
+  The warmed release adapter decoded those excerpts in 103–129 ms and the
+  full 5.855-second LibriSpeech fixture in 189 ms, including WAV reading.
 - Compatible 16 kHz mono PCM WAV recordings of at most fifteen minutes use
   bounded chunk reads into Float32 samples outside the main actor. The reader
   must collect every expected frame, including after a short read. Other formats
-  and longer files keep FluidAudio's URL transcription path.
-- Buffered dictation and Ask recordings pass through FluidAudio's Silero VAD
+  and longer files use FluidAudio's file resampler for Cohere and URL
+  transcription for Parakeet.
+- Buffered Parakeet dictation and Ask recordings pass through FluidAudio's Silero VAD
   before ASR (threshold 0.5, 0.5 s minimum silence, 0.25 s minimum speech,
   0.25 s padding). Each silence longer than 0.4 s keeps only its first and last
   0.2 s; shorter pauses stay whole. No detected speech returns empty text
@@ -123,18 +135,20 @@
   audio arrives, rather than preallocating the configured duration. The audio
   callback only copies into prepared chunks. A one-second buffer margin lets
   the capture poll Stop normally at the selected limit without overflowing.
-- Every Nemotron recording also keeps a complete temporary Parakeet recovery
-  WAV. Use that recovery only after capture, streaming, or finalization fails.
-- Model changes restart Koett. Optional Parakeet v3 and 110M use the same pinned
-  runtime; v2 remains the default and Nemotron recovery model. `--parakeet`,
-  `--parakeet-v3`, `--parakeet-110m`, and `--nemotron` override one launch.
+- Every Nemotron recording also keeps a complete temporary WAV. Cohere Nano
+  recovers dictation after capture, streaming, or finalization fails, and
+  handles Ask and media when Nemotron is selected.
+- Model changes restart Koett. The model flags override one launch. The legacy
+  `--parakeet` flag now selects Cohere Nano, as does a saved `parakeet` preference.
+- A saved WAV in Failed Recordings can be retried through Transcribe Media File
+  with the current offline model. The saved source WAV remains available.
 - Pause drops both Nemotron live and backup buffers before storage. It does
   not finalize/reset the stream; resume continues the same ordered audio clock.
-  Buffered Parakeet has the same drop-before-storage pause behavior.
+  Buffered dictation has the same drop-before-storage pause behavior.
 - The repo includes standalone audio, corpus, noise, Apple Speech, Parakeet,
   and Nemotron benchmark executables. These harnesses stay separate from the
   small production app path.
-- Raw Parakeet text remains the default. S1-mini by Superwhisper is an optional
+- Direct ASR output is the default. S1-mini by Superwhisper is an optional
   local cleanup mode because every tested quantization and style removed
   uncertainty in at least one meaning test.
 - `Formatting: Raw…` or `Formatting: S1-mini…` opens one small transient AppKit
@@ -161,15 +175,14 @@
   SoundCloud get clear source labels; other supported sites use their hostname.
 - `yt-dlp` and FFmpeg fetch and convert temporary audio. `--no-playlist` plus
   `--playlist-end 1` bounds the request to one item. Koett does not read browser
-  cookies. The already-warm local Parakeet model transcribes the audio in the
+  cookies. The warmed local batch model transcribes the audio in the
   background, then Koett deletes it.
 - Koett rejects live media and media longer than three hours, caps the fetched
   source at 2 GiB, uses a 30-second network socket timeout, and stops the full
   fetch after 30 minutes. Task cancellation also terminates the child process.
-- Each result is saved as a dated Markdown file under
-  `~/Library/Application Support/Koett/Media Transcripts/` with its source URL,
-  title, and transcript. If that save fails, shared transcript recovery retains
-  the text, title, and source URL; the pill reports the fallback or storage warning.
+- Each result is saved in Koett's local transcript history with its source URL,
+  title, and text. If that save fails, shared transcript recovery retains the
+  same details and the pill reports the fallback or storage warning.
 - The existing pill shows fetch and transcription progress. The 300×48 result
   shows Koett's coral waveform mark, one normalized transcript preview line
   with a trailing ellipsis, and a **Copy** button on the right. Copy shows
@@ -192,7 +205,7 @@
 - The default shortcut is Control-Shift-Space and can be rebound.
 - The first press starts a local voice question and captures one JPEG from the
   active display. The second press stops recording and sends the request.
-- Ask uses the warmed local Parakeet model for the question. Its completed
+- Ask uses the warmed local batch model for the question. Its completed
   question uses shared transcript persistence before later cancellation or cloud
   work. A storage warning stays visible in the panel independently of its phase.
 - ScreenCaptureKit keeps one image in memory. Koett does not save it. The panel

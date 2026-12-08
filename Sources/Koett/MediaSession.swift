@@ -1,5 +1,4 @@
 import AppKit
-import FluidAudio
 import Foundation
 
 extension KoettController {
@@ -38,13 +37,8 @@ extension KoettController {
             let download = try await load()
             do {
                 recordingOverlay.showStatus("Transcribing locally…", task: .media)
-                let decoderLayers = await manager.decoderLayerCount
-                var decoderState = TdtDecoderState.make(decoderLayers: decoderLayers)
-                let result = try await manager.transcribe(
-                    download.audioURL,
-                    decoderState: &decoderState
-                )
-                let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let result = try await transcribeAudio(download.audioURL, for: .media)
+                let text = applyCohereSpelling(to: result.text).trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty else {
                     throw Self.failure("No speech was found in the media.")
                 }
@@ -53,7 +47,7 @@ extension KoettController {
                     text,
                     title: download.title,
                     source: download.source,
-                    model: speechEngine == .nemotron ? SpeechEngine.parakeet.displayName : speechEngine.displayName,
+                    model: speechEngine.offlineEngine.displayName,
                     mediaStore: mediaTranscriptStore,
                     recovery: transcriptPersistence
                 )

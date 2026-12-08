@@ -26,7 +26,7 @@ final class CartesiaSpeechOutputTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(name)
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
-        let controller = try KoettController(defaults: defaults, speechEngine: .parakeet,
+        let controller = try KoettController(defaults: defaults, speechEngine: .cohereTranscribe2Nano,
             transcriptPersistence: TranscriptPersistence(
                 history: TranscriptStore(fileURL: root.appendingPathComponent("Transcripts.md")),
                 recovery: FailedTranscriptStore(directoryURL: root.appendingPathComponent("Failed"))))

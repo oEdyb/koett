@@ -58,7 +58,7 @@ final class AssistantAvailabilityTests: XCTestCase {
             try? FileManager.default.removeItem(at: root)
         }
         defaults.set(true, forKey: "assistantSpeechEnabled")
-        return try KoettController(defaults: defaults, speechEngine: .parakeet,
+        return try KoettController(defaults: defaults, speechEngine: .cohereTranscribe2Nano,
             transcriptPersistence: TranscriptPersistence(
                 history: TranscriptStore(fileURL: root.appendingPathComponent("history.md")),
                 recovery: FailedTranscriptStore(directoryURL: root.appendingPathComponent("recovery"))))

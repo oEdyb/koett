@@ -198,7 +198,7 @@ final class DictationLifecycleTests: XCTestCase {
         let failed = FileManager.default.temporaryDirectory.appendingPathComponent("koett-failed-\(UUID())")
         let controller = try KoettController(
             defaults: defaults,
-            speechEngine: .parakeet,
+            speechEngine: .cohereTranscribe2Nano,
             failedRecordingStore: FailedRecordingStore(directoryURL: failed)
         )
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("koett-parakeet-test-\(UUID()).wav")
@@ -251,7 +251,7 @@ final class DictationLifecycleTests: XCTestCase {
         controller.persistTranscript("Keep this completed transcript.", model: "Parakeet v2", keepAsLast: true)
         XCTAssertEqual(controller.lastTranscript, "Keep this completed transcript.")
         XCTAssertEqual(controller.prepareTermination(), .terminateCancel)
-        XCTAssertFalse(controller.beginRelaunch(to: .parakeet))
+        XCTAssertFalse(controller.beginRelaunch(to: .cohereTranscribe2Nano))
         XCTAssertFalse(controller.isRelaunching)
         XCTAssertEqual(controller.recordingOverlay.latestOutcome, .failure("Text in memory · Save failed · Copy Unsaved Transcripts"))
         let failedSave = expectation(description: "Initial queued save and recovery finished")
@@ -277,7 +277,7 @@ final class DictationLifecycleTests: XCTestCase {
     func testRelaunchPreflightBlocksAllSessionAdmissionBeforeStartingReplacement() throws {
         let controller = try makeController()
         controller.state = .ready
-        XCTAssertTrue(controller.beginRelaunch(to: .parakeet))
+        XCTAssertTrue(controller.beginRelaunch(to: .cohereTranscribe2Nano))
         XCTAssertTrue(controller.isRelaunching)
         XCTAssertFalse(controller.canStartSession)
         controller.startRecordingIfReady()
@@ -286,7 +286,7 @@ final class DictationLifecycleTests: XCTestCase {
         XCTAssertEqual(controller.state, .ready)
         XCTAssertNil(controller.recorder)
         XCTAssertNil(controller.recordingURL)
-        XCTAssertFalse(controller.beginRelaunch(to: .parakeet))
+        XCTAssertFalse(controller.beginRelaunch(to: .cohereTranscribe2Nano))
     }
 
     func testDeniedQuitKeepsRecordingTimerAndMeterTracking() throws {

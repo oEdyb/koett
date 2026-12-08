@@ -21,6 +21,16 @@
       "reason": "license-or-attribution-not-bundled"
     },
     {
+      "component": "pkg:huggingface/FluidInference/cohere-transcribe-2.0-coreml@3e9a4f2e3a86282173b26554533434beae79d29e",
+      "group": "model",
+      "reason": "license-or-attribution-not-bundled"
+    },
+    {
+      "component": "pkg:huggingface/FluidInference/cohere-transcribe-2.0-nano-coreml@e662d2c9cf781c4a6303f023d99999e8acfcbe87",
+      "group": "model",
+      "reason": "license-or-attribution-not-bundled"
+    },
+    {
       "component": "pkg:huggingface/FluidInference/nemotron-speech-streaming-en-0.6b-coreml@e673531caa6d25ab7baf5a8c14c9b99ba1551838",
       "group": "model",
       "reason": "license-or-attribution-not-bundled"
@@ -56,12 +66,12 @@
       "reason": "license-or-attribution-not-bundled"
     },
     {
-      "component": "koett:native:fastcluster@FluidAudio-0.15.6",
+      "component": "koett:native:fastcluster@FluidAudio-0.18.6",
       "group": "native-library",
       "reason": "license-or-attribution-not-bundled"
     },
     {
-      "component": "pkg:github/FluidInference/text-processing-rs@v0.3.0",
+      "component": "pkg:github/FluidInference/text-processing-rs@v0.3.4",
       "group": "native-library",
       "reason": "license-or-attribution-not-bundled"
     },
@@ -176,7 +186,7 @@
       "reason": "source-license-text-not-found"
     },
     {
-      "component": "pkg:github/FluidInference/FluidAudio@4dbf4f9f9a5ff3a53ade848d7ba4e3df13db859b",
+      "component": "pkg:github/FluidInference/FluidAudio@c95fd7a2b744a70d6c58631093d5b6f8eabc81cd",
       "group": "swift-package",
       "reason": "license-or-attribution-not-bundled"
     }
@@ -184,6 +194,6 @@
   "schema": 1,
   "status": "known-gaps-block-release-compliance",
   "summary": {
-    "gaps": 36
+    "gaps": 38
   }
 }

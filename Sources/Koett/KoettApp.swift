@@ -140,7 +140,7 @@ private struct Koett {
         }
 
         if arguments.contains("--help") {
-            print("Usage: koett [--parakeet | --parakeet-v3 | --parakeet-110m | --nemotron]")
+            print("Usage: koett [\(SpeechEngine.allCases.map(\.launchArgument).joined(separator: " | "))]")
             print("       koett --control COMMAND [ARG]   (local JSON control; status by default)")
             print("       koett --import-dictionary FILE   (while Koett is quit)")
             print(MeetingControl.usage)
@@ -150,6 +150,7 @@ private struct Koett {
         }
 
         do {
+            CohereTranscriber.configureModelRevisions()
             let speechEngine = SpeechEngine.selected(arguments: Array(arguments), defaults: .standard)
             let controller = try KoettController(
                 defaults: .standard,

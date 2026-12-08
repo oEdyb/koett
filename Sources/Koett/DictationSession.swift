@@ -58,7 +58,7 @@ extension KoettController {
             if state == .ready { microphonePreview?.refresh() }
         }
         switch speechEngine {
-        case .parakeet, .parakeetV3, .parakeet110m:
+        case .cohereTranscribe2Nano, .cohereTranscribe2, .parakeetV3, .parakeet110m:
             try startParakeetRecording()
         case .nemotron:
             try startNemotronRecording()
@@ -223,7 +223,7 @@ extension KoettController {
         refreshDrawingKeyTap()
         let session = activeDictationID ?? beginDictationSession()
         switch speechEngine {
-        case .parakeet, .parakeetV3, .parakeet110m:
+        case .cohereTranscribe2Nano, .cohereTranscribe2, .parakeetV3, .parakeet110m:
             stopParakeetRecording(releaseEventTimestamp: releaseEventTimestamp, session: session)
         case .nemotron:
             stopNemotronRecording(releaseEventTimestamp: releaseEventTimestamp, session: session)
@@ -291,7 +291,7 @@ extension KoettController {
             print("TRANSCRIBING")
             recordingOverlay.showTranscribing()
             fputs(
-                "Warning: Nemotron stop failed; using Parakeet recovery: \(error.localizedDescription)\n",
+                "Warning: Nemotron stop failed; using \(speechEngine.offlineEngine.displayName) recovery: \(error.localizedDescription)\n",
                 stderr
             )
             dictationTask = Task { @MainActor [weak self] in
@@ -325,13 +325,7 @@ extension KoettController {
 
         do {
             let transcriptionStartedAt = ProcessInfo.processInfo.systemUptime
-            let result = try await DictationTranscriber.transcribe(
-                url,
-                using: manager,
-                detector: speechDetector,
-                boost: vocabularyBooster.boost,
-                onProgress: decodeProgressHandler
-            )
+            let result = try await transcribeAudio(url, for: .dictation, onProgress: decodeProgressHandler)
             transcriptionCompleted = true
             let asrReadyAt = ProcessInfo.processInfo.systemUptime
             let rawText = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -413,7 +407,7 @@ extension KoettController {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         } catch {
             fputs(
-                "Warning: Nemotron failed; using Parakeet recovery: \(error.localizedDescription)\n",
+                "Warning: Nemotron failed; using \(speechEngine.offlineEngine.displayName) recovery: \(error.localizedDescription)\n",
                 stderr
             )
             await nemotronAdapter.cancel()
@@ -473,25 +467,19 @@ extension KoettController {
         guard activeDictationID == session else { return false }
         do {
             let fallbackStartedAt = ProcessInfo.processInfo.systemUptime
-            let result = try await DictationTranscriber.transcribe(
-                url,
-                using: manager,
-                detector: speechDetector,
-                boost: vocabularyBooster.boost,
-                onProgress: decodeProgressHandler
-            )
+            let result = try await transcribeAudio(url, for: .dictation, onProgress: decodeProgressHandler)
             transcriptionCompleted = true
             let asrReadyAt = ProcessInfo.processInfo.systemUptime
             let rawText = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
             let completion = try await completeDictation(
                 rawText,
                 words: Self.timedWords(rawText, result),
-                model: "Parakeet v2 (Nemotron recovery)",
+                model: "\(speechEngine.offlineEngine.displayName) (Nemotron recovery)",
                 session: session,
                 deliveredText: &deliveredText
             )
             guard case .pasted(let text, let textReadyAt, let pastePostedAt) = completion else { return true }
-            print("PASTE POSTED by Parakeet recovery (\(text.count) characters)")
+            print("PASTE POSTED by \(speechEngine.offlineEngine.displayName) recovery (\(text.count) characters)")
             print(String(
                 format: "LATENCY recovery-start %.1fms | recovery-ASR %.1fms | cleanup %.1fms | delivery %.1fms | release-to-paste-post %.1fms",
                 (fallbackStartedAt - releaseEventTimestamp) * 1_000,
@@ -505,7 +493,7 @@ extension KoettController {
             if transcriptionCompleted {
                 showDeliveryFailure(error, text: deliveredText)
             }
-            fputs("Error: Parakeet recovery failed: \(error.localizedDescription)\n", stderr)
+            fputs("Error: \(speechEngine.offlineEngine.displayName) recovery failed: \(error.localizedDescription)\n", stderr)
             return transcriptionCompleted
         }
     }

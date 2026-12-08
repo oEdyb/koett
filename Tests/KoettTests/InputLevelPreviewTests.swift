@@ -47,7 +47,7 @@ final class InputLevelPreviewTests: XCTestCase {
         let suite = "koett-preview-\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let controller = try KoettController(defaults: defaults, speechEngine: .parakeet,
+        let controller = try KoettController(defaults: defaults, speechEngine: .cohereTranscribe2Nano,
             transcriptPersistence: TranscriptPersistence(
                 history: TranscriptStore(fileURL: root.appendingPathComponent("test-history.md")),
                 recovery: FailedTranscriptStore(directoryURL: root.appendingPathComponent("test-recovery"))))

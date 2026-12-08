@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 
 REPO = Path(__file__).resolve().parent.parent
 LINUX = sys.platform.startswith('linux')
-ENGINE = 'sherpa-onnx 1.13.5' if LINUX else 'FluidAudio 0.15.6'
+ENGINE = 'sherpa-onnx 1.13.5' if LINUX else 'FluidAudio 0.18.6'
 CACHE = ((Path(os.environ.get('XDG_CACHE_HOME', Path.home() / '.cache')) / 'koett')
          if LINUX else Path.home() / 'Library/Caches/Koett') / 'CLI Transcripts'
 MAX_SECONDS = 10800

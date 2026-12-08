@@ -266,7 +266,7 @@ final class SketchClipboardTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("koett-sketch-clipboard-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "koett-sketch-clipboard-" + UUID().uuidString))
-        let controller = try KoettController(defaults: defaults, speechEngine: .parakeet,
+        let controller = try KoettController(defaults: defaults, speechEngine: .cohereTranscribe2Nano,
             transcriptPersistence: TranscriptPersistence(
                 history: TranscriptStore(fileURL: root.appendingPathComponent("Transcripts.md")),
                 recovery: FailedTranscriptStore(directoryURL: root.appendingPathComponent("Failed"))))
