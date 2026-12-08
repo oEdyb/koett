@@ -68,7 +68,8 @@ class TranscribeTests(unittest.TestCase):
             def fake_run(args):
                 calls.append(args)
                 if args[0] == binary:
-                    Path(args[4]).write_text(json.dumps([{
+                    output_path = Path(args[args.index('--results-json') + 1])
+                    output_path.write_text(json.dumps([{
                         'text': 'Raw words.', 'audioSeconds': 2,
                         'engineMilliseconds': 120,
                     }]))
@@ -84,9 +85,155 @@ class TranscribeTests(unittest.TestCase):
                 result = cli.transcribe(str(media), 'v2', no_cache=True)
             self.assertEqual(result['text'], 'Raw words.')
             self.assertEqual(result['asr_seconds'], 0.12)
+            self.assertEqual(result['style'], 'clean')
+            self.assertNotIn('words', result)
             self.assertFalse(result['cached'])
-            self.assertEqual(calls[-1][1:3], ['--model-version', 'v2'])
+            self.assertEqual(calls[-1][1:5], ['--model-version', 'v2', '--style', 'clean'])
             self.assertEqual(list((root / 'cache').iterdir()), [])
+
+    def test_words_and_verbatim_cache_isolation_and_output(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            binary = root / 'CrossPlatform/target/release/koett-transcribe-engine'
+            binary.parent.mkdir(parents=True)
+            binary.touch()
+            media = root / 'input.wav'
+            media.touch()
+            calls = []
+            sample_words = [
+                {'word': 'Um,', 'start': 0.12, 'end': 0.34},
+                {'word': 'hello.', 'start': 0.4, 'end': 0.85},
+            ]
+
+            def fake_run(args):
+                calls.append(args)
+                if args[0] == binary:
+                    output_path = Path(args[args.index('--results-json') + 1])
+                    output_path.write_text(json.dumps([{
+                        'text': 'Um, hello.',
+                        'audioSeconds': 2.0,
+                        'engineMilliseconds': 95.0,
+                        'words': sample_words,
+                    }]))
+
+            probe = subprocess.CompletedProcess([], 0, json.dumps({
+                'streams': [{'codec_type': 'audio'}], 'format': {'duration': '2'}
+            }))
+            with patch.object(cli, 'REPO', root), patch.object(cli, 'LINUX', True), \
+                    patch.object(cli, 'CACHE', root / 'cache/results'), \
+                    patch.object(cli, 'require', side_effect=lambda name: name), \
+                    patch.object(cli, 'run', side_effect=fake_run), \
+                    patch.object(cli.subprocess, 'run', return_value=probe):
+                url = 'https://example.com/v'
+                clean_key = cli.cache_path(url, 'cohere', True, style='clean', words=False)
+                default_key = cli.cache_path(url, 'cohere', True)
+                verbatim_key = cli.cache_path(url, 'cohere', True, style='verbatim', words=False)
+                words_key = cli.cache_path(url, 'cohere', True, style='clean', words=True)
+                both_key = cli.cache_path(url, 'cohere', True, style='verbatim', words=True)
+                self.assertEqual(clean_key, default_key)
+                self.assertEqual(len({clean_key, verbatim_key, words_key, both_key}), 4)
+
+                result = cli.transcribe(str(media), 'cohere', verbatim=True, words=True)
+                self.assertEqual(result['style'], 'verbatim')
+                self.assertEqual(result['words'], sample_words)
+                self.assertFalse(result['cached'])
+                self.assertIn('--style', calls[-1])
+                self.assertIn('verbatim', calls[-1])
+                self.assertIn('--words', calls[-1])
+
+                cached = cli.transcribe(str(media), 'cohere', style='verbatim', words=True)
+                self.assertTrue(cached['cached'])
+                self.assertEqual(cached['words'], sample_words)
+
+                with self.assertRaises(ValueError):
+                    cli.transcribe(str(media), 'cohere', style='clean', verbatim=True)
+                with self.assertRaises(ValueError):
+                    cli.transcribe(str(media), 'cohere', style=['verbatim', 'clean'])
+                with self.assertRaises(ValueError):
+                    cli.transcribe(str(media), 'v3', verbatim=True)
+                with self.assertRaises(ValueError):
+                    cli.transcribe(str(media), 'v3', words=True)
+
+    def test_legacy_cache_adds_style_and_malformed_cache_recovers(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            binary = root / 'CrossPlatform/target/release/koett-transcribe-engine'
+            binary.parent.mkdir(parents=True)
+            binary.touch()
+            media = root / 'input.wav'
+            media.touch()
+            cache_dir = root / 'cache/results'
+            cache_dir.mkdir(parents=True)
+
+            def fake_run(args):
+                if args[0] == binary:
+                    output_path = Path(args[args.index('--results-json') + 1])
+                    output_path.write_text(json.dumps([{
+                        'text': 'Fresh words.',
+                        'audioSeconds': 2.0,
+                        'engineMilliseconds': 50.0,
+                    }]))
+
+            probe = subprocess.CompletedProcess([], 0, json.dumps({
+                'streams': [{'codec_type': 'audio'}], 'format': {'duration': '2'}
+            }))
+            with patch.object(cli, 'REPO', root), patch.object(cli, 'LINUX', True), \
+                    patch.object(cli, 'CACHE', cache_dir), \
+                    patch.object(cli, 'require', side_effect=lambda name: name), \
+                    patch.object(cli, 'run', side_effect=fake_run), \
+                    patch.object(cli.subprocess, 'run', return_value=probe):
+                url = 'https://example.com/legacy'
+                legacy = {
+                    'source': url,
+                    'model': 'Cohere Transcribe 2.0',
+                    'text': 'Legacy clean text.',
+                }
+                cli.cache_path(url, 'cohere', True).write_text(json.dumps(legacy))
+                hit = cli.transcribe(url, 'cohere')
+                self.assertTrue(hit['cached'])
+                self.assertEqual(hit['text'], 'Legacy clean text.')
+                self.assertEqual(hit['style'], 'clean')
+
+                for corrupt in ('null', '[]'):
+                    cli.cache_path(str(media.resolve()), 'cohere', False).write_text(corrupt)
+                    rebuilt = cli.transcribe(str(media), 'cohere')
+                    self.assertFalse(rebuilt['cached'])
+                    self.assertEqual(rebuilt['text'], 'Fresh words.')
+                    self.assertEqual(rebuilt['style'], 'clean')
+
+    def test_missing_or_null_words_in_engine_output_fails_when_requested(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            binary = root / 'CrossPlatform/target/release/koett-transcribe-engine'
+            binary.parent.mkdir(parents=True)
+            binary.touch()
+            media = root / 'input.wav'
+            media.touch()
+            probe = subprocess.CompletedProcess([], 0, json.dumps({
+                'streams': [{'codec_type': 'audio'}], 'format': {'duration': '2'}
+            }))
+
+            for payload in (
+                {'text': 'Hello.', 'audioSeconds': 2.0, 'engineMilliseconds': 50.0},
+                {'text': 'Hello.', 'audioSeconds': 2.0, 'engineMilliseconds': 50.0, 'words': None},
+            ):
+                def fake_run(args, payload=payload):
+                    if args[0] == binary:
+                        output_path = Path(args[args.index('--results-json') + 1])
+                        output_path.write_text(json.dumps([payload]))
+
+                with patch.object(cli, 'REPO', root), patch.object(cli, 'LINUX', True), \
+                        patch.object(cli, 'CACHE', root / 'cache/results'), \
+                        patch.object(cli, 'require', side_effect=lambda name: name), \
+                        patch.object(cli, 'run', side_effect=fake_run), \
+                        patch.object(cli.subprocess, 'run', return_value=probe):
+                    with self.assertRaises(RuntimeError):
+                        cli.transcribe(str(media), 'cohere', words=True, no_cache=True)
+
+    def test_main_rejects_conflicting_repeated_style_flags(self):
+        with patch.object(cli, 'LINUX', True), \
+                patch.object(sys, 'argv', ['koett-transcribe', '--style', 'verbatim', '--style', 'clean', 'https://example.com/v']):
+            self.assertEqual(cli.main(), 1)
 
     def test_failed_process_and_timeout_are_errors(self):
         with self.assertRaises(RuntimeError):

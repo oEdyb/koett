@@ -28,12 +28,35 @@ const TRANSCRIBE_ERR_OUTPUT_REPETITION: c_int = 19;
 const TRANSCRIBE_ABI_MODEL_LOAD_PARAMS: c_int = 0;
 const TRANSCRIBE_ABI_SESSION_PARAMS: c_int = 1;
 const TRANSCRIBE_ABI_RUN_PARAMS: c_int = 2;
+const TRANSCRIBE_ABI_SEGMENT: c_int = 6;
 const TRANSCRIBE_ABI_WORD: c_int = 7;
 
 const TRANSCRIBE_BACKEND_AUTO: c_int = 0;
 const TRANSCRIBE_BACKEND_CPU: c_int = 1;
+const TRANSCRIBE_TIMESTAMPS_NONE: c_int = 0;
 const TRANSCRIBE_TIMESTAMPS_WORD: c_int = 3;
+const TRANSCRIBE_TRANSCRIPT_STYLE_VERBATIM: c_int = 1;
 const TRANSCRIBE_TRANSCRIPT_STYLE_CLEAN: c_int = 2;
+
+/// Output style for Cohere Transcribe 2.0 models.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum TranscriptStyle {
+    /// Fillers, repetitions, and false starts removed (dictation default).
+    #[default]
+    Clean,
+    /// Spoken words kept verbatim, including fillers, repetitions, and false starts.
+    Verbatim,
+}
+
+impl TranscriptStyle {
+    #[cfg(target_os = "linux")]
+    fn as_c_int(self) -> c_int {
+        match self {
+            Self::Clean => TRANSCRIBE_TRANSCRIPT_STYLE_CLEAN,
+            Self::Verbatim => TRANSCRIBE_TRANSCRIPT_STYLE_VERBATIM,
+        }
+    }
+}
 
 #[repr(C)]
 struct TranscribeModelLoadParams {
@@ -73,6 +96,19 @@ struct TranscribeRunParams {
 }
 
 #[repr(C)]
+struct TranscribeSegment {
+    struct_size: u64,
+    t0_ms: i64,
+    t1_ms: i64,
+    first_word: c_int,
+    n_words: c_int,
+    first_token: c_int,
+    n_tokens: c_int,
+    text: *const c_char,
+    speaker_id: i32,
+}
+
+#[repr(C)]
 struct TranscribeWord {
     struct_size: u64,
     t0_ms: i64,
@@ -91,6 +127,7 @@ struct TranscribeApi {
     model_load_params_init: unsafe extern "C" fn(*mut TranscribeModelLoadParams),
     session_params_init: unsafe extern "C" fn(*mut TranscribeSessionParams),
     run_params_init: unsafe extern "C" fn(*mut TranscribeRunParams),
+    segment_init: unsafe extern "C" fn(*mut TranscribeSegment),
     word_init: unsafe extern "C" fn(*mut TranscribeWord),
     open: unsafe extern "C" fn(
         *const c_char,
@@ -103,6 +140,8 @@ struct TranscribeApi {
     model_backend: unsafe extern "C" fn(*const c_void) -> *const c_char,
     run: unsafe extern "C" fn(*mut c_void, *const f32, c_int, *const TranscribeRunParams) -> c_int,
     full_text: unsafe extern "C" fn(*const c_void) -> *const c_char,
+    n_segments: unsafe extern "C" fn(*const c_void) -> c_int,
+    get_segment: unsafe extern "C" fn(*const c_void, c_int, *mut TranscribeSegment) -> c_int,
     n_words: unsafe extern "C" fn(*const c_void) -> c_int,
     get_word: unsafe extern "C" fn(*const c_void, c_int, *mut TranscribeWord) -> c_int,
 }
@@ -206,6 +245,10 @@ fn load_api_from(path: &Path) -> Result<TranscribeApi, String> {
                 b"transcribe_run_params_init\0",
                 unsafe extern "C" fn(*mut TranscribeRunParams)
             ),
+            segment_init: sym!(
+                b"transcribe_segment_init\0",
+                unsafe extern "C" fn(*mut TranscribeSegment)
+            ),
             word_init: sym!(
                 b"transcribe_word_init\0",
                 unsafe extern "C" fn(*mut TranscribeWord)
@@ -244,6 +287,14 @@ fn load_api_from(path: &Path) -> Result<TranscribeApi, String> {
                 b"transcribe_full_text\0",
                 unsafe extern "C" fn(*const c_void) -> *const c_char
             ),
+            n_segments: sym!(
+                b"transcribe_n_segments\0",
+                unsafe extern "C" fn(*const c_void) -> c_int
+            ),
+            get_segment: sym!(
+                b"transcribe_get_segment\0",
+                unsafe extern "C" fn(*const c_void, c_int, *mut TranscribeSegment) -> c_int
+            ),
             n_words: sym!(
                 b"transcribe_n_words\0",
                 unsafe extern "C" fn(*const c_void) -> c_int
@@ -269,6 +320,11 @@ fn load_api_from(path: &Path) -> Result<TranscribeApi, String> {
                 TRANSCRIBE_ABI_RUN_PARAMS,
                 std::mem::size_of::<TranscribeRunParams>(),
                 "transcribe_run_params",
+            ),
+            (
+                TRANSCRIBE_ABI_SEGMENT,
+                std::mem::size_of::<TranscribeSegment>(),
+                "transcribe_segment",
             ),
             (
                 TRANSCRIBE_ABI_WORD,
@@ -380,12 +436,73 @@ impl CohereTranscriber {
         self.model_load
     }
 
+    /// Transcribes a complete recording directly through `transcribe.cpp`'s native
+    /// long-form energy chunker (non-overlapping <= 35 s pieces) with the requested
+    /// transcript style, keeping native 10 ms word timestamps intact across long files.
+    #[cfg(target_os = "linux")]
+    pub fn transcribe_long_form(
+        &mut self,
+        audio: &AudioRecording,
+        style: TranscriptStyle,
+        want_words: bool,
+    ) -> Result<Transcript, String> {
+        let audio_duration = audio.duration();
+        let started = Instant::now();
+        let (text, words) = self.decode_with_options(
+            audio.sample_rate,
+            &audio.samples,
+            0.0,
+            DecodeOptions {
+                style,
+                want_words,
+                strict_offline: true,
+            },
+        )?;
+        Ok(Transcript {
+            raw: None,
+            text,
+            words,
+            audio_duration,
+            transcription: started.elapsed(),
+        })
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn transcribe_long_form(
+        &mut self,
+        _audio: &AudioRecording,
+        _style: TranscriptStyle,
+        _want_words: bool,
+    ) -> Result<Transcript, String> {
+        Err("Cohere Transcribe 2.0 GGUF runtime is currently enabled on Linux only".to_string())
+    }
+
     #[cfg(target_os = "linux")]
     fn decode_timed_text(
         &mut self,
         sample_rate: i32,
         samples: &[f32],
         offset: f32,
+    ) -> Result<(String, Vec<TimedWord>), String> {
+        self.decode_with_options(
+            sample_rate,
+            samples,
+            offset,
+            DecodeOptions {
+                style: TranscriptStyle::Clean,
+                want_words: true,
+                strict_offline: false,
+            },
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    fn decode_with_options(
+        &mut self,
+        sample_rate: i32,
+        samples: &[f32],
+        offset: f32,
+        options: DecodeOptions,
     ) -> Result<(String, Vec<TimedWord>), String> {
         if samples.is_empty() {
             return Ok((String::new(), Vec::new()));
@@ -412,8 +529,11 @@ impl CohereTranscriber {
                 .collect();
             sanitized.as_slice()
         };
+        if options.strict_offline && is_all_zero_pcm(pcm) {
+            return Ok((String::new(), Vec::new()));
+        }
 
-        let status = self.run_once(pcm);
+        let status = self.run_once(pcm, options.style, options.want_words)?;
         let status = if status == TRANSCRIBE_ERR_BACKEND && !self.using_cpu_fallback {
             eprintln!("cohere_backend_error=reloading_on_cpu");
             let (session, backend) = open_session(
@@ -425,21 +545,20 @@ impl CohereTranscriber {
             self.session = session;
             self.backend = backend;
             self.using_cpu_fallback = true;
-            self.run_once(pcm)
+            self.run_once(pcm, options.style, options.want_words)?
         } else {
             status
         };
 
-        if status != TRANSCRIBE_OK
-            && status != TRANSCRIBE_ERR_OUTPUT_TRUNCATED
-            && status != TRANSCRIBE_ERR_OUTPUT_REPETITION
-        {
+        let is_partial =
+            status == TRANSCRIBE_ERR_OUTPUT_TRUNCATED || status == TRANSCRIBE_ERR_OUTPUT_REPETITION;
+        if status != TRANSCRIBE_OK && (options.strict_offline || !is_partial) {
             return Err(format!(
                 "Cohere transcription failed: {}",
                 status_message(&self.session.api, status)
             ));
         }
-        if status == TRANSCRIBE_ERR_OUTPUT_TRUNCATED || status == TRANSCRIBE_ERR_OUTPUT_REPETITION {
+        if is_partial {
             eprintln!(
                 "cohere_partial_result={}",
                 status_message(&self.session.api, status)
@@ -458,16 +577,40 @@ impl CohereTranscriber {
         if text.is_empty() {
             return Ok((String::new(), Vec::new()));
         }
-        let words = extract_words(&self.session, offset, duration, &text);
+        let words = if options.want_words {
+            if options.strict_offline {
+                verify_segment_alignment(&self.session)?;
+            }
+            extract_words(
+                &self.session,
+                offset,
+                duration,
+                &text,
+                options.strict_offline,
+            )?
+        } else {
+            Vec::new()
+        };
         Ok((text, words))
     }
 
     #[cfg(target_os = "linux")]
-    fn run_once(&mut self, pcm: &[f32]) -> c_int {
+    fn run_once(
+        &mut self,
+        pcm: &[f32],
+        style: TranscriptStyle,
+        want_words: bool,
+    ) -> Result<c_int, String> {
+        let n_samples = i32::try_from(pcm.len())
+            .map_err(|_| "audio is too long for transcribe.cpp".to_string())?;
         let mut params = unsafe { std::mem::zeroed::<TranscribeRunParams>() };
         unsafe { (self.session.api.run_params_init)(&mut params) };
-        params.timestamps = TRANSCRIBE_TIMESTAMPS_WORD;
-        params.transcript_style = TRANSCRIBE_TRANSCRIPT_STYLE_CLEAN;
+        params.timestamps = if want_words {
+            TRANSCRIBE_TIMESTAMPS_WORD
+        } else {
+            TRANSCRIBE_TIMESTAMPS_NONE
+        };
+        params.transcript_style = style.as_c_int();
         // Short clips (< 4 s) default to English to avoid auto-language guesses on
         // 1-2 word dictations; longer clips auto-detect across all 14 languages.
         let lang_en = CString::new("en").expect("static string");
@@ -476,8 +619,7 @@ impl CohereTranscriber {
         } else {
             std::ptr::null()
         };
-        let n_samples = i32::try_from(pcm.len()).unwrap_or(i32::MAX);
-        unsafe { (self.session.api.run)(self.session.ptr, pcm.as_ptr(), n_samples, &params) }
+        Ok(unsafe { (self.session.api.run)(self.session.ptr, pcm.as_ptr(), n_samples, &params) })
     }
 
     #[cfg(target_os = "linux")]
@@ -795,22 +937,112 @@ fn status_message(api: &TranscribeApi, status: c_int) -> String {
 }
 
 #[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+struct DecodeOptions {
+    style: TranscriptStyle,
+    want_words: bool,
+    strict_offline: bool,
+}
+
+#[cfg(target_os = "linux")]
+fn is_all_zero_pcm(pcm: &[f32]) -> bool {
+    pcm.iter().all(|sample| *sample == 0.0)
+}
+
+#[cfg(target_os = "linux")]
+fn has_word_chars(text: &str) -> bool {
+    text.chars().any(char::is_alphanumeric)
+}
+
+#[cfg(target_os = "linux")]
+fn validate_segment_word_coverage(segments: &[(&str, c_int, i64, i64)]) -> Result<(), String> {
+    for (index, (text, n_words, t0_ms, t1_ms)) in segments.iter().enumerate() {
+        if has_word_chars(text) && *n_words <= 0 {
+            return Err(format!(
+                "Cohere word alignment missing for chunk {} ({:.2}s-{:.2}s)",
+                index,
+                (*t0_ms).max(0) as f64 / 1000.0,
+                (*t1_ms).max(0) as f64 / 1000.0
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn verify_segment_alignment(session: &SessionHandle) -> Result<(), String> {
+    let count = unsafe { (session.api.n_segments)(session.ptr) };
+    if count < 0 {
+        return Err("Cohere word alignment returned an invalid segment count".to_string());
+    }
+    let mut owned = Vec::with_capacity(count as usize);
+    for index in 0..count {
+        let mut segment = unsafe { std::mem::zeroed::<TranscribeSegment>() };
+        unsafe { (session.api.segment_init)(&mut segment) };
+        let status = unsafe { (session.api.get_segment)(session.ptr, index, &mut segment) };
+        if status != TRANSCRIBE_OK {
+            return Err(format!(
+                "Cohere segment read failed at chunk {index}: {}",
+                status_message(&session.api, status)
+            ));
+        }
+        let seg_text = if segment.text.is_null() {
+            String::new()
+        } else {
+            unsafe { CStr::from_ptr(segment.text) }
+                .to_string_lossy()
+                .trim()
+                .to_string()
+        };
+        owned.push((seg_text, segment.n_words, segment.t0_ms, segment.t1_ms));
+    }
+    let borrowed: Vec<(&str, c_int, i64, i64)> = owned
+        .iter()
+        .map(|(text, n_words, t0_ms, t1_ms)| (text.as_str(), *n_words, *t0_ms, *t1_ms))
+        .collect();
+    validate_segment_word_coverage(&borrowed)
+}
+
+#[cfg(target_os = "linux")]
 fn extract_words(
     session: &SessionHandle,
     offset: f32,
     duration: f32,
     text: &str,
-) -> Vec<TimedWord> {
+    strict_offline: bool,
+) -> Result<Vec<TimedWord>, String> {
     let count = unsafe { (session.api.n_words)(session.ptr) };
-    if count <= 0 {
-        return estimate_words(text, offset, offset + duration);
+    if count < 0 {
+        if strict_offline {
+            return Err("Cohere word alignment returned an invalid word count".to_string());
+        }
+        return Ok(estimate_words(text, offset, offset + duration));
+    }
+    if count == 0 {
+        if strict_offline {
+            return if has_word_chars(text) {
+                Err("Cohere word alignment produced no word timestamps".to_string())
+            } else {
+                Ok(Vec::new())
+            };
+        }
+        return Ok(estimate_words(text, offset, offset + duration));
     }
     let mut words = Vec::with_capacity(count as usize);
     for index in 0..count {
         let mut word = unsafe { std::mem::zeroed::<TranscribeWord>() };
         unsafe { (session.api.word_init)(&mut word) };
         let status = unsafe { (session.api.get_word)(session.ptr, index, &mut word) };
-        if status != TRANSCRIBE_OK || word.text.is_null() {
+        if status != TRANSCRIBE_OK {
+            if strict_offline {
+                return Err(format!(
+                    "Cohere word alignment read failed at word {index}: {}",
+                    status_message(&session.api, status)
+                ));
+            }
+            continue;
+        }
+        if word.text.is_null() {
             continue;
         }
         let token = unsafe { CStr::from_ptr(word.text) }
@@ -829,15 +1061,46 @@ fn extract_words(
         });
     }
     if words.is_empty() {
-        estimate_words(text, offset, offset + duration)
-    } else {
-        words
+        if strict_offline {
+            if has_word_chars(text) {
+                return Err("Cohere word alignment produced no word timestamps".to_string());
+            }
+            return Ok(Vec::new());
+        }
+        return Ok(estimate_words(text, offset, offset + duration));
     }
+    Ok(words)
 }
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_zero_pcm_detects_silence_without_dropping_signal() {
+        assert!(is_all_zero_pcm(&[]));
+        assert!(is_all_zero_pcm(&[0.0, -0.0, 0.0]));
+        assert!(!is_all_zero_pcm(&[0.0, 1e-6, 0.0]));
+    }
+
+    #[test]
+    fn segment_alignment_validator_flags_missing_chunk_words() {
+        assert!(
+            validate_segment_word_coverage(&[
+                ("First chunk.", 2, 0, 30_000),
+                ("...", 0, 30_000, 31_000),
+                ("Second chunk.", 2, 31_000, 45_000),
+            ])
+            .is_ok()
+        );
+
+        let err = validate_segment_word_coverage(&[
+            ("First chunk.", 2, 0, 30_000),
+            ("Missing alignment chunk.", 0, 30_000, 45_000),
+        ])
+        .unwrap_err();
+        assert!(err.contains("chunk 1"), "unexpected error: {err}");
+    }
 
     #[test]
     #[ignore = "requires local Cohere model, libtranscribe.so, and sample WAV"]
@@ -872,5 +1135,58 @@ mod tests {
                 .all(|w| w[0].start <= w[1].start)
         );
         assert!(transcript.words.iter().any(|w| w.end > w.start));
+    }
+
+    #[test]
+    #[ignore = "requires local Cohere model, libtranscribe.so, and sample WAV"]
+    fn live_cohere_long_form_multichunk_and_silence() {
+        let model_dir = crate::model::LocalModel::CohereTranscribe2
+            .directory()
+            .expect("model directory");
+        let sample = PathBuf::from(std::env::var("HOME").expect("HOME"))
+            .join(".cache/koett/transcribe-build/src/samples/jfk.wav");
+        let single = AudioRecording::read_wav(&sample).expect("read jfk.wav");
+        let mut engine = CohereTranscriber::load(&model_dir, 4).expect("load cohere");
+
+        let silence = AudioRecording {
+            sample_rate: MODEL_SAMPLE_RATE,
+            samples: vec![0.0; MODEL_SAMPLE_RATE as usize * 2],
+        };
+        let silent = engine
+            .transcribe_long_form(&silence, TranscriptStyle::Verbatim, true)
+            .expect("silence");
+        assert!(silent.text.is_empty(), "got {:?}", silent.text);
+        assert!(silent.words.is_empty());
+
+        let mut repeated = Vec::with_capacity(single.samples.len() * 4);
+        for _ in 0..4 {
+            repeated.extend_from_slice(&single.samples);
+        }
+        let multi = AudioRecording {
+            sample_rate: single.sample_rate,
+            samples: repeated,
+        };
+        assert!(multi.duration().as_secs_f32() > 40.0);
+
+        for style in [TranscriptStyle::Clean, TranscriptStyle::Verbatim] {
+            let out = engine
+                .transcribe_long_form(&multi, style, true)
+                .expect("multi-chunk long form");
+            assert!(out.text.contains("fellow Americans"));
+            assert!(
+                out.words.len() >= 60,
+                "style={style:?} words={}",
+                out.words.len()
+            );
+            assert!(
+                out.words.windows(2).all(|w| w[0].start <= w[1].start),
+                "non-monotonic timestamps for {style:?}"
+            );
+            assert!(
+                out.words.last().unwrap().end > 35.0,
+                "expected recording-relative timestamps past 35 s for {style:?}, got {:?}",
+                out.words.last()
+            );
+        }
     }
 }

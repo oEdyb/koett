@@ -16,7 +16,7 @@ mod background;
 mod cohere;
 mod ctc_bias;
 mod hotwords;
-pub use cohere::CohereTranscriber;
+pub use cohere::{CohereTranscriber, TranscriptStyle};
 pub use ctc_bias::status as ctc_dictionary_bias_status;
 #[cfg(target_os = "linux")]
 mod meeting;
