@@ -100,7 +100,7 @@ fn bounded_json(
         }
     }
 }
-fn niri_json(request: &'static str) -> Option<serde_json::Value> {
+pub(crate) fn niri_json(request: &'static str) -> Option<serde_json::Value> {
     let child = Command::new("niri")
         .args(["msg", "-j", request])
         .stdout(Stdio::piped())

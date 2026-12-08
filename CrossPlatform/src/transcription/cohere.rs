@@ -16,9 +16,6 @@ use crate::audio::AudioRecording;
 pub const COHERE_MODEL_FILE: &str = "model.gguf";
 /// transcribe.cpp rejects audio shorter than two frame hops (320 samples / 20 ms).
 const MIN_COHERE_SAMPLES: usize = 320;
-/// Clips shorter than 4 seconds use explicit English to avoid auto-language
-/// misdetection on 1-2 word utterances; longer clips use auto language detect.
-const SHORT_CLIP_EN_SAMPLES: usize = MODEL_SAMPLE_RATE as usize * 4;
 
 const TRANSCRIBE_OK: c_int = 0;
 const TRANSCRIBE_ERR_BACKEND: c_int = 8;
@@ -611,14 +608,7 @@ impl CohereTranscriber {
             TRANSCRIBE_TIMESTAMPS_NONE
         };
         params.transcript_style = style.as_c_int();
-        // Short clips (< 4 s) default to English to avoid auto-language guesses on
-        // 1-2 word dictations; longer clips auto-detect across all 14 languages.
-        let lang_en = CString::new("en").expect("static string");
-        params.language = if pcm.len() < SHORT_CLIP_EN_SAMPLES {
-            lang_en.as_ptr()
-        } else {
-            std::ptr::null()
-        };
+        params.language = super::language_route::cohere_language(pcm.len());
         Ok(unsafe { (self.session.api.run)(self.session.ptr, pcm.as_ptr(), n_samples, &params) })
     }
 

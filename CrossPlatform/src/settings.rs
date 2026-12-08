@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::paths;
 
+pub mod app_modes;
+mod sync;
+
 static EDIT_LOCK: Mutex<()> = Mutex::new(());
 /// Free in the default desktops and in Koett; apps rarely bind it.
 pub const DEFAULT_DRAW_LOCK: &str = "Ctrl+Alt+D";
@@ -14,13 +17,15 @@ pub const DEFAULT_DRAW_LOCK: &str = "Ctrl+Alt+D";
 pub struct SettingsEdit {
     pub settings: Settings,
     path: PathBuf,
+    opened_shared: sync::SharedSettings,
     _guard: MutexGuard<'static, ()>,
 }
 
 impl SettingsEdit {
     /// Persist without releasing the edit lock, including when persistence fails.
     pub fn commit(&self) -> Result<(), String> {
-        self.settings.save_unlocked(&self.path)
+        self.settings
+            .save_unlocked(&self.path, Some(&self.opened_shared))
     }
 }
 
@@ -152,6 +157,9 @@ pub struct Settings {
     pub recording_limit_minutes: u32,
     pub replacements: Vec<crate::replacements::Replacement>,
     pub dictionary: Vec<crate::dictionary::DictionaryEntry>,
+    pub snippets: Vec<crate::replacements::Snippet>,
+    pub app_modes: Vec<app_modes::AppModeRule>,
+    pub sync_directory: Option<PathBuf>,
     pub pause_media: bool,
     /// Start and stop cues while dictating. Off by default: the pill already shows it.
     pub recording_sounds: bool,
@@ -198,6 +206,9 @@ impl Default for Settings {
             recording_limit_minutes: DEFAULT_RECORDING_LIMIT_MINUTES,
             replacements: Vec::new(),
             dictionary: Vec::new(),
+            snippets: Vec::new(),
+            app_modes: Vec::new(),
+            sync_directory: None,
             pause_media: false,
             recording_sounds: false,
             recording_sounds_volume: DEFAULT_RECORDING_SOUNDS_VOLUME,
@@ -225,8 +236,10 @@ impl Settings {
 
     pub fn edit_from(path: &Path) -> Result<SettingsEdit, String> {
         let guard = EDIT_LOCK.lock().map_err(|error| error.to_string())?;
+        let settings = Self::load_from(path)?;
         Ok(SettingsEdit {
-            settings: Self::load_from(path)?,
+            opened_shared: sync::SharedSettings::from(&settings),
+            settings,
             path: path.to_path_buf(),
             _guard: guard,
         })
@@ -286,6 +299,7 @@ impl Settings {
                         }
                     }
                 }
+                sync::load(&mut settings);
                 Ok(settings)
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
@@ -299,53 +313,28 @@ impl Settings {
 
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
         let _guard = EDIT_LOCK.lock().map_err(|error| error.to_string())?;
-        self.save_unlocked(path)
+        self.save_unlocked(path, None)
     }
 
-    fn save_unlocked(&self, path: &Path) -> Result<(), String> {
+    fn save_unlocked(
+        &self,
+        path: &Path,
+        opened_shared: Option<&sync::SharedSettings>,
+    ) -> Result<(), String> {
         self.validate_shortcuts()?;
-        let parent = path
-            .parent()
-            .ok_or_else(|| format!("{} has no parent directory", path.display()))?;
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
         let mut normalized = self.clone();
         for (action, value) in self.active_bindings() {
             *action.setting_mut(&mut normalized) =
                 value.parse::<crate::shortcut::Shortcut>()?.to_string();
         }
+        let shared = sync::stage_share(&mut normalized, opened_shared)?;
         let data = serde_json::to_vec_pretty(&normalized)
             .map_err(|error| format!("could not encode settings: {error}"))?;
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|error| error.to_string())?
-            .as_nanos();
-        let temporary = parent.join(format!(".settings-{}-{nonce}.part", std::process::id()));
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            options.mode(0o600);
+        let local = sync::AtomicWrite::stage(path, &data)?;
+        if let Some(shared) = shared {
+            shared.commit()?;
         }
-        let mut file = options
-            .open(&temporary)
-            .map_err(|error| format!("could not prepare settings: {error}"))?;
-        let result = (|| {
-            use std::io::Write as _;
-            file.write_all(&data)
-                .map_err(|error| format!("could not write settings: {error}"))?;
-            file.sync_all()
-                .map_err(|error| format!("could not sync settings: {error}"))?;
-            drop(file);
-            fs::rename(&temporary, path)
-                .map_err(|error| format!("could not save {}: {error}", path.display()))
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(&temporary);
-        }
-        result?;
-        Ok(())
+        local.commit()
     }
 
     pub fn merge_editor(self, opened: &Self, current: Self) -> Self {
@@ -376,6 +365,15 @@ impl Settings {
         }
         if self.dictionary != opened.dictionary {
             merged.dictionary = self.dictionary;
+        }
+        if self.snippets != opened.snippets {
+            merged.snippets = self.snippets;
+        }
+        if self.app_modes != opened.app_modes {
+            merged.app_modes = self.app_modes;
+        }
+        if self.sync_directory != opened.sync_directory {
+            merged.sync_directory = self.sync_directory;
         }
         if self.pause_media != opened.pause_media {
             merged.pause_media = self.pause_media;
@@ -480,7 +478,7 @@ mod tests {
 
     use super::{DrawKey, PasteShortcut, Settings};
 
-    fn temporary_file(name: &str) -> std::path::PathBuf {
+    pub(super) fn temporary_file(name: &str) -> std::path::PathBuf {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()

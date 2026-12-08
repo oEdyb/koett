@@ -18,10 +18,12 @@ mod ctc_bias;
 mod hotwords;
 pub use cohere::{CohereTranscriber, TranscriptStyle};
 pub use ctc_bias::status as ctc_dictionary_bias_status;
+pub mod language_route;
 #[cfg(target_os = "linux")]
 mod meeting;
 mod nemotron;
 pub mod recovery;
+pub mod recovery_repair;
 #[cfg(target_os = "linux")]
 pub(crate) use meeting::{MAX_SPEECH_FRAMES, StreamingVad};
 pub use nemotron::NemotronTranscriber;
@@ -336,21 +338,6 @@ fn load_vad_with_buffer(
     })
 }
 
-impl ParakeetTranscriber {
-    /// The selected policy, including graceful spelling-only cache fallback.
-    pub fn dictionary_mode(&self) -> &'static str {
-        match self.dictionary_mode {
-            DictionaryMode::Spelling => "spelling_only",
-            DictionaryMode::Shared => "shared_encoder",
-            DictionaryMode::Experimental => "experimental_two_stream",
-        }
-    }
-
-    pub fn model_load(&self) -> Duration {
-        self.model_load
-    }
-}
-
 impl Transcriber for ParakeetTranscriber {
     fn transcribe(&mut self, audio: &AudioRecording) -> Result<Transcript, String> {
         if needs_segmentation(audio.duration()) {
@@ -366,6 +353,19 @@ fn needs_segmentation(duration: Duration) -> bool {
 }
 
 impl ParakeetTranscriber {
+    /// The selected policy, including graceful spelling-only cache fallback.
+    pub fn dictionary_mode(&self) -> &'static str {
+        match self.dictionary_mode {
+            DictionaryMode::Spelling => "spelling_only",
+            DictionaryMode::Shared => "shared_encoder",
+            DictionaryMode::Experimental => "experimental_two_stream",
+        }
+    }
+
+    pub fn model_load(&self) -> Duration {
+        self.model_load
+    }
+
     fn transcribe_short(&self, audio: &AudioRecording) -> Result<Transcript, String> {
         let audio_duration = audio.duration();
         progress_reset();

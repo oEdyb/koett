@@ -222,3 +222,195 @@ fn transcript_entry(record: &HistoryRecord) -> Result<String, String> {
         record.model
     ))
 }
+
+/// Dictation totals; meeting rows are excluded. Words are space-separated runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct DictationStats {
+    pub total: u64,
+    pub today: u64,
+    pub last_7_days: u64,
+    pub total_characters: u64,
+    pub median_characters: u64,
+    pub total_words: u64,
+    pub words_last_7_days: u64,
+}
+
+pub struct HistoryFilter<'a> {
+    pub contains: Option<&'a str>,
+    pub since_ms: Option<i64>,
+    pub until_ms: Option<i64>,
+    pub limit: usize,
+}
+
+const DICTATION: &str = "NOT (id >= 'meeting:' AND id < 'meeting;')";
+const WORDS: &str = "CASE WHEN trim(text)='' THEN 0 ELSE length(trim(text))-length(replace(trim(text),' ',''))+1 END";
+
+/// Never creates or migrates the database; a missing file is `None`.
+pub fn open_read_only(path: &Path) -> Result<Option<HistoryStore>, String> {
+    use rusqlite::{Connection, OpenFlags};
+    if !path.exists() {
+        return Ok(None);
+    }
+    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| e.to_string())?;
+    connection
+        .busy_timeout(std::time::Duration::from_secs(5))
+        .map_err(|e| e.to_string())?;
+    let version: i64 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(|e| e.to_string())?;
+    if !(1..=2).contains(&version) {
+        return Err(format!("unsupported history schema version {version}"));
+    }
+    Ok(Some(HistoryStore { connection }))
+}
+
+impl HistoryStore {
+    pub fn dictation_stats(&self) -> Result<DictationStats, String> {
+        let now = OffsetDateTime::now_utc();
+        self.dictation_stats_at(
+            now.to_offset(time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC)),
+        )
+    }
+
+    pub fn dictation_stats_at(&self, now: OffsetDateTime) -> Result<DictationStats, String> {
+        let midnight = now.replace_time(time::Time::MIDNIGHT);
+        let millis = |at: OffsetDateTime| (at.unix_timestamp_nanos() / 1_000_000) as i64;
+        let today = millis(midnight);
+        let week = millis(midnight - time::Duration::days(6));
+        let sql = format!(
+            "SELECT count(*), coalesce(sum(created_at_ms >= ?1),0), coalesce(sum(created_at_ms >= ?2),0), \
+             coalesce(sum(length(text)),0), coalesce(sum({WORDS}),0), \
+             coalesce(sum(CASE WHEN created_at_ms >= ?2 THEN {WORDS} ELSE 0 END),0) \
+             FROM transcripts WHERE {DICTATION}"
+        );
+        let mut stats = self
+            .connection
+            .query_row(&sql, rusqlite::params![today, week], |row| {
+                Ok(DictationStats {
+                    total: row.get::<_, i64>(0)? as u64,
+                    today: row.get::<_, i64>(1)? as u64,
+                    last_7_days: row.get::<_, i64>(2)? as u64,
+                    total_characters: row.get::<_, i64>(3)? as u64,
+                    total_words: row.get::<_, i64>(4)? as u64,
+                    words_last_7_days: row.get::<_, i64>(5)? as u64,
+                    median_characters: 0,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        if stats.total > 0 {
+            stats.median_characters = self
+                .connection
+                .query_row(
+                    &format!("SELECT length(text) FROM transcripts WHERE {DICTATION} ORDER BY length(text) LIMIT 1 OFFSET ?1"),
+                    [((stats.total - 1) / 2) as i64],
+                    |row| row.get::<_, i64>(0),
+                )
+                .map_err(|e| e.to_string())? as u64;
+        }
+        Ok(stats)
+    }
+
+    /// Newest first; `contains` is a case-insensitive substring of the text.
+    pub fn find(&self, filter: &HistoryFilter) -> Result<Vec<HistoryRecord>, String> {
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT id,created_at_ms,model,text,raw_text FROM transcripts \
+                 WHERE (?1 IS NULL OR instr(lower(text), lower(?1)) > 0) \
+                 AND (?2 IS NULL OR created_at_ms >= ?2) AND (?3 IS NULL OR created_at_ms < ?3) \
+                 ORDER BY created_at_ms DESC, id DESC LIMIT ?4",
+            )
+            .map_err(|e| e.to_string())?;
+        statement
+            .query_map(
+                rusqlite::params![
+                    filter.contains.filter(|text| !text.is_empty()),
+                    filter.since_ms,
+                    filter.until_ms,
+                    filter.limit as i64
+                ],
+                |row| {
+                    Ok(HistoryRecord {
+                        id: row.get(0)?,
+                        created_at_ms: row.get(1)?,
+                        model: row.get(2)?,
+                        text: row.get(3)?,
+                        raw_text: row.get(4)?,
+                    })
+                },
+            )
+            .map_err(|e| e.to_string())?
+            .collect::<Result<_, _>>()
+            .map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod stats_tests {
+    use super::*;
+    use time::macros::datetime;
+
+    #[test]
+    fn history_stats_count_dictations_by_day_and_skip_meetings() {
+        let directory =
+            std::env::temp_dir().join(format!("koett-history-stats-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        let path = directory.join("History.sqlite3");
+        let now = datetime!(2026-12-09 15:00 UTC);
+        let store = HistoryStore::open(&path).unwrap();
+        let save = |id: &str, at: OffsetDateTime, text: &str| {
+            store
+                .save(&HistoryRecord {
+                    id: id.into(),
+                    created_at_ms: (at.unix_timestamp_nanos() / 1_000_000) as i64,
+                    model: "cohere".into(),
+                    text: text.into(),
+                    raw_text: None,
+                })
+                .unwrap()
+        };
+        save("a", now - time::Duration::hours(1), "hello there world");
+        save("b", now - time::Duration::days(2), "one two");
+        save("c", now - time::Duration::days(30), "old note here now");
+        save(
+            "meeting:x",
+            now,
+            "a very long meeting transcript that must not count",
+        );
+        drop(store);
+
+        let store = open_read_only(&path).unwrap().unwrap();
+        let stats = store.dictation_stats_at(now).unwrap();
+        assert_eq!(
+            stats,
+            DictationStats {
+                total: 3,
+                today: 1,
+                last_7_days: 2,
+                total_characters: 17 + 7 + 17,
+                median_characters: 17,
+                total_words: 3 + 2 + 4,
+                words_last_7_days: 5,
+            }
+        );
+        let found = store
+            .find(&HistoryFilter {
+                contains: Some("TWO"),
+                since_ms: None,
+                until_ms: None,
+                limit: 5,
+            })
+            .unwrap();
+        assert_eq!(
+            found.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            ["b"]
+        );
+        assert!(
+            open_read_only(&directory.join("missing.sqlite3"))
+                .unwrap()
+                .is_none()
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
+}

@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 mod common;
 mod correct;
 mod merge;
+pub mod repo_files;
 
 pub use common::is_common;
 pub use correct::apply;

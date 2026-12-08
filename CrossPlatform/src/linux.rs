@@ -25,6 +25,7 @@ use x11rb::protocol::xproto::{self, ConnectionExt as _};
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 
+use self::completed_text::completed_text;
 use crate::history;
 use crate::meeting::{MeetingActivity, MeetingCall, MeetingRequest, MeetingUpdate, MeetingView};
 use crate::model::ModelProgress;
@@ -96,7 +97,7 @@ fn shortcut_status(value: serde_json::Value) {
     }
 }
 
-const APP_ID: &str = "com.olledyberg.Koett";
+pub(crate) const APP_ID: &str = "com.olledyberg.Koett";
 const SHORTCUT_ID: &str = "toggle-recording";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -375,6 +376,7 @@ mod ask_view;
 mod browser_media;
 pub(crate) mod child;
 mod clipboard_owner;
+mod completed_text;
 mod control;
 mod dictionary_view;
 mod escape;
@@ -399,7 +401,7 @@ mod menu_preferences;
 mod models_view;
 mod monitor_layout;
 mod native_keyboard;
-mod output;
+pub(crate) mod output;
 mod permissions_view;
 mod recording_overlay;
 mod recovery;
@@ -3455,27 +3457,6 @@ async fn configure_shortcut() -> Result<(), String> {
         .map_err(|_| "Desktop shortcut session closed during editing".to_string())?
 }
 
-fn completed_text(
-    raw: &str,
-    loaded: Result<Settings, String>,
-    last_known: &Settings,
-) -> (String, Option<String>) {
-    match loaded {
-        Ok(settings) => (own_words(raw, &settings), None),
-        Err(error) => (
-            own_words(raw, last_known),
-            Some(format!(
-                "Settings unavailable; using last valid replacements: {error}"
-            )),
-        ),
-    }
-}
-
-/// Runtime has restored dictionary spelling around cleanup; literal rules run last.
-fn own_words(raw: &str, settings: &Settings) -> String {
-    crate::replacements::apply(raw, &settings.replacements)
-}
-
 /// A replacement rule can empty a dictation after the engine saw real speech. Treat
 /// that as silence: delivering it would clear the clipboard and press paste.
 fn nothing_to_deliver(text: &str, has_image: bool) -> bool {
@@ -3870,13 +3851,6 @@ mod delivery_tests {
         assert!(receiver.try_recv().is_err());
     }
 
-    #[test]
-    fn corrupt_settings_preserve_raw_text_and_warn() {
-        let raw = "Keep Unicode: åäö 日本語";
-        let (text, warning) = completed_text(raw, Err("invalid JSON".into()), &Settings::default());
-        assert_eq!(text, raw);
-        assert!(warning.unwrap().contains("invalid JSON"));
-    }
     #[test]
     fn completed_text_remains_copyable_when_delivery_and_storage_fail() {
         let (sender, receiver) = mpsc::channel();

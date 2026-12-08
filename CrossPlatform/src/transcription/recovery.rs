@@ -40,7 +40,7 @@ fn create(directory: &Path) -> Result<(PathBuf, File), String> {
     Err("Could not allocate recovery recording".into())
 }
 
-fn write_header(file: &mut impl Write, rate: u32, samples: u64) -> std::io::Result<()> {
+pub(super) fn write_header(file: &mut impl Write, rate: u32, samples: u64) -> std::io::Result<()> {
     let size = u32::try_from(samples * 2).unwrap_or(u32::MAX - 36);
     file.write_all(b"RIFF")?;
     file.write_all(&(size + 36).to_le_bytes())?;

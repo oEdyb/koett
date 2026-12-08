@@ -17,6 +17,9 @@ use crate::transcription::{
 #[cfg(target_os = "linux")]
 use crate::meeting::{MeetingCall, MeetingController, MeetingEvent, MeetingUpdate};
 
+mod dictation_text;
+use dictation_text::prepare_dictation_text;
+
 #[cfg_attr(not(target_os = "linux"), derive(Clone))]
 pub enum EngineCommand {
     #[cfg(target_os = "linux")]
@@ -232,6 +235,7 @@ pub(crate) fn start_wav_lab(
 }
 
 pub fn start(settings: Settings) -> EngineHandle {
+    crate::transcription::recovery_repair::spawn();
     start_source(settings, CaptureSource::Microphone)
 }
 
@@ -357,7 +361,7 @@ fn run(
     };
     let mut cleaner = None;
     let mut preparation = None;
-    if settings.formatting.enabled {
+    if dictation_text::needs_formatting(&settings) {
         preparation = Some(start_formatting(settings.formatting, updates.clone()));
     }
     let mut capture_started = None::<std::time::Instant>;
@@ -827,10 +831,10 @@ fn run(
                     });
                     match saved {
                         Ok(()) => {
-                            if !formatting.enabled {
+                            settings.formatting = formatting;
+                            if !dictation_text::needs_formatting(&settings) {
                                 cleaner = None;
                             }
-                            settings.formatting = formatting;
                         }
                         Err(error) => {
                             let _ = updates.send(EngineUpdate::Notice(format!(
@@ -1139,15 +1143,21 @@ fn run(
                         let spelling = Settings::load()
                             .map(|saved| saved.dictionary)
                             .unwrap_or_else(|_| dictionary.current().to_vec());
-                        let prepared = prepare_dictation_text(&mut transcript, &spelling, |text| {
-                            if settings.formatting.enabled && !text.is_empty() {
-                                cleaner
-                                    .as_mut()
-                                    .map(|active| active.clean(text, settings.formatting))
-                            } else {
-                                None
-                            }
-                        });
+                        let mode = dictation_text::app_mode(&settings);
+                        if let Some(notice) = dictation_text::language_notice(&settings, &mode) {
+                            let _ = updates.send(EngineUpdate::Notice(notice));
+                        }
+                        let formatting = mode.formatting;
+                        let prepared =
+                            prepare_dictation_text(&mut transcript, &spelling, &mode, |text| {
+                                if formatting.enabled && !text.is_empty() {
+                                    cleaner
+                                        .as_mut()
+                                        .map(|active| active.clean(text, formatting))
+                                } else {
+                                    None
+                                }
+                            });
                         if let Err(error) = prepared {
                             let _ =
                                 updates.send(EngineUpdate::Notice(format!("Raw active: {error}")));
@@ -1322,85 +1332,6 @@ fn load_worker(
         TranscriptionWorker::start(ParakeetTranscriber::load_with_dictionary(
             directory, 2, dictionary,
         )?)
-    }
-}
-
-/// Follows the saved dictionary while idle, so Settings edits bias the next dictation.
-fn prepare_dictation_text(
-    transcript: &mut Transcript,
-    entries: &[crate::dictionary::DictionaryEntry],
-    cleanup: impl FnOnce(&str) -> Option<Result<String, String>>,
-) -> Result<(), String> {
-    if transcript.text.trim().is_empty() {
-        return Ok(());
-    }
-    let before = transcript.text.clone();
-    let spelled = crate::dictionary::apply(&before, entries);
-    let (text, result, cleaned) = match cleanup(&spelled) {
-        Some(Ok(text)) => (crate::dictionary::apply(&text, entries), Ok(()), true),
-        Some(Err(error)) => (spelled, Err(error), false),
-        None => (spelled, Ok(()), false),
-    };
-    if transcript.raw.is_none() && (text != before || cleaned) {
-        transcript.raw = Some(before);
-    }
-    transcript.text = text;
-    result
-}
-
-#[cfg(test)]
-mod dictionary_cleanup_tests {
-    use super::*;
-    fn transcript() -> Transcript {
-        Transcript {
-            raw: None,
-            text: "Use fuid audio".into(),
-            words: vec![],
-            audio_duration: Duration::ZERO,
-            transcription: Duration::ZERO,
-        }
-    }
-    #[test]
-    fn empty_asr_never_reaches_cleanup_or_changes_raw_recovery() {
-        for empty in ["", " \n\t", "\u{2003}"] {
-            let mut text = transcript();
-            text.text = empty.into();
-            text.raw = Some(empty.into());
-            prepare_dictation_text(&mut text, &[], |_| panic!("empty ASR reached cleanup"))
-                .unwrap();
-            assert_eq!(text.text, empty);
-            assert_eq!(text.raw.as_deref(), Some(empty));
-        }
-    }
-
-    #[test]
-    fn cleanup_sees_spelled_text_and_output_is_spelled_again() {
-        let dictionary = [crate::dictionary::DictionaryEntry::new(
-            "FluidAudio",
-            &["fuid audio"],
-        )];
-        let mut text = transcript();
-        prepare_dictation_text(&mut text, &dictionary, |input| {
-            assert_eq!(input, "Use FluidAudio");
-            Some(Ok("Use fuid audio!".into()))
-        })
-        .unwrap();
-        assert_eq!(text.text, "Use FluidAudio!");
-        assert_eq!(text.raw.as_deref(), Some("Use fuid audio"));
-    }
-    #[test]
-    fn cleanup_failure_retains_spelled_raw_and_original_recovery_text() {
-        let dictionary = [crate::dictionary::DictionaryEntry::new(
-            "FluidAudio",
-            &["fuid audio"],
-        )];
-        let mut text = transcript();
-        assert!(
-            prepare_dictation_text(&mut text, &dictionary, |_| Some(Err("timeout".into())))
-                .is_err()
-        );
-        assert_eq!(text.text, "Use FluidAudio");
-        assert_eq!(text.raw.as_deref(), Some("Use fuid audio"));
     }
 }
 
