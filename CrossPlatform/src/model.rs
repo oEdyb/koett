@@ -38,32 +38,42 @@ pub enum ModelProgress {
 pub enum LocalModel {
     #[default]
     Compact,
-    ParakeetV2,
+    #[serde(rename = "cohere_transcribe_2")]
+    CohereTranscribe2,
+    #[serde(rename = "cohere_transcribe_2_nano", alias = "parakeet_v2")]
+    CohereTranscribe2Nano,
     ParakeetV3,
     Nemotron,
 }
 
 impl LocalModel {
-    pub const ALL: [Self; 4] = [
-        Self::Compact,
-        Self::ParakeetV2,
+    pub const ALL: [Self; 5] = [
+        Self::CohereTranscribe2,
+        Self::CohereTranscribe2Nano,
         Self::ParakeetV3,
+        Self::Compact,
         Self::Nemotron,
     ];
 
     pub fn id(self) -> &'static str {
         match self {
             Self::Compact => "compact",
-            Self::ParakeetV2 => "parakeet_v2",
+            Self::CohereTranscribe2 => "cohere_transcribe_2",
+            Self::CohereTranscribe2Nano => "cohere_transcribe_2_nano",
             Self::ParakeetV3 => "parakeet_v3",
             Self::Nemotron => "nemotron",
         }
     }
 
+    pub fn is_cohere(self) -> bool {
+        matches!(self, Self::CohereTranscribe2 | Self::CohereTranscribe2Nano)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Compact => "Parakeet 110M · English",
-            Self::ParakeetV2 => "Parakeet v2 600M · English",
+            Self::CohereTranscribe2 => "Cohere Transcribe 2.0 · 2B · 14 languages",
+            Self::CohereTranscribe2Nano => "Cohere Transcribe 2.0 Nano · 450M · Fast",
             Self::ParakeetV3 => "Parakeet v3 600M · Multilingual incl. Swedish",
             Self::Nemotron => "Nemotron 0.6B · 560 ms · Experimental",
         }
@@ -80,10 +90,14 @@ impl LocalModel {
             ))
             .map_err(|error| format!("invalid v3 manifest: {error}")),
             Self::Compact => default_model_manifest(),
-            Self::ParakeetV2 => serde_json::from_str(include_str!(
-                "../model-manifests/parakeet-tdt-600m-v2-int8.json"
+            Self::CohereTranscribe2 => serde_json::from_str(include_str!(
+                "../model-manifests/cohere-transcribe-2.0-q8.json"
             ))
-            .map_err(|error| format!("invalid v2 manifest: {error}")),
+            .map_err(|error| format!("invalid cohere 2.0 manifest: {error}")),
+            Self::CohereTranscribe2Nano => serde_json::from_str(include_str!(
+                "../model-manifests/cohere-transcribe-2.0-nano-q8.json"
+            ))
+            .map_err(|error| format!("invalid cohere 2.0 nano manifest: {error}")),
         }
     }
 
@@ -91,7 +105,10 @@ impl LocalModel {
         let default = paths::default_model_directory()?;
         match self {
             Self::Compact => Ok(default),
-            Self::ParakeetV2 | Self::ParakeetV3 | Self::Nemotron => Ok(default
+            Self::CohereTranscribe2
+            | Self::CohereTranscribe2Nano
+            | Self::ParakeetV3
+            | Self::Nemotron => Ok(default
                 .parent()
                 .ok_or("model directory has no parent")?
                 .join(self.manifest()?.model_id)),
@@ -168,8 +185,11 @@ fn ensure_selected_model_inner(
         LocalModel::ParakeetV3 => digest_hex(&Sha256::digest(include_bytes!(
             "../model-manifests/parakeet-tdt-600m-v3-int8.json"
         ))),
-        LocalModel::ParakeetV2 => digest_hex(&Sha256::digest(include_bytes!(
-            "../model-manifests/parakeet-tdt-600m-v2-int8.json"
+        LocalModel::CohereTranscribe2 => digest_hex(&Sha256::digest(include_bytes!(
+            "../model-manifests/cohere-transcribe-2.0-q8.json"
+        ))),
+        LocalModel::CohereTranscribe2Nano => digest_hex(&Sha256::digest(include_bytes!(
+            "../model-manifests/cohere-transcribe-2.0-nano-q8.json"
         ))),
     };
     let destination = selection.directory()?;
@@ -192,7 +212,12 @@ fn ensure_selected_model_inner(
     fs::create_dir_all(parent)
         .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
     let transaction = create_install_transaction(parent)?;
-    let archive = transaction.join("model.tar.bz2.part");
+    let is_gguf = asr.source_url.ends_with(".gguf");
+    let archive = transaction.join(if is_gguf {
+        "model.gguf.part"
+    } else {
+        "model.tar.bz2.part"
+    });
     let vad_download = transaction.join("silero_vad.onnx.part");
     let download_total = asr.bytes + vad.bytes;
     let result: Result<PathBuf, String> = (|| {
@@ -330,6 +355,7 @@ fn download_file(
         && let Some(name) = url.rsplit('/').next()
     {
         caches.push(base.cache_dir().join("koett/model-evaluations").join(name));
+        caches.push(base.cache_dir().join("koett/cohere-models").join(name));
     }
     if restore_cached_release(caches, cancelled, |input| {
         write_verified_download(
@@ -529,40 +555,59 @@ fn install_archive(
     let transaction = archive
         .parent()
         .ok_or_else(|| format!("{} has no transaction folder", archive.display()))?;
-    let input = File::open(archive)
-        .map_err(|error| format!("could not open {}: {error}", archive.display()))?;
-    let decoder = BzDecoder::new(input);
-    let mut archive = tar::Archive::new(decoder);
-    let entries = archive
-        .entries()
-        .map_err(|error| format!("could not read the model archive: {error}"))?;
-    for entry in entries {
-        check_cancelled(cancelled)?;
-        let mut entry =
-            entry.map_err(|error| format!("could not read a model archive entry: {error}"))?;
-        let kind = entry.header().entry_type();
-        if !kind.is_file() && !kind.is_dir() {
-            return Err("the model archive contains an unsupported entry type".to_string());
-        }
-        let path = entry
-            .path()
-            .map_err(|error| format!("could not read model entry path: {error}"))?
-            .into_owned();
-        if !entry.unpack_in(transaction).map_err(|error| {
-            unpack_failure(
-                &transaction.join(
-                    path.components()
-                        .filter(|part| !matches!(part, std::path::Component::CurDir))
-                        .collect::<PathBuf>(),
-                ),
-                &error,
+    let extracted = transaction.join(&manifest.model_id);
+    let is_gguf = manifest
+        .files
+        .iter()
+        .any(|file| file.artifact == ASR_ARTIFACT && file.path == "model.gguf");
+    if is_gguf {
+        fs::create_dir_all(&extracted).map_err(|error| {
+            format!(
+                "could not create model folder {}: {error}",
+                extracted.display()
             )
-        })? {
-            return Err("the model archive contains an unsafe path".to_string());
+        })?;
+        fs::rename(archive, extracted.join("model.gguf")).map_err(|error| {
+            format!(
+                "could not place {} into the model transaction: {error}",
+                archive.display()
+            )
+        })?;
+    } else {
+        let input = File::open(archive)
+            .map_err(|error| format!("could not open {}: {error}", archive.display()))?;
+        let decoder = BzDecoder::new(input);
+        let mut archive = tar::Archive::new(decoder);
+        let entries = archive
+            .entries()
+            .map_err(|error| format!("could not read the model archive: {error}"))?;
+        for entry in entries {
+            check_cancelled(cancelled)?;
+            let mut entry =
+                entry.map_err(|error| format!("could not read a model archive entry: {error}"))?;
+            let kind = entry.header().entry_type();
+            if !kind.is_file() && !kind.is_dir() {
+                return Err("the model archive contains an unsupported entry type".to_string());
+            }
+            let path = entry
+                .path()
+                .map_err(|error| format!("could not read model entry path: {error}"))?
+                .into_owned();
+            if !entry.unpack_in(transaction).map_err(|error| {
+                unpack_failure(
+                    &transaction.join(
+                        path.components()
+                            .filter(|part| !matches!(part, std::path::Component::CurDir))
+                            .collect::<PathBuf>(),
+                    ),
+                    &error,
+                )
+            })? {
+                return Err("the model archive contains an unsafe path".to_string());
+            }
         }
     }
 
-    let extracted = transaction.join(&manifest.model_id);
     validate_model_files(
         &extracted,
         manifest

@@ -113,13 +113,17 @@ impl ModelsView {
         let details = gtk::Expander::new(Some("Downloads and licenses"));
         let links = gtk::Box::new(gtk::Orientation::Vertical, 4);
         let sizes = gtk::Label::new(Some(
-            "110M 105 MB · v2 483 MB · v3 488 MB · Nemotron 464 MB + v2 backup",
+            "Cohere 2.0 2.35 GB · Cohere Nano 528 MB · v3 488 MB · 110M 105 MB · Nemotron 464 MB",
         ));
         sizes.set_wrap(true);
         sizes.set_xalign(0.0);
         sizes.add_css_class("koett-setting-help");
         links.append(&sizes);
         for (url, label) in [
+            (
+                "https://huggingface.co/CohereLabs/cohere-transcribe-2.0",
+                "Cohere Labs · Transcribe 2.0 · Apache 2.0",
+            ),
             (
                 "https://k2-fsa.github.io/sherpa/onnx/pretrained_models/offline-transducer/nemo-transducer-models.html",
                 "NVIDIA · sherpa-onnx · CC BY 4.0",
@@ -169,8 +173,10 @@ impl ModelsView {
     pub fn active(&self, name: &str) {
         let label = if name.starts_with("sherpa-onnx-nemotron-speech-streaming") {
             "Nemotron 0.6B · 560 ms · Experimental"
-        } else if name == "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8" {
-            "Parakeet v2 600M · TDT int8"
+        } else if name == "cohere-transcribe-2.0-q8" {
+            crate::model::LocalModel::CohereTranscribe2.label()
+        } else if name == "cohere-transcribe-2.0-nano-q8" {
+            crate::model::LocalModel::CohereTranscribe2Nano.label()
         } else if name == "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8" {
             crate::model::LocalModel::ParakeetV3.label()
         } else if name == crate::paths::DEFAULT_MODEL_ID {

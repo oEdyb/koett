@@ -75,13 +75,13 @@ pub(super) fn validate_manifest(manifest: &ModelManifest) -> Result<(), String> 
             "test_wavs/0.wav",
             "test_wavs/1.wav",
         ],
-        "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8"
-        | "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8" => &[
+        "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8" => &[
             "encoder.int8.onnx",
             "decoder.int8.onnx",
             "joiner.int8.onnx",
             "tokens.txt",
         ],
+        "cohere-transcribe-2.0-nano-q8" | "cohere-transcribe-2.0-q8" => &["model.gguf"],
         "sherpa-onnx-nemotron-speech-streaming-en-0.6b-560ms-int8-2026-04-25" => &[
             "encoder.int8.onnx",
             "decoder.int8.onnx",

@@ -9,6 +9,9 @@ if [ -d "$ROOT/runtime/gtk" ]; then
     export XDG_DATA_DIRS="$ROOT/runtime/gtk/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
     export GTK_DATA_PREFIX="$ROOT/runtime/gtk"
 fi
+if [ -d "$ROOT/runtime/transcribe/lib" ]; then
+    export LD_LIBRARY_PATH="$ROOT/runtime/transcribe/lib:/opt/cuda/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
 if [ -d "$ROOT/runtime/bin" ]; then
     export PATH="$ROOT/runtime/bin:$PATH"
 fi

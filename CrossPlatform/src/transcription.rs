@@ -13,8 +13,10 @@ use crate::audio::AudioRecording;
 use crate::model::VAD_FILE;
 
 mod background;
+mod cohere;
 mod ctc_bias;
 mod hotwords;
+pub use cohere::CohereTranscriber;
 pub use ctc_bias::status as ctc_dictionary_bias_status;
 #[cfg(target_os = "linux")]
 mod meeting;
@@ -80,6 +82,68 @@ impl Transcript {
 
 pub trait Transcriber {
     fn transcribe(&mut self, audio: &AudioRecording) -> Result<Transcript, String>;
+}
+
+pub enum SpeechTranscriber {
+    Parakeet(ParakeetTranscriber),
+    Cohere(CohereTranscriber),
+}
+
+impl From<ParakeetTranscriber> for SpeechTranscriber {
+    fn from(value: ParakeetTranscriber) -> Self {
+        Self::Parakeet(value)
+    }
+}
+
+impl From<CohereTranscriber> for SpeechTranscriber {
+    fn from(value: CohereTranscriber) -> Self {
+        Self::Cohere(value)
+    }
+}
+
+impl SpeechTranscriber {
+    pub fn model_directory(&self) -> &Path {
+        match self {
+            Self::Parakeet(inner) => &inner.model_directory,
+            Self::Cohere(inner) => inner.model_directory(),
+        }
+    }
+
+    pub fn set_dictionary(
+        &mut self,
+        dictionary: &[crate::dictionary::DictionaryEntry],
+    ) -> Result<(), String> {
+        match self {
+            Self::Parakeet(inner) => inner.set_dictionary(dictionary),
+            // Cohere uses Koett's spelling/dictionary pass in prepare_dictation_text.
+            Self::Cohere(_) => Ok(()),
+        }
+    }
+
+    pub(super) fn transcribe_while_recording(
+        &mut self,
+        input_sample_rate: i32,
+        audio_chunks: std::sync::mpsc::Receiver<Vec<f32>>,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<Option<TimedText>, String> {
+        match self {
+            Self::Parakeet(inner) => {
+                inner.transcribe_while_recording(input_sample_rate, audio_chunks, cancelled)
+            }
+            Self::Cohere(inner) => {
+                inner.transcribe_while_recording(input_sample_rate, audio_chunks, cancelled)
+            }
+        }
+    }
+}
+
+impl Transcriber for SpeechTranscriber {
+    fn transcribe(&mut self, audio: &AudioRecording) -> Result<Transcript, String> {
+        match self {
+            Self::Parakeet(inner) => inner.transcribe(audio),
+            Self::Cohere(inner) => inner.transcribe(audio),
+        }
+    }
 }
 
 pub struct ParakeetTranscriber {

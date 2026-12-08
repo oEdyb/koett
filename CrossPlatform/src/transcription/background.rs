@@ -7,8 +7,8 @@ use std::time::Instant;
 use sherpa_onnx::{LinearResampler, VoiceActivityDetector};
 
 use super::{
-    DIRECT_DECODE_LIMIT, MODEL_SAMPLE_RATE, ParakeetTranscriber, Transcriber, Transcript,
-    VAD_WINDOW_SIZE,
+    DIRECT_DECODE_LIMIT, MODEL_SAMPLE_RATE, ParakeetTranscriber, SpeechTranscriber, Transcriber,
+    Transcript, VAD_WINDOW_SIZE,
 };
 use crate::annotation::TimedText;
 use crate::audio::AudioRecording;
@@ -53,16 +53,17 @@ enum WorkerCommand {
 }
 
 impl TranscriptionWorker {
-    pub fn start(transcriber: ParakeetTranscriber) -> Result<Self, String> {
+    pub fn start(transcriber: impl Into<SpeechTranscriber>) -> Result<Self, String> {
         Self::start_with_nemotron(transcriber, None)
     }
 
     pub fn start_with_nemotron(
-        transcriber: ParakeetTranscriber,
+        transcriber: impl Into<SpeechTranscriber>,
         nemotron: Option<super::NemotronTranscriber>,
     ) -> Result<Self, String> {
+        let transcriber = transcriber.into();
         let media_model = transcriber
-            .model_directory
+            .model_directory()
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "local-model".into());
@@ -225,7 +226,7 @@ impl Drop for TranscriptionWorker {
 }
 
 fn run_transcription_worker(
-    mut transcriber: ParakeetTranscriber,
+    mut transcriber: SpeechTranscriber,
     nemotron: Option<super::NemotronTranscriber>,
     commands: Receiver<WorkerCommand>,
 ) {
@@ -387,7 +388,11 @@ impl ParakeetTranscriber {
     }
 }
 
-fn accept_vad_windows(vad: &VoiceActivityDetector, samples: &mut Vec<f32>, offset: &mut usize) {
+pub(super) fn accept_vad_windows(
+    vad: &VoiceActivityDetector,
+    samples: &mut Vec<f32>,
+    offset: &mut usize,
+) {
     while *offset + VAD_WINDOW_SIZE <= samples.len() {
         vad.accept_waveform(&samples[*offset..*offset + VAD_WINDOW_SIZE]);
         *offset += VAD_WINDOW_SIZE;
@@ -399,7 +404,7 @@ fn accept_vad_windows(vad: &VoiceActivityDetector, samples: &mut Vec<f32>, offse
 }
 
 fn transcribe_media_pcm(
-    transcriber: &mut ParakeetTranscriber,
+    transcriber: &mut SpeechTranscriber,
     path: &std::path::Path,
     cancelled: &AtomicBool,
 ) -> Result<String, String> {

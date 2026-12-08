@@ -63,7 +63,7 @@ def source_identity(source):
 
 
 def cache_path(source, model, remote):
-    identity = [1, source, model, ENGINE.replace(' ', '-')]
+    identity = [1, source, model, engine_label(model).replace(' ', '-')]
     if not remote:
         stat = Path(source).stat()
         identity += [stat.st_size, stat.st_mtime_ns]
@@ -90,7 +90,7 @@ def transcribe(source, model, refresh=False, no_cache=False):
     if not no_cache and not refresh:
         try:
             result = json.loads(cached.read_text())
-            if result['source'] == source and result['model'] == f'Parakeet {model}' and isinstance(result['text'], str):
+            if result['source'] == source and result['model'] == model_label(model) and isinstance(result['text'], str):
                 result['cached'] = True
                 result['elapsed_seconds'] = round(time.monotonic() - started, 3)
                 return result
@@ -130,14 +130,14 @@ def transcribe(source, model, refresh=False, no_cache=False):
         audio = folder / 'audio.wav'
         run([ffmpeg, '-v', 'error', '-nostdin', '-i', media, '-map', '0:a:0',
              '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_f32le', audio])
-        print(f'Transcribing locally with Parakeet {model}…', file=sys.stderr)
+        print(f'Transcribing locally with {model_label(model)}…', file=sys.stderr)
         output = folder / 'result.json'
         run([binary, '--model-version', model, '--results-json', output, audio])
         record, = json.loads(output.read_text())
         result = {'schema_version': 1, 'source': source,
                   'title': metadata.get('title') or media.name,
                   'source_id': metadata.get('id'),
-                  'model': f'Parakeet {model}', 'engine': ENGINE,
+                  'model': model_label(model), 'engine': engine_label(model),
                   'transcript_status': 'raw_asr_unverified',
                   'duration_seconds': record['audioSeconds'],
                   'asr_seconds': round(record['engineMilliseconds'] / 1000, 3),
@@ -158,11 +158,25 @@ def transcribe(source, model, refresh=False, no_cache=False):
     return result
 
 
+def engine_label(model):
+    if LINUX and model in ('cohere', 'cohere-nano', 'v2'):
+        return 'transcribe.cpp 0.6.0'
+    return ENGINE
+
+
+def model_label(model):
+    if model == 'cohere':
+        return 'Cohere Transcribe 2.0'
+    if model in ('cohere-nano', 'v2'):
+        return 'Cohere Transcribe 2.0 Nano'
+    return f'Parakeet {model}'
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source', help='One video permalink or local media file')
-    parser.add_argument('--model', choices=('v2', 'v3'), default='v3',
-                        help='v3: multilingual (default); v2: English')
+    parser.add_argument('--model', choices=('cohere', 'cohere-nano', 'v2', 'v3'), default='cohere',
+                        help='cohere: Cohere Transcribe 2.0 2B (default); cohere-nano: 450M fast; v3: Parakeet v3 multilingual incl. Swedish')
     parser.add_argument('--text', action='store_true', help='Print only transcript text')
     parser.add_argument('--refresh', action='store_true', help='Replace cached result')
     parser.add_argument('--no-cache', action='store_true', help='Do not read or write transcript cache')

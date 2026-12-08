@@ -10,7 +10,8 @@ use crate::model::{self, ModelProgress};
 use crate::settings::Settings;
 use crate::state::{AppEvent, AppStatus};
 use crate::transcription::{
-    BackgroundSession, ParakeetTranscriber, Transcript, TranscriptionWorker, recovery,
+    BackgroundSession, CohereTranscriber, ParakeetTranscriber, Transcript, TranscriptionWorker,
+    recovery,
 };
 
 #[cfg(target_os = "linux")]
@@ -1308,13 +1309,15 @@ fn load_worker(
             );
         }
         let nemotron = crate::transcription::NemotronTranscriber::load(directory)?;
-        let backup = model::ensure_model(model::LocalModel::ParakeetV2, cancelled, |progress| {
+        let backup = model::ensure_model(model::LocalModel::Compact, cancelled, |progress| {
             let _ = updates.send(EngineUpdate::ModelProgress(progress));
         })?;
         TranscriptionWorker::start_with_nemotron(
             ParakeetTranscriber::load_with_dictionary(&backup, 2, dictionary)?,
             Some(nemotron),
         )
+    } else if selection.is_cohere() {
+        TranscriptionWorker::start(CohereTranscriber::load(directory, 4)?)
     } else {
         TranscriptionWorker::start(ParakeetTranscriber::load_with_dictionary(
             directory, 2, dictionary,

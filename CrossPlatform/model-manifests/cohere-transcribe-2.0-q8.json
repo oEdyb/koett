@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "app_model_schema_version": 1,
+  "model_id": "cohere-transcribe-2.0-q8",
+  "purpose": "Offline 14-language dictation with Cohere Transcribe 2.0 (2B, Q8_0 GGUF) and voice activity detection",
+  "artifacts": [
+    {
+      "id": "asr",
+      "source_url": "https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/resolve/c5ee570b152bafdede71a08da15a10526d889209/cohere-transcribe-2.0-Q8_0.gguf",
+      "immutable_revision": "huggingface:handy-computer/cohere-transcribe-2.0-gguf@c5ee570b152bafdede71a08da15a10526d889209/sha256:5541edf296d1c2eac72aa299d653ad750dc1161c8986e1a3df560c3f1507d9ca",
+      "bytes": 2352361856,
+      "sha256": "5541edf296d1c2eac72aa299d653ad750dc1161c8986e1a3df560c3f1507d9ca",
+      "license": "Apache-2.0",
+      "upstream_reference_url": "https://huggingface.co/CohereLabs/cohere-transcribe-2.0"
+    },
+    {
+      "id": "vad",
+      "source_url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx",
+      "immutable_revision": "github-release:130628817/asset:271935959/sha256:9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",
+      "bytes": 643854,
+      "sha256": "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",
+      "license": "MIT",
+      "upstream_reference_url": "https://github.com/snakers4/silero-vad"
+    }
+  ],
+  "files": [
+    {
+      "artifact": "asr",
+      "path": "model.gguf",
+      "bytes": 2352361856,
+      "sha256": "5541edf296d1c2eac72aa299d653ad750dc1161c8986e1a3df560c3f1507d9ca"
+    },
+    {
+      "artifact": "vad",
+      "path": "silero_vad.onnx",
+      "bytes": 643854,
+      "sha256": "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"
+    }
+  ]
+}

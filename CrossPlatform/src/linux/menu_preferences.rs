@@ -306,7 +306,9 @@ mod tests {
         );
         assert!(matches!(
             received.try_recv().unwrap(),
-            crate::runtime::EngineCommand::SwitchModel(crate::model::LocalModel::ParakeetV2)
+            crate::runtime::EngineCommand::SwitchModel(
+                crate::model::LocalModel::CohereTranscribe2Nano
+            )
         ));
         assert!(app.quit_busy());
         assert_eq!(app.menu_command("menu-model compact", None)["ok"], false);

@@ -69,7 +69,7 @@ impl Sidecar {
         }
         let path = std::env::var_os("KOETT_CTC_BIAS_MODEL")
             .map(PathBuf::from)
-            .or_else(|| crate::model::LocalModel::ParakeetV2.directory().ok())?;
+            .or_else(|| crate::model::LocalModel::ParakeetV3.directory().ok())?;
         if WORKER.get().is_none() && !path.join("encoder.int8.onnx").is_file() {
             return None;
         }
@@ -142,7 +142,7 @@ impl Worker {
                 }
                 let _failure = FailedOnExit(progress.clone());
                 if let Err(error) =
-                    crate::model::validate_local_model(crate::model::LocalModel::ParakeetV2, &path)
+                    crate::model::validate_local_model(crate::model::LocalModel::ParakeetV3, &path)
                 {
                     eprintln!("ctc_dictionary_sidecar_unavailable={error}");
                     return;

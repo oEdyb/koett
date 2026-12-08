@@ -780,7 +780,7 @@ mod tests {
         let settings = Settings {
             shortcut: "Alt+Space".to_string(),
             start_at_login: false,
-            selected_model: crate::model::LocalModel::ParakeetV2,
+            selected_model: crate::model::LocalModel::CohereTranscribe2,
             paste_shortcut: PasteShortcut::CtrlShiftV,
             model_directory: Some("custom-model".into()),
             ..Settings::default()
@@ -945,7 +945,7 @@ mod tests {
         original.save_to(&path).unwrap();
         fs::set_permissions(&directory, fs::Permissions::from_mode(0o500)).unwrap();
         let mut edit = Settings::edit_from(&path).unwrap();
-        edit.settings.selected_model = crate::model::LocalModel::ParakeetV2;
+        edit.settings.selected_model = crate::model::LocalModel::CohereTranscribe2;
         let result = edit.commit();
         drop(edit);
         fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
@@ -965,7 +965,7 @@ mod tests {
         let current = Settings {
             shortcut: "Alt+K".into(),
             microphone: Some("replacement".into()),
-            selected_model: crate::model::LocalModel::ParakeetV2,
+            selected_model: crate::model::LocalModel::CohereTranscribe2,
             ..opened.clone()
         };
         let edited = Settings {

@@ -3,7 +3,7 @@ use std::{env, ffi::OsString, path::PathBuf, process::ExitCode, sync::atomic::At
 use koett_engine::{
     audio::AudioRecording,
     model::{self, LocalModel},
-    transcription::{ParakeetTranscriber, Transcriber},
+    transcription::{CohereTranscriber, ParakeetTranscriber, SpeechTranscriber, Transcriber},
 };
 
 struct Arguments {
@@ -18,13 +18,14 @@ impl Arguments {
         let offline = args.first().is_some_and(|arg| arg == "--offline");
         let args = if offline { &args[1..] } else { args };
         if args.len() != 5 || args[0] != "--model-version" || args[2] != "--results-json" {
-            return Err("usage: koett-transcribe-engine [--offline] --model-version compact|v2|v3 --results-json OUTPUT WAV".into());
+            return Err("usage: koett-transcribe-engine [--offline] --model-version compact|cohere|cohere-nano|v2|v3 --results-json OUTPUT WAV".into());
         }
         let selection = match args[1].to_str() {
             Some("compact") => LocalModel::Compact,
-            Some("v2") => LocalModel::ParakeetV2,
+            Some("cohere") => LocalModel::CohereTranscribe2,
+            Some("cohere-nano") | Some("v2") => LocalModel::CohereTranscribe2Nano,
             Some("v3") => LocalModel::ParakeetV3,
-            _ => return Err("model must be compact, v2 or v3".into()),
+            _ => return Err("model must be compact, cohere, cohere-nano, v2 or v3".into()),
         };
         let output = PathBuf::from(&args[3]);
         let input = PathBuf::from(&args[4]);
@@ -62,7 +63,11 @@ fn run() -> Result<(), String> {
         return Err("expected 16 kHz mono WAV, at most three hours".into());
     }
     let directory = args.model_directory()?;
-    let mut engine = ParakeetTranscriber::load(&directory, 4)?;
+    let mut engine: SpeechTranscriber = if args.selection.is_cohere() {
+        CohereTranscriber::load(&directory, 4)?.into()
+    } else {
+        ParakeetTranscriber::load(&directory, 4)?.into()
+    };
     let result = engine.transcribe(&audio)?;
     let output = serde_json::json!([{
         "text": result.text,
@@ -94,7 +99,9 @@ mod tests {
     #[test]
     fn legacy_model_calls_keep_their_selection_and_paths() {
         for (name, selection) in [
-            ("v2", LocalModel::ParakeetV2),
+            ("cohere", LocalModel::CohereTranscribe2),
+            ("cohere-nano", LocalModel::CohereTranscribe2Nano),
+            ("v2", LocalModel::CohereTranscribe2Nano),
             ("v3", LocalModel::ParakeetV3),
         ] {
             let options = Arguments::parse(&args(&[

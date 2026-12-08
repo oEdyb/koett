@@ -24,9 +24,10 @@ impl Options {
         }
         let selection = match model.as_str() {
             "compact" => LocalModel::Compact,
-            "v2" => LocalModel::ParakeetV2,
+            "cohere" => LocalModel::CohereTranscribe2,
+            "cohere-nano" | "v2" => LocalModel::CohereTranscribe2Nano,
             "v3" => LocalModel::ParakeetV3,
-            _ => return Err("Model must be compact, v2 or v3".into()),
+            _ => return Err("Model must be compact, cohere, cohere-nano, v2 or v3".into()),
         };
         if !Path::new(source).is_absolute() {
             if offline {

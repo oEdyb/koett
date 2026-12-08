@@ -43,6 +43,7 @@ def main():
     parser.add_argument("--gtk-runtime", type=Path)
     parser.add_argument("--asr-runtime", type=Path)
     parser.add_argument("--llama-runtime", type=Path)
+    parser.add_argument("--transcribe-runtime", type=Path)
     parser.add_argument("--native-build-receipt", type=Path, help="Receipt for the native libraries linked into --binary (system flavor defaults to native-build/build-receipt.json)")
     args = parser.parse_args()
     if args.flavor == "current-pc" and not all([args.gtk_runtime, args.asr_runtime, args.llama_runtime]):
@@ -73,6 +74,8 @@ def main():
         for kind, runtime in [("gtk", args.gtk_runtime)]:
             shutil.copytree(runtime.resolve(), destination / "runtime" / kind, symlinks=False)
         shutil.copytree(args.llama_runtime.resolve(), destination / "runtime/llama", symlinks=False)
+        if args.transcribe_runtime is not None:
+            shutil.copytree(args.transcribe_runtime.resolve(), destination / "runtime/transcribe", symlinks=True)
         (destination / "runtime/bin").mkdir()
         wrapper = destination / "runtime/bin/llama-server"
         wrapper.write_text('#!/bin/sh\nROOT=$(dirname -- "$(readlink -f -- "$0")")/../llama\nexport LD_LIBRARY_PATH="$ROOT${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\nexec "$ROOT/llama-server" "$@"\n')
