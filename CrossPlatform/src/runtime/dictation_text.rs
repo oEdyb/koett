@@ -34,24 +34,10 @@ pub(super) fn app_mode(settings: &Settings) -> ResolvedAppMode {
 
 #[cfg(target_os = "linux")]
 fn focused_app_and_title() -> (Option<String>, Option<String>) {
-    if std::env::var_os("NIRI_SOCKET").is_some() {
-        let Some(value) = crate::linux::output::niri_json("focused-window") else {
-            return (None, None);
-        };
-        if value["pid"].as_u64() == Some(u64::from(std::process::id()))
-            || value["app_id"]
-                .as_str()
-                .is_some_and(|id| id == crate::linux::APP_ID)
-        {
-            return (None, None);
-        }
-        return (
-            value["app_id"].as_str().map(ToOwned::to_owned),
-            value["title"].as_str().map(ToOwned::to_owned),
-        );
-    }
-    let app_id = crate::linux::output::focused_identity().map(|(_, app_id)| app_id);
-    (app_id, None)
+    crate::linux::output::focused_window_info().map_or((None, None), |window| {
+        let app_id = Some(window.app_id).filter(|id| !id.is_empty());
+        (app_id, window.title)
+    })
 }
 
 /// Said when the app wants a language the loaded model cannot hear. The model

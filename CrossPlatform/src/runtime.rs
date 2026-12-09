@@ -3,21 +3,23 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use crate::audio::{AudioLevels, MicrophoneRecorder};
+use crate::audio::{AudioLevels, AudioRecording, MicrophoneRecorder};
 use crate::model::{self, ModelProgress};
 use crate::settings::Settings;
-use crate::state::{AppEvent, AppStatus};
+use crate::state::AppStatus;
 use crate::transcription::{
     BackgroundSession, CohereTranscriber, ParakeetTranscriber, Transcript, TranscriptionWorker,
-    recovery,
+    recovery::{self, SpooledAudio},
 };
 
 #[cfg(target_os = "linux")]
 use crate::meeting::{MeetingCall, MeetingController, MeetingEvent, MeetingUpdate};
 
 mod dictation_text;
+#[cfg(all(target_os = "linux", feature = "ask"))]
+use ask::{Ask, Route, answer_question, ask_cancelled_notice, begin_ask, route, send_ask};
 use dictation_text::prepare_dictation_text;
 
 #[cfg_attr(not(target_os = "linux"), derive(Clone))]
@@ -53,21 +55,7 @@ pub enum EngineCommand {
 #[cfg(target_os = "linux")]
 impl EngineCommand {
     pub(crate) fn conflicts_with_meeting(&self) -> bool {
-        matches!(
-            self,
-            Self::Toggle
-                | Self::Start
-                | Self::Stop
-                | Self::Cancel
-                | Self::Ask
-                | Self::AskStart
-                | Self::AskStop
-                | Self::CancelAsk
-                | Self::Media(_)
-                | Self::CancelMedia
-                | Self::SwitchModel(_)
-                | Self::Formatting(_)
-        )
+        !matches!(self, Self::Meeting(_) | Self::MeetingEvent(_) | Self::Quit)
     }
 }
 
@@ -143,22 +131,22 @@ pub struct EngineHandle {
 }
 
 impl EngineHandle {
+    fn new(commands: Sender<EngineCommand>, updates: Receiver<EngineUpdate>) -> Self {
+        Self {
+            commands,
+            updates,
+            cancelled: Arc::default(),
+            ask_cancelled: Arc::default(),
+            sessions: Arc::default(),
+            worker: None,
+        }
+    }
+
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn controlled() -> (Self, Receiver<EngineCommand>, Sender<EngineUpdate>) {
         let (commands, received) = mpsc::channel();
         let (updates, incoming) = mpsc::channel();
-        (
-            Self {
-                commands,
-                updates: incoming,
-                cancelled: Arc::new(AtomicBool::new(false)),
-                ask_cancelled: Arc::new(AtomicBool::new(false)),
-                sessions: Arc::new(DictationSessions::default()),
-                worker: None,
-            },
-            received,
-            updates,
-        )
+        (Self::new(commands, incoming), received, updates)
     }
 
     /// Invalidates the active dictation at once, before the queued Cancel
@@ -240,41 +228,32 @@ pub fn start(settings: Settings) -> EngineHandle {
 }
 
 fn start_source(settings: Settings, source: CaptureSource) -> EngineHandle {
-    let (command_sender, command_receiver) = mpsc::channel();
-    let (update_sender, update_receiver) = mpsc::channel();
-    let cancelled = Arc::new(AtomicBool::new(false));
-    let worker_cancelled = cancelled.clone();
-    let ask_cancelled = Arc::new(AtomicBool::new(false));
-    let worker_ask_cancelled = ask_cancelled.clone();
-    let sessions = Arc::new(DictationSessions::default());
-    let worker_sessions = sessions.clone();
+    let (commands, receive) = mpsc::channel();
+    let (updates, incoming) = mpsc::channel();
+    let mut handle = EngineHandle::new(commands, incoming);
     model::SWITCH_CANCELLED.store(false, Ordering::Release);
-    #[cfg(target_os = "linux")]
-    let post = command_sender.clone();
-    let worker = thread::spawn(move || {
+    let inbox = CommandInbox {
+        receive,
+        #[cfg(target_os = "linux")]
+        post: handle.commands.clone(),
+    };
+    let (cancelled, ask_cancelled, sessions) = (
+        handle.cancelled.clone(),
+        handle.ask_cancelled.clone(),
+        handle.sessions.clone(),
+    );
+    handle.worker = Some(thread::spawn(move || {
         run(
             settings,
-            CommandInbox {
-                receive: command_receiver,
-                #[cfg(target_os = "linux")]
-                post,
-            },
-            update_sender,
-            worker_cancelled,
-            worker_ask_cancelled,
-            worker_sessions,
+            inbox,
+            updates,
+            cancelled,
+            ask_cancelled,
+            sessions,
             source,
         )
-    });
-
-    EngineHandle {
-        commands: command_sender,
-        updates: update_receiver,
-        cancelled,
-        ask_cancelled,
-        sessions,
-        worker: Some(worker),
-    }
+    }));
+    handle
 }
 
 struct CommandInbox {
@@ -304,25 +283,29 @@ fn run(
     if cancelled.load(Ordering::Acquire) {
         return;
     }
-    let prepared = prepare_engine(&settings, &model::SWITCH_CANCELLED, &updates);
-    let (model_directory, worker) = match prepared {
-        Ok(prepared) => prepared,
-        Err(error)
-            if settings.model_directory.is_none()
-                && settings.selected_model != model::LocalModel::Compact =>
+    let prepare = |settings: &Settings| {
+        let directory = settings.model_directory.clone();
+        prepare_engine(
+            settings.selected_model,
+            directory,
+            &settings.dictionary,
+            &updates,
+        )
+    };
+    let prepared = prepare(&settings).or_else(|error| {
+        if settings.model_directory.is_some()
+            || settings.selected_model == model::LocalModel::Compact
         {
-            let _ = updates.send(EngineUpdate::Notice(format!(
-                "Selected model failed: {error}. Falling back to Parakeet 110M."
-            )));
-            settings.selected_model = model::LocalModel::Compact;
-            match prepare_engine(&settings, &model::SWITCH_CANCELLED, &updates) {
-                Ok(prepared) => prepared,
-                Err(error) => {
-                    send_error(&updates, error);
-                    return;
-                }
-            }
+            return Err(error);
         }
+        let _ = updates.send(EngineUpdate::Notice(format!(
+            "Selected model failed: {error}. Falling back to Parakeet 110M."
+        )));
+        settings.selected_model = model::LocalModel::Compact;
+        prepare(&settings)
+    });
+    let (model_directory, mut transcription) = match prepared {
+        Ok(prepared) => prepared,
         Err(error) => {
             send_error(&updates, error);
             return;
@@ -332,18 +315,13 @@ fn run(
     if cancelled.load(Ordering::Acquire) {
         return;
     }
-    let mut transcription = worker;
-    let mut dictionary = DictionarySync::new(settings.dictionary.clone());
+    let mut dictionary = DictionarySync {
+        entries: settings.dictionary.clone(),
+        checked: Instant::now(),
+    };
 
     let _ = updates.send(EngineUpdate::ActiveModel(model.clone()));
-    status = match status.next(AppEvent::Prepared, None) {
-        Ok(status) => status,
-        Err(error) => {
-            send_error(&updates, error);
-            return;
-        }
-    };
-    send_status(&updates, &status);
+    set_status(&updates, &mut status, AppStatus::Ready);
 
     #[cfg(target_os = "linux")]
     use crate::linux::media::MediaController;
@@ -359,144 +337,34 @@ fn run(
             None
         }
     };
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    let resume_media = || {
+        if let Some(media) = &media {
+            media_notice(&updates, media.resume());
+        }
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    let resume_media = || {};
     let mut cleaner = None;
     let mut preparation = None;
     if dictation_text::needs_formatting(&settings) {
         preparation = Some(start_formatting(settings.formatting, updates.clone()));
     }
-    let mut capture_started = None::<std::time::Instant>;
-    let mut recording_limit = Duration::from_secs(60 * 60);
-    let mut limit_warned = false;
-    let mut capture_levels = None::<AudioLevels>;
-    let mut recorder = None;
-    // The live recording's copy on disk; see `transcription::recovery`.
-    let mut spool: Option<recovery::Spool> = None;
-    let mut background: Option<BackgroundSession> = None;
+    let mut recording: Option<Recording> = None;
     #[cfg(any(target_os = "linux", target_os = "windows"))]
-    let mut media_operation: Option<MediaOperation> = None;
+    let mut media_job: Option<MediaJob> = None;
     #[cfg(all(target_os = "linux", feature = "ask"))]
-    let mut ask_image: Option<Vec<u8>> = None;
-    #[cfg(all(target_os = "linux", feature = "ask"))]
-    let mut answer: Option<crate::assistant::Answer> = None;
-    #[cfg(all(target_os = "linux", feature = "ask"))]
-    let mut screen_capture: Option<crate::assistant::screen::Capture> = None;
-    #[cfg(all(target_os = "linux", feature = "ask"))]
-    let mut speech: Option<crate::assistant::speech::Speech> = None;
+    let mut ask = Ask::Idle;
     loop {
         #[cfg(target_os = "linux")]
         meetings.check_sources(std::time::Instant::now());
         #[cfg(all(target_os = "linux", feature = "ask"))]
-        if (ask_image.is_some() || answer.is_some())
-            && let Some(active) = &speech
-        {
-            for notice in active.notices.try_iter() {
-                let _ = updates.send(EngineUpdate::Ask(
-                    serde_json::json!({"speech_notice": notice}),
-                ));
-            }
-        }
-        #[cfg(all(target_os = "linux", feature = "ask"))]
-        if ask_cancelled.load(Ordering::Acquire) {
-            speech = None;
-        }
-        #[cfg(all(target_os = "linux", feature = "ask"))]
-        if let Some(active) = &answer {
-            for event in active.updates.try_iter() {
-                let value = match event {
-                    crate::assistant::Update::Delta(text) => {
-                        let value = serde_json::json!({"delta": text});
-                        let _ = updates.send(EngineUpdate::Ask(value.clone()));
-                        if let Some(active) = &mut speech {
-                            active.append(&text);
-                        }
-                        continue;
-                    }
-                    crate::assistant::Update::Finished(result) => match result {
-                        Ok(()) => {
-                            if let Some(active) = &mut speech {
-                                active.finish();
-                            }
-                            serde_json::json!({"phase": "Done"})
-                        }
-                        Err(error) => {
-                            speech = None;
-                            serde_json::json!({"error": error})
-                        }
-                    },
-                };
-                let _ = updates.send(EngineUpdate::Ask(value));
-            }
-        }
+        ask.pump(&updates, ask_cancelled.load(Ordering::Acquire));
         #[cfg(any(target_os = "linux", target_os = "windows"))]
-        if let Some((fetch, download, reply)) = &mut media_operation {
-            if reply.is_none() {
-                match fetch.reply.try_recv() {
-                    Ok(Ok(audio)) => {
-                        let _ = updates.send(EngineUpdate::Notice("Transcribing locally…".into()));
-                        match transcription
-                            .media_request(audio.pcm.clone(), fetch.cancelled.clone())
-                        {
-                            Ok(result) => {
-                                *download = Some(audio);
-                                *reply = Some(result);
-                            }
-                            Err(error) => {
-                                media_failed(&updates, error, &fetch.cancelled);
-                                media_operation = None;
-                                status = AppStatus::Ready;
-                                send_status(&updates, &status);
-                            }
-                        }
-                    }
-                    Ok(Err(error)) => {
-                        media_failed(&updates, error, &fetch.cancelled);
-                        media_operation = None;
-                        status = AppStatus::Ready;
-                        send_status(&updates, &status);
-                    }
-                    Err(_) => {}
-                }
-            } else if let Some(Ok(result)) = reply.as_ref().map(|r| r.try_recv()) {
-                match result {
-                    Ok(text) => {
-                        if let Some(audio) = download {
-                            match crate::media_transcription::save(
-                                &audio.title,
-                                &audio.source,
-                                transcription.media_model(),
-                                &text,
-                            ) {
-                                Ok(path)
-                                    if path.parent().and_then(Path::file_name)
-                                        == Some(std::ffi::OsStr::new("Failed Transcripts")) =>
-                                {
-                                    let _ = updates.send(EngineUpdate::Notice(
-                                        "Media saved in transcript recovery".into(),
-                                    ));
-                                }
-                                #[cfg(target_os = "windows")]
-                                Ok(path)
-                                    if crate::paths::history_database().as_ref() == Ok(&path) =>
-                                {
-                                    let _ = updates.send(EngineUpdate::Notice(
-                                        "Media saved in History · Media file unavailable".into(),
-                                    ));
-                                }
-                                Ok(_) => {}
-                                Err(error) => {
-                                    let _ = updates.send(EngineUpdate::Notice(format!("Media storage failed: {error}. Copy the result before quitting")));
-                                }
-                            }
-                        }
-                        let _ = updates.send(EngineUpdate::Notice(format!("@media-result:{text}")));
-                    }
-                    Err(error) => {
-                        media_failed(&updates, error, &fetch.cancelled);
-                    }
-                }
-                media_operation = None;
-                status = AppStatus::Ready;
-                send_status(&updates, &status);
+        if let Some(job) = media_job.take() {
+            media_job = job.poll(&transcription, &updates);
+            if media_job.is_none() {
+                set_status(&updates, &mut status, AppStatus::Ready);
             }
         }
         if status == AppStatus::Ready
@@ -504,95 +372,50 @@ fn run(
             && let Ok(result) = receiver.try_recv()
         {
             let (_, worker) = preparation.take().expect("pending preparation");
-            match result {
+            let notice = match result {
                 Ok((mut candidate, formatting)) => {
+                    // Dropping the cleaner joins its worker.
                     candidate.supervisor = Some(worker);
-                    let saved = if crate::formatting::CANCELLED.load(Ordering::Acquire) {
-                        Err("S1-mini setup cancelled".into())
+                    if crate::formatting::CANCELLED.load(Ordering::Acquire) {
+                        "S1-mini setup cancelled".into()
                     } else {
-                        Settings::update(|current| {
-                            current.formatting = formatting;
-                        })
-                    };
-                    match saved {
-                        Ok(()) => {
-                            cleaner = Some(candidate);
-                            settings.formatting = formatting;
-                            let _ = updates.send(EngineUpdate::Notice("S1-mini ready".into()));
-                        }
-                        Err(error) => {
-                            let _ = updates.send(EngineUpdate::Notice(error));
+                        match Settings::update(|current| current.formatting = formatting) {
+                            Ok(()) => {
+                                cleaner = Some(candidate);
+                                settings.formatting = formatting;
+                                "S1-mini ready".into()
+                            }
+                            Err(error) => error,
                         }
                     }
                 }
                 Err(error) => {
                     let _ = worker.join();
-                    let _ = updates.send(EngineUpdate::Notice(format!("Raw active: {error}")));
+                    format!("Raw active: {error}")
                 }
-            }
+            };
+            let _ = updates.send(EngineUpdate::Notice(notice));
             let _ = updates.send(EngineUpdate::FormattingBusy(false));
             send_status(&updates, &status);
         }
         #[cfg(all(target_os = "linux", feature = "ask"))]
-        let screen_result = screen_capture
-            .as_ref()
-            .and_then(|capture| capture.result.try_recv().ok());
-        #[cfg(all(target_os = "linux", feature = "ask"))]
-        let capture_start = if let Some(result) = screen_result {
-            screen_capture = None;
-            match result {
-                Ok(image) => {
-                    ask_image = Some(image);
-                    let _ = updates.send(EngineUpdate::Ask(
-                        serde_json::json!({"reset": true, "phase": "Listening…", "screen": true}),
-                    ));
-                    true
-                }
-                Err(error) => {
-                    speech = None;
-                    let _ = updates.send(EngineUpdate::Ask(
-                        serde_json::json!({"error": error, "screen": false}),
-                    ));
-                    false
-                }
-            }
-        } else {
-            false
-        };
+        let capture_start = ask.poll_capture(&updates);
         #[cfg(not(all(target_os = "linux", feature = "ask")))]
         let capture_start = false;
         let command = if capture_start {
             EngineCommand::Start
-        } else if status == AppStatus::Recording {
-            let wait = limit_wait(
-                capture_started,
-                capture_levels.as_ref(),
-                recording_limit,
-                limit_warned,
-            );
-            match commands.recv_timeout(wait) {
+        } else if let Some(active) = &mut recording {
+            match commands.recv_timeout(active.wait()) {
                 Ok(command) => command,
                 // Pausing doesn't wake this wait, so look again before acting: paused
                 // time doesn't count toward the limit.
-                Err(RecvTimeoutError::Timeout)
-                    if !limit_wait(
-                        capture_started,
-                        capture_levels.as_ref(),
-                        recording_limit,
-                        limit_warned,
-                    )
-                    .is_zero() =>
-                {
-                    continue;
-                }
-                Err(RecvTimeoutError::Timeout) if !limit_warned => {
-                    limit_warned = true;
+                Err(RecvTimeoutError::Timeout) if !active.wait().is_zero() => continue,
+                Err(RecvTimeoutError::Timeout) if !active.warned => {
+                    active.warned = true;
                     let _ = updates.send(EngineUpdate::Notice(LIMIT_WARNING.to_string()));
                     continue;
                 }
-                Err(RecvTimeoutError::Timeout) => {
-                    recording_limit_reached(&updates, recording_limit)
-                }
+                Err(RecvTimeoutError::Timeout) => recording_limit_reached(&updates, active.limit),
                 Err(RecvTimeoutError::Disconnected) => break,
             }
         } else {
@@ -608,17 +431,16 @@ fn run(
         #[cfg(target_os = "linux")]
         let command = match command {
             EngineCommand::Meeting(call) => {
-                let ready = status == AppStatus::Ready
-                    && media_operation.is_none()
+                #[cfg(feature = "ask")]
+                let ask_idle = matches!(ask, Ask::Idle);
+                #[cfg(not(feature = "ask"))]
+                let ask_idle = true;
+                let free = ask_idle
+                    && status == AppStatus::Ready
+                    && media_job.is_none()
                     && preparation.is_none()
                     && sessions.delivering.load(Ordering::Acquire) == 0;
-                #[cfg(feature = "ask")]
-                let ready = ready
-                    && ask_image.is_none()
-                    && answer.is_none()
-                    && screen_capture.is_none()
-                    && speech.is_none();
-                meetings.dispatch(call, ready, &settings);
+                meetings.dispatch(call, free, &settings);
                 continue;
             }
             EngineCommand::MeetingEvent(event) => {
@@ -637,158 +459,49 @@ fn run(
             command => command,
         };
         #[cfg(all(target_os = "linux", feature = "ask"))]
-        let stopping_question = matches!(command, EngineCommand::AskStop | EngineCommand::Stop)
-            || matches!(command, EngineCommand::Ask | EngineCommand::Toggle)
-                && ask_image.is_some()
-                && status == AppStatus::Recording;
-        #[cfg(all(target_os = "linux", feature = "ask"))]
-        if !(capture_start || stopping_question) {
-            speech = None;
-        }
-        #[cfg(all(target_os = "linux", feature = "ask"))]
-        let command = match command {
-            EngineCommand::AskStart if status == AppStatus::Ready => EngineCommand::Ask,
-            EngineCommand::AskStop if status == AppStatus::Recording && ask_image.is_some() => {
-                EngineCommand::Ask
-            }
-            EngineCommand::AskStart | EngineCommand::AskStop => continue,
-            other => other,
-        };
-        #[cfg(all(target_os = "linux", feature = "ask"))]
-        let command = if ask_image.is_some()
-            && status == AppStatus::Recording
-            && matches!(
-                command,
-                EngineCommand::Start | EngineCommand::Toggle | EngineCommand::Stop
-            ) {
-            ask_image = None;
-            drop(recorder.take());
-            keep_spooled(&mut spool, "question dropped");
-            drop(background.take());
-            capture_started = None;
-            if let Some(media) = &media {
-                media_notice(&updates, media.resume());
-            }
-            status = AppStatus::Ready;
-            send_status(&updates, &status);
-            let _ = updates.send(EngineUpdate::Ask(
-                serde_json::json!({"phase": "Cancelled", "speech_notice": ""}),
-            ));
-            if matches!(command, EngineCommand::Stop) {
+        let command = match route(command, &status, ask.phase()) {
+            Route::Ignore => continue,
+            Route::BeginAsk => {
+                begin_ask(&mut ask, &ask_cancelled, &updates);
                 continue;
             }
-            EngineCommand::Start
-        } else {
-            command
-        };
-        #[cfg(all(target_os = "linux", feature = "ask"))]
-        let command = match command {
-            EngineCommand::Ask if status == AppStatus::Recording && ask_image.is_some() => {
-                EngineCommand::Stop
-            }
-            EngineCommand::Ask if status == AppStatus::Ready => {
-                answer = None;
-                ask_cancelled.store(false, Ordering::Release);
-                if screen_capture.is_some() {
+            Route::EndAsk { cancel, then_start } => {
+                if cancel {
+                    ask_cancelled.store(true, Ordering::Release);
+                }
+                if ask.take_question().is_some()
+                    && let Some(active) = recording.take()
+                {
+                    active.discard(if cancel {
+                        "question cancelled"
+                    } else {
+                        "question dropped"
+                    });
+                    resume_media();
+                    set_status(&updates, &mut status, AppStatus::Ready);
+                }
+                ask = Ask::Idle;
+                send_ask(&updates, ask_cancelled_notice());
+                if !then_start {
                     continue;
                 }
-                match crate::assistant::Configuration::load().and_then(|config| {
-                    config.validate()?;
-                    if config.enabled {
-                        Ok(())
-                    } else {
-                        Err("Enable Ask in provider configuration first".into())
-                    }
-                }) {
-                    Ok(()) => {
-                        let (hidden, ready) = std::sync::mpsc::channel();
-                        let _ = updates.send(EngineUpdate::PrepareAsk(hidden));
-                        if ready.recv_timeout(Duration::from_secs(2)).is_ok()
-                            && !ask_cancelled.load(Ordering::Acquire)
-                        {
-                            screen_capture = Some(crate::assistant::screen::Capture::default());
-                            match crate::assistant::speech::Configuration::load() {
-                                Ok(config) => {
-                                    speech = crate::assistant::speech::Speech::prepare(config)
-                                }
-                                Err(error) => {
-                                    let _ = updates.send(EngineUpdate::Ask(
-                                        serde_json::json!({"speech_notice": error}),
-                                    ));
-                                }
-                            }
-                        } else {
-                            let _ = updates.send(EngineUpdate::Ask(serde_json::json!({"error": "Could not prepare screen capture; try Ask again"})));
-                        }
-                    }
-                    Err(error) => {
-                        let _ =
-                            updates.send(EngineUpdate::Ask(serde_json::json!({"error": error})));
-                    }
-                }
-                continue;
+                EngineCommand::Start
             }
-            EngineCommand::Ask => continue,
-            EngineCommand::CancelAsk => {
-                ask_cancelled.store(true, Ordering::Release);
-                screen_capture = None;
-                speech = None;
-                answer = None;
-                if ask_image.take().is_some() && status == AppStatus::Recording {
-                    if let Some(media) = &media {
-                        media_notice(&updates, media.resume());
-                    }
-                    capture_started = None;
-                    drop(recorder.take());
-                    keep_spooled(&mut spool, "question cancelled");
-                    drop(background.take());
-                    status = AppStatus::Ready;
-                    send_status(&updates, &status);
-                }
-                let _ = updates.send(EngineUpdate::Ask(
-                    serde_json::json!({"phase": "Cancelled", "speech_notice": ""}),
-                ));
-                continue;
+            Route::Run(command, effect) => {
+                ask.apply(effect, &updates);
+                command
             }
-            other => other,
         };
-        #[cfg(all(target_os = "linux", feature = "ask"))]
-        if !matches!(
-            command,
-            EngineCommand::Start
-                | EngineCommand::Stop
-                | EngineCommand::Toggle
-                | EngineCommand::Ask
-                | EngineCommand::CancelAsk
-        ) {
-            screen_capture = None;
-        }
-        #[cfg(all(target_os = "linux", feature = "ask"))]
-        if matches!(command, EngineCommand::Start | EngineCommand::Toggle)
-            && !capture_start
-            && ask_image.is_none()
-        {
-            screen_capture = None;
-            if answer.take().is_some() {
-                let _ = updates.send(EngineUpdate::Ask(
-                    serde_json::json!({"phase": "Cancelled", "speech_notice": ""}),
-                ));
-            }
-        }
         match command {
             #[cfg(target_os = "linux")]
-            EngineCommand::Meeting(_) | EngineCommand::MeetingEvent(_) => unreachable!(),
-            #[cfg(target_os = "linux")]
-            EngineCommand::Ask
+            EngineCommand::Meeting(_)
+            | EngineCommand::MeetingEvent(_)
+            | EngineCommand::Ask
             | EngineCommand::CancelAsk
             | EngineCommand::AskStart
             | EngineCommand::AskStop => continue,
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             EngineCommand::Media(source) => {
-                #[cfg(all(target_os = "linux", feature = "ask"))]
-                {
-                    answer = None;
-                }
                 if status != AppStatus::Ready || preparation.is_some() {
                     #[cfg(target_os = "windows")]
                     let _ = updates.send(EngineUpdate::Notice(
@@ -801,9 +514,8 @@ fn run(
                     let _ = progress_updates.send(EngineUpdate::Notice(phase.into()));
                 }) {
                     Ok(fetch) => {
-                        media_operation = Some((fetch, None, None));
-                        status = AppStatus::Transcribing;
-                        send_status(&updates, &status);
+                        media_job = Some(MediaJob::Fetching(fetch));
+                        set_status(&updates, &mut status, AppStatus::Transcribing);
                     }
                     Err(error) => {
                         let _ = updates.send(EngineUpdate::Notice(error));
@@ -814,8 +526,8 @@ fn run(
             }
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             EngineCommand::CancelMedia => {
-                if let Some((fetch, _, _)) = &media_operation {
-                    fetch.cancelled.store(true, Ordering::Release);
+                if let Some(job) = &media_job {
+                    job.cancelled().store(true, Ordering::Release);
                 }
             }
             EngineCommand::Quit => break,
@@ -826,10 +538,7 @@ fn run(
                 if formatting.enabled && cleaner.is_none() {
                     preparation = Some(start_formatting(formatting, updates.clone()));
                 } else {
-                    let saved = Settings::update(|current| {
-                        current.formatting = formatting;
-                    });
-                    match saved {
+                    match Settings::update(|current| current.formatting = formatting) {
                         Ok(()) => {
                             settings.formatting = formatting;
                             if !dictation_text::needs_formatting(&settings) {
@@ -856,59 +565,33 @@ fn run(
                 if !begin_model_switch(&cancelled, &model::SWITCH_CANCELLED) {
                     break;
                 }
-                status = AppStatus::Starting;
-                send_status(&updates, &status);
-                let candidate =
-                    model::ensure_model(selection, &model::SWITCH_CANCELLED, |progress| {
-                        let _ = updates.send(EngineUpdate::ModelProgress(progress));
-                    })
-                    .and_then(|directory| {
-                        let worker = load_worker(
-                            &directory,
-                            selection,
-                            dictionary.current(),
-                            &model::SWITCH_CANCELLED,
-                            &updates,
-                        );
-                        #[cfg(target_os = "windows")]
-                        let worker = worker.map_err(|error| {
-                            model::report_model_result(
-                                selection,
-                                Err(error),
-                                &model::SWITCH_CANCELLED,
-                            )
-                            .unwrap_err()
-                        });
-                        Ok((directory, worker?))
-                    });
-                match candidate {
-                    Ok((directory, worker)) if !model::SWITCH_CANCELLED.load(Ordering::Acquire) => {
-                        let saved = Settings::update(|current| {
-                            current.selected_model = selection;
-                            current.model_directory = None;
-                        });
-                        match saved {
-                            Ok(()) => {
-                                transcription.stop();
-                                transcription = worker;
-                                model = model_name(&directory);
-                                let _ = updates.send(EngineUpdate::ActiveModel(model.clone()));
-                            }
-                            Err(error) => {
-                                worker.stop();
-                                let _ = updates
-                                    .send(EngineUpdate::Notice(format!("@model-notice:{error}")));
-                            }
+                set_status(&updates, &mut status, AppStatus::Starting);
+                let failure = match prepare_engine(selection, None, &dictionary.entries, &updates) {
+                    Ok((_, worker)) if model::SWITCH_CANCELLED.load(Ordering::Acquire) => {
+                        worker.stop();
+                        None
+                    }
+                    Ok((directory, worker)) => match Settings::update(|current| {
+                        current.selected_model = selection;
+                        current.model_directory = None;
+                    }) {
+                        Ok(()) => {
+                            std::mem::replace(&mut transcription, worker).stop();
+                            model = model_name(&directory);
+                            let _ = updates.send(EngineUpdate::ActiveModel(model.clone()));
+                            None
                         }
-                    }
-                    Ok((_, worker)) => worker.stop(),
-                    Err(error) => {
-                        let _ =
-                            updates.send(EngineUpdate::Notice(format!("@model-notice:{error}")));
-                    }
+                        Err(error) => {
+                            worker.stop();
+                            Some(error)
+                        }
+                    },
+                    Err(error) => Some(error),
+                };
+                if let Some(error) = failure {
+                    let _ = updates.send(EngineUpdate::Notice(format!("@model-notice:{error}")));
                 }
-                status = AppStatus::Ready;
-                send_status(&updates, &status);
+                set_status(&updates, &mut status, AppStatus::Ready);
             }
             EngineCommand::SwitchModel(_) => {
                 let _ = updates.send(EngineUpdate::Notice(
@@ -918,61 +601,63 @@ fn run(
             EngineCommand::Toggle | EngineCommand::Start if status == AppStatus::Ready => {
                 #[cfg(target_os = "windows")]
                 send_status(&updates, &AppStatus::Starting);
-                let mut current = match Settings::load() {
-                    Ok(current) => {
-                        settings = current.clone();
-                        current
-                    }
+                match Settings::load() {
+                    Ok(current) => settings = current,
                     Err(error) => {
                         let _ = updates.send(EngineUpdate::Notice(format!(
                             "Settings unavailable; using last valid input settings: {error}"
                         )));
-                        settings.clone()
                     }
-                };
+                }
+                // An app-mode rule added since launch may need S1-mini; start it the same
+                // non-blocking way launch does.
+                if dictation_text::needs_formatting(&settings)
+                    && cleaner.is_none()
+                    && preparation.is_none()
+                {
+                    preparation = Some(start_formatting(settings.formatting, updates.clone()));
+                }
                 let input_resolution = match &source {
                     CaptureSource::Microphone => {
-                        crate::audio::resolve_recording_input(current.microphone.as_deref())
+                        crate::audio::resolve_recording_input(settings.microphone.as_deref())
                     }
                     #[cfg(target_os = "windows")]
-                    CaptureSource::WavFixture { .. } => Ok(current.microphone.clone()),
+                    CaptureSource::WavFixture { .. } => Ok(settings.microphone.clone()),
                 };
                 let mut input_notice = None;
-                match input_resolution.as_ref() {
-                    Ok(replacement) if replacement != &current.microphone => {
-                        let previous = current.microphone.clone();
-                        current.microphone = replacement.clone();
-                        let saved = Settings::update(|latest| {
-                            if latest.microphone == previous {
-                                latest.microphone = current.microphone.clone();
-                            }
-                        });
-                        settings.microphone = current.microphone.clone();
-                        let notice = match saved {
-                            Ok(()) => {
-                                "Selected microphone unavailable; replacement input saved".into()
-                            }
-                            Err(error) => format!(
-                                "Selected microphone unavailable; using replacement input for this recording. Could not save: {error}"
-                            ),
-                        };
-                        input_notice = Some(notice);
-                    }
-                    Ok(_) => {}
-                    Err(_) => {}
+                if let Ok(replacement) = &input_resolution
+                    && replacement != &settings.microphone
+                {
+                    let previous = std::mem::replace(&mut settings.microphone, replacement.clone());
+                    let saved = Settings::update(|latest| {
+                        if latest.microphone == previous {
+                            latest.microphone = replacement.clone();
+                        }
+                    });
+                    input_notice = Some(match saved {
+                        Ok(()) => "Selected microphone unavailable; replacement input saved".into(),
+                        Err(error) => format!(
+                            "Selected microphone unavailable; using replacement input for this recording. Could not save: {error}"
+                        ),
+                    });
                 }
                 #[cfg(any(target_os = "linux", target_os = "windows"))]
                 if input_resolution.is_ok()
-                    && current.pause_media
+                    && settings.pause_media
                     && let Some(media) = &media
                 {
                     media_notice(&updates, media.pause());
                 }
+                #[cfg(all(target_os = "linux", feature = "ask"))]
+                let offline = matches!(ask, Ask::Listening { .. });
+                #[cfg(not(all(target_os = "linux", feature = "ask")))]
+                let offline = false;
+                let limit = Duration::from_secs(u64::from(settings.recording_limit_minutes) * 60);
                 match input_resolution
                     .and_then(|_| match &source {
                         CaptureSource::Microphone => {
                             MicrophoneRecorder::start_streaming_with_device(
-                                current.microphone.as_deref(),
+                                settings.microphone.as_deref(),
                             )
                         }
                         #[cfg(target_os = "windows")]
@@ -980,51 +665,21 @@ fn run(
                             crate::audio::windows_capture::start_wav_proxy(path)
                         }
                     })
-                    .and_then(|(started, audio_chunks)| {
-                        #[cfg(all(target_os = "linux", feature = "ask"))]
-                        let offline = ask_image.is_some();
-                        #[cfg(not(all(target_os = "linux", feature = "ask")))]
-                        let offline = false;
-                        let (started_spool, audio_chunks) =
-                            recovery::spool(started.sample_rate(), audio_chunks);
-                        spool = started_spool;
-                        let session = if offline {
-                            transcription.record_offline(started.sample_rate(), audio_chunks)?
-                        } else {
-                            transcription.record(started.sample_rate(), audio_chunks)?
-                        };
-                        Ok((started, session))
-                    }) {
-                    Ok((started, session)) => {
+                    .and_then(|started| Recording::start(started, &transcription, offline, limit))
+                {
+                    Ok(active) => {
                         sessions.begin();
-                        capture_started = Some(std::time::Instant::now());
-                        recording_limit =
-                            Duration::from_secs(u64::from(current.recording_limit_minutes) * 60);
-                        limit_warned = false;
-                        let levels = started.levels();
-                        capture_levels = Some(levels.clone());
-                        recorder = Some(started);
-                        background = Some(session);
-                        status = status
-                            .next(AppEvent::Toggle, None)
-                            .expect("ready can always start recording");
-                        send_status(&updates, &status);
+                        let levels = active.levels.clone();
+                        recording = Some(active);
+                        set_status(&updates, &mut status, AppStatus::Recording);
                         let _ = updates.send(EngineUpdate::RecordingStarted(levels));
                     }
                     Err(error) => {
-                        keep_spooled(&mut spool, "recording failed to start");
                         #[cfg(all(target_os = "linux", feature = "ask"))]
-                        {
-                            if ask_image.take().is_some() {
-                                speech = None;
-                                let _ = updates
-                                    .send(EngineUpdate::Ask(serde_json::json!({"error": error})));
-                            }
+                        if ask.take_question().is_some() {
+                            send_ask(&updates, serde_json::json!({"error": error}));
                         }
-                        #[cfg(any(target_os = "linux", target_os = "windows"))]
-                        if let Some(media) = &media {
-                            media_notice(&updates, media.resume());
-                        }
+                        resume_media();
                         recover_from_error(&updates, &mut status, error);
                     }
                 }
@@ -1033,32 +688,21 @@ fn run(
                 }
             }
             EngineCommand::Toggle | EngineCommand::Stop if status == AppStatus::Recording => {
-                status = status
-                    .next(AppEvent::Toggle, None)
-                    .expect("recording can always stop");
-                send_status(&updates, &status);
+                let Some(active) = recording.take() else {
+                    continue;
+                };
+                set_status(&updates, &mut status, AppStatus::Transcribing);
 
                 #[cfg(all(target_os = "linux", feature = "ask"))]
-                if ask_image.is_some() {
-                    let _ = updates.send(EngineUpdate::Ask(
+                if matches!(ask, Ask::Listening { .. }) {
+                    send_ask(
+                        &updates,
                         serde_json::json!({"phase": "Transcribing locally…"}),
-                    ));
+                    );
                 }
-                capture_started = None;
-                let audio = recorder
-                    .take()
-                    .ok_or_else(|| "the microphone recorder is missing".to_string())
-                    .and_then(MicrophoneRecorder::finish_with_warning);
-                let audio_file = spool.take().and_then(recovery::Spool::finish);
-                #[cfg(any(target_os = "linux", target_os = "windows"))]
-                if let Some(media) = &media {
-                    media_notice(&updates, media.resume());
-                }
-                let result = (|| {
-                    let session = background
-                        .take()
-                        .ok_or_else(|| "background transcription is missing".to_string())?;
-                    let (audio, warning) = audio?;
+                let (audio, audio_file, session) = active.finish();
+                resume_media();
+                let result = audio.and_then(|(audio, warning)| {
                     #[cfg(target_os = "windows")]
                     if matches!(&source, CaptureSource::WavFixture { fail_asr: true, .. }) {
                         drop(session);
@@ -1072,91 +716,37 @@ fn run(
                     } else {
                         transcription.finish(session, audio)
                     }
-                })();
+                });
                 match result {
                     Ok(mut transcript) => {
                         #[cfg(all(target_os = "linux", feature = "ask"))]
-                        if let Some(image) = ask_image.take() {
-                            let storage =
-                                crate::history::append_question_resilient(&model, &transcript.text);
-                            if let Some(audio_file) = audio_file {
-                                if transcript.text.trim().is_empty() {
-                                    audio_file.keep("no question heard");
-                                } else if storage.is_ok() {
-                                    audio_file.discard();
-                                } else {
-                                    audio_file.keep("question unsaved");
-                                }
-                            }
-                            let warning = match storage {
-                                Ok(None) => None,
-                                Ok(Some(_)) => Some("Question saved in recovery".to_string()),
-                                Err(error) => Some(error),
-                            };
-                            if ask_cancelled.load(Ordering::Acquire) {
-                                let _ = updates.send(EngineUpdate::Ask(serde_json::json!({"question": transcript.text, "warning": warning, "phase": "Cancelled"})));
-                                status = AppStatus::Ready;
-                                send_status(&updates, &status);
-                                continue;
-                            }
-                            let _ = updates.send(EngineUpdate::Ask(serde_json::json!({"question": transcript.text, "warning": warning, "phase": "Answering…"})));
-                            if transcript.text.trim().is_empty() {
-                                speech = None;
-                                let _ = updates.send(EngineUpdate::Ask(serde_json::json!({"error": "No question heard; try Ask again"})));
-                                status = AppStatus::Ready;
-                                send_status(&updates, &status);
-                                continue;
-                            }
-                            match crate::assistant::Configuration::load() {
-                                Ok(config) => {
-                                    answer = Some(crate::assistant::Answer::start(
-                                        transcript.text,
-                                        image,
-                                        config,
-                                        ask_cancelled.clone(),
-                                    ))
-                                }
-                                Err(error) => {
-                                    let _ = updates.send(EngineUpdate::Ask(
-                                        serde_json::json!({"error": error}),
-                                    ));
-                                }
-                            }
-                            status = AppStatus::Ready;
-                            send_status(&updates, &status);
+                        if let Some(asked) = ask.take_question() {
+                            let heard = (transcript.text, audio_file);
+                            ask = answer_question(heard, asked, &model, &ask_cancelled, &updates);
+                            set_status(&updates, &mut status, AppStatus::Ready);
                             continue;
                         }
-
                         let session = sessions.current();
                         if sessions.is_cancelled(session) {
-                            if let Some(audio_file) = audio_file {
-                                audio_file.keep("cancelled");
-                            }
+                            keep_audio(audio_file, "cancelled");
                             let _ =
                                 updates.send(EngineUpdate::Notice("Dictation cancelled".into()));
-                            status = status
-                                .next(AppEvent::TranscriptionFinished, None)
-                                .expect("transcription can always finish");
-                            send_status(&updates, &status);
+                            set_status(&updates, &mut status, AppStatus::Ready);
                             continue;
                         }
                         let spelling = Settings::load()
                             .map(|saved| saved.dictionary)
-                            .unwrap_or_else(|_| dictionary.current().to_vec());
+                            .unwrap_or_else(|_| dictionary.entries.clone());
                         let mode = dictation_text::app_mode(&settings);
                         if let Some(notice) = dictation_text::language_notice(&settings, &mode) {
                             let _ = updates.send(EngineUpdate::Notice(notice));
                         }
-                        let formatting = mode.formatting;
                         let prepared =
                             prepare_dictation_text(&mut transcript, &spelling, &mode, |text| {
-                                if formatting.enabled && !text.is_empty() {
-                                    cleaner
-                                        .as_mut()
-                                        .map(|active| active.clean(text, formatting))
-                                } else {
-                                    None
-                                }
+                                cleaner
+                                    .as_mut()
+                                    .filter(|_| mode.formatting.enabled && !text.is_empty())
+                                    .map(|active| active.clean(text, mode.formatting))
                             });
                         if let Err(error) = prepared {
                             let _ =
@@ -1165,12 +755,12 @@ fn run(
                                 cleaner = None;
                             }
                         }
-                        if let Some(audio_file) = audio_file {
-                            if transcript.text.trim().is_empty() {
-                                audio_file.keep("no speech heard");
-                            } else {
-                                audio_file.await_history(session);
+                        match audio_file {
+                            Some(file) if transcript.text.trim().is_empty() => {
+                                file.keep("no speech heard")
                             }
+                            Some(file) => file.await_history(session),
+                            None => {}
                         }
                         #[cfg(target_os = "linux")]
                         sessions.delivering.store(session, Ordering::Release);
@@ -1179,22 +769,13 @@ fn run(
                             transcript,
                             session,
                         });
-                        status = status
-                            .next(AppEvent::TranscriptionFinished, None)
-                            .expect("transcription can always finish");
-                        send_status(&updates, &status);
+                        set_status(&updates, &mut status, AppStatus::Ready);
                     }
                     Err(error) => {
-                        if let Some(audio_file) = audio_file {
-                            audio_file.keep("transcription failed");
-                        }
+                        keep_audio(audio_file, "transcription failed");
                         #[cfg(all(target_os = "linux", feature = "ask"))]
-                        {
-                            if ask_image.take().is_some() {
-                                speech = None;
-                                let _ = updates
-                                    .send(EngineUpdate::Ask(serde_json::json!({"error": error})));
-                            }
+                        if ask.take_question().is_some() {
+                            send_ask(&updates, serde_json::json!({"error": error}));
                         }
                         recover_from_error(&updates, &mut status, error);
                     }
@@ -1202,23 +783,15 @@ fn run(
             }
             EngineCommand::Cancel if status == AppStatus::Recording => {
                 sessions.cancel_current();
-                drop(recorder.take());
-                keep_spooled(&mut spool, "cancelled");
-                drop(background.take());
-                capture_started = None;
+                if let Some(active) = recording.take() {
+                    active.discard("cancelled");
+                }
                 #[cfg(all(target_os = "linux", feature = "ask"))]
-                if ask_image.take().is_some() {
-                    speech = None;
-                    let _ = updates.send(EngineUpdate::Ask(
-                        serde_json::json!({"phase": "Cancelled", "speech_notice": ""}),
-                    ));
+                if ask.take_question().is_some() {
+                    send_ask(&updates, ask_cancelled_notice());
                 }
-                #[cfg(any(target_os = "linux", target_os = "windows"))]
-                if let Some(media) = &media {
-                    media_notice(&updates, media.resume());
-                }
-                status = AppStatus::Ready;
-                send_status(&updates, &status);
+                resume_media();
+                set_status(&updates, &mut status, AppStatus::Ready);
                 let _ = updates.send(EngineUpdate::Notice("Dictation cancelled".into()));
             }
             // A Cancel that queued behind Stop was already applied through
@@ -1237,15 +810,12 @@ fn run(
         let _ = worker.join();
     }
     drop(cleaner);
-    drop(recorder.take());
-    keep_spooled(&mut spool, "Koett quit while recording");
-    drop(background.take());
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
-    if let Some(media) = &media {
-        media_notice(&updates, media.resume());
+    if let Some(active) = recording.take() {
+        active.discard("Koett quit while recording");
     }
+    resume_media();
     #[cfg(any(target_os = "linux", target_os = "windows"))]
-    drop(media_operation);
+    drop(media_job);
     transcription.stop();
 }
 
@@ -1279,38 +849,36 @@ fn start_formatting(
     (receiver, worker)
 }
 
+/// Downloads the model if needed and loads it; `directory` overrides the download.
+/// Cancelled through `model::SWITCH_CANCELLED`.
 fn prepare_engine(
-    settings: &Settings,
-    cancelled: &AtomicBool,
+    selection: model::LocalModel,
+    directory: Option<std::path::PathBuf>,
+    dictionary: &[crate::dictionary::DictionaryEntry],
     updates: &Sender<EngineUpdate>,
 ) -> Result<(std::path::PathBuf, TranscriptionWorker), String> {
-    let directory = match &settings.model_directory {
-        Some(path) => path.clone(),
-        None => model::ensure_model(settings.selected_model, cancelled, |progress| {
+    let ensure = |selection| {
+        model::ensure_model(selection, &model::SWITCH_CANCELLED, |progress| {
             let _ = updates.send(EngineUpdate::ModelProgress(progress));
-        })?,
+        })
     };
-    let worker = load_worker(
-        &directory,
-        settings.selected_model,
-        &settings.dictionary,
-        cancelled,
-        updates,
-    );
+    let directory = match directory {
+        Some(path) => path,
+        None => ensure(selection)?,
+    };
+    let worker = load_worker(&directory, selection, dictionary, ensure);
     #[cfg(target_os = "windows")]
     let worker = worker.map_err(|error| {
-        model::report_model_result(settings.selected_model, Err(error), cancelled).unwrap_err()
+        model::report_model_result(selection, Err(error), &model::SWITCH_CANCELLED).unwrap_err()
     });
-    let worker = worker?;
-    Ok((directory, worker))
+    Ok((directory, worker?))
 }
 
 fn load_worker(
     directory: &Path,
     selection: model::LocalModel,
     dictionary: &[crate::dictionary::DictionaryEntry],
-    cancelled: &AtomicBool,
-    updates: &Sender<EngineUpdate>,
+    ensure: impl Fn(model::LocalModel) -> Result<std::path::PathBuf, String>,
 ) -> Result<TranscriptionWorker, String> {
     if selection == model::LocalModel::Nemotron {
         if !cfg!(any(target_os = "linux", target_os = "windows")) {
@@ -1319,9 +887,7 @@ fn load_worker(
             );
         }
         let nemotron = crate::transcription::NemotronTranscriber::load(directory)?;
-        let backup = model::ensure_model(model::LocalModel::Compact, cancelled, |progress| {
-            let _ = updates.send(EngineUpdate::ModelProgress(progress));
-        })?;
+        let backup = ensure(model::LocalModel::Compact)?;
         TranscriptionWorker::start_with_nemotron(
             ParakeetTranscriber::load_with_dictionary(&backup, 2, dictionary)?,
             Some(nemotron),
@@ -1337,26 +903,15 @@ fn load_worker(
 
 struct DictionarySync {
     entries: Vec<crate::dictionary::DictionaryEntry>,
-    checked: std::time::Instant,
+    checked: Instant,
 }
 
 impl DictionarySync {
-    fn new(entries: Vec<crate::dictionary::DictionaryEntry>) -> Self {
-        Self {
-            entries,
-            checked: std::time::Instant::now(),
-        }
-    }
-
-    fn current(&self) -> &[crate::dictionary::DictionaryEntry] {
-        &self.entries
-    }
-
     fn sync(&mut self, worker: &TranscriptionWorker) {
         if self.checked.elapsed() < Duration::from_secs(1) {
             return;
         }
-        self.checked = std::time::Instant::now();
+        self.checked = Instant::now();
         if let Ok(saved) = Settings::load()
             && saved.dictionary != self.entries
         {
@@ -1364,17 +919,6 @@ impl DictionarySync {
             worker.set_dictionary(self.entries.clone());
         }
     }
-}
-
-/// A failed media job says so on the pill. Cancelling it was the user's own doing.
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-fn media_failed(updates: &Sender<EngineUpdate>, error: String, cancelled: &AtomicBool) {
-    let notice = if cancelled.load(Ordering::Acquire) {
-        error
-    } else {
-        format!("{MEDIA_ERROR}{error}")
-    };
-    let _ = updates.send(EngineUpdate::Notice(notice));
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -1388,15 +932,8 @@ fn media_notice(updates: &Sender<EngineUpdate>, result: Result<(), String>) {
 }
 
 fn recover_from_error(updates: &Sender<EngineUpdate>, status: &mut AppStatus, error: String) {
-    *status = status
-        .clone()
-        .next(AppEvent::Failed, Some(error))
-        .expect("all states can fail");
-    send_status(updates, status);
-    *status = status
-        .clone()
-        .next(AppEvent::Recovered, None)
-        .expect("an error can recover");
+    send_error(updates, error);
+    *status = AppStatus::Ready;
     #[cfg(target_os = "windows")]
     send_status(updates, status);
 }
@@ -1405,29 +942,17 @@ pub const LIMIT_WARNING: &str = "1 minute left";
 const LIMIT_WARNING_BEFORE: Duration = Duration::from_secs(60);
 const PAUSE_POLL: Duration = Duration::from_millis(250);
 
-fn limit_notice(limit: Duration) -> String {
-    format!("Stopped at the {}-minute limit", limit.as_secs() / 60)
-}
-
 pub fn is_limit_notice(text: &str) -> bool {
     text.starts_with("Stopped at the ") && text.ends_with("-minute limit")
 }
 
 /// How long the recording loop may wait; zero means the next limit step is due.
 /// Paused recordings keep polling and never come due.
-fn limit_wait(
-    started: Option<std::time::Instant>,
-    levels: Option<&AudioLevels>,
-    limit: Duration,
-    warned: bool,
-) -> Duration {
-    if levels.is_some_and(AudioLevels::paused) {
+fn limit_wait(started: Instant, levels: &AudioLevels, limit: Duration, warned: bool) -> Duration {
+    if levels.paused() {
         return PAUSE_POLL;
     }
-    let recorded = started
-        .map(|started| started.elapsed())
-        .unwrap_or_default()
-        .saturating_sub(levels.map_or(Duration::ZERO, AudioLevels::paused_time));
+    let recorded = started.elapsed().saturating_sub(levels.paused_time());
     until_next_limit_step(limit, recorded, warned)
 }
 
@@ -1447,19 +972,24 @@ fn recording_limit_reached(updates: &Sender<EngineUpdate>, limit: Duration) -> E
     {
         eprintln!("capture_limit_stop_unix_ns={}", elapsed.as_nanos());
     }
-    let _ = updates.send(EngineUpdate::Notice(limit_notice(limit)));
+    let notice = format!("Stopped at the {}-minute limit", limit.as_secs() / 60);
+    let _ = updates.send(EngineUpdate::Notice(notice));
     EngineCommand::Toggle
 }
 
-/// Stops spooling after the recorder was dropped and keeps the file.
-fn keep_spooled(spool: &mut Option<recovery::Spool>, reason: &str) {
-    if let Some(audio) = spool.take().and_then(recovery::Spool::finish) {
+fn keep_audio(audio: Option<SpooledAudio>, reason: &str) {
+    if let Some(audio) = audio {
         audio.keep(reason);
     }
 }
 
 fn send_status(updates: &Sender<EngineUpdate>, status: &AppStatus) {
     let _ = updates.send(EngineUpdate::Status(status.clone()));
+}
+
+fn set_status(updates: &Sender<EngineUpdate>, status: &mut AppStatus, next: AppStatus) {
+    *status = next;
+    send_status(updates, status);
 }
 
 fn send_error(updates: &Sender<EngineUpdate>, error: String) {
@@ -1486,60 +1016,532 @@ fn model_name(directory: &Path) -> String {
         .to_string()
 }
 
+type CapturedAudio = Result<(AudioRecording, Option<String>), String>;
+
+/// The dictation or question being captured. Exists exactly while recording.
+struct Recording {
+    recorder: MicrophoneRecorder,
+    /// The live recording's copy on disk; see `transcription::recovery`.
+    spool: Option<recovery::Spool>,
+    session: BackgroundSession,
+    levels: AudioLevels,
+    started: Instant,
+    limit: Duration,
+    warned: bool,
+}
+
+impl Recording {
+    fn start(
+        (recorder, chunks): (MicrophoneRecorder, Receiver<Vec<f32>>),
+        transcription: &TranscriptionWorker,
+        offline: bool,
+        limit: Duration,
+    ) -> Result<Self, String> {
+        let rate = recorder.sample_rate();
+        let (spool, chunks) = recovery::spool(rate, chunks);
+        let session = if offline {
+            transcription.record_offline(rate, chunks)
+        } else {
+            transcription.record(rate, chunks)
+        };
+        match session {
+            Ok(session) => Ok(Self {
+                levels: recorder.levels(),
+                recorder,
+                spool,
+                session,
+                started: Instant::now(),
+                limit,
+                warned: false,
+            }),
+            Err(error) => {
+                drop(recorder);
+                keep_audio(
+                    spool.and_then(recovery::Spool::finish),
+                    "recording failed to start",
+                );
+                Err(error)
+            }
+        }
+    }
+
+    /// How long the loop may wait for a command; zero means the next limit step is due.
+    fn wait(&self) -> Duration {
+        limit_wait(self.started, &self.levels, self.limit, self.warned)
+    }
+
+    /// Stops capture: the audio, its copy on disk and the live transcription.
+    fn finish(self) -> (CapturedAudio, Option<SpooledAudio>, BackgroundSession) {
+        let audio = self.recorder.finish_with_warning();
+        let spool = self.spool.and_then(recovery::Spool::finish);
+        (audio, spool, self.session)
+    }
+
+    /// Drops the recording and keeps its audio on disk for recovery.
+    fn discard(self, reason: &str) {
+        drop(self.recorder);
+        keep_audio(self.spool.and_then(recovery::Spool::finish), reason);
+        drop(self.session);
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "windows"))]
-type MediaOperation = (
-    crate::media_transcription::Fetch,
-    Option<crate::media_transcription::Download>,
-    Option<Receiver<Result<String, String>>>,
-);
+enum MediaJob {
+    Fetching(crate::media_transcription::Fetch),
+    /// Keeps the fetch, whose drop cancels the job, and the download, which holds the audio.
+    Transcribing(
+        crate::media_transcription::Fetch,
+        crate::media_transcription::Download,
+        Receiver<Result<String, String>>,
+    ),
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+impl MediaJob {
+    fn cancelled(&self) -> &AtomicBool {
+        match self {
+            Self::Fetching(fetch) | Self::Transcribing(fetch, ..) => &fetch.cancelled,
+        }
+    }
+
+    /// Moves the job on; `None` once it ended and said how.
+    fn poll(self, worker: &TranscriptionWorker, updates: &Sender<EngineUpdate>) -> Option<Self> {
+        let (fetch, failure) = match self {
+            Self::Fetching(fetch) => match fetch.reply.try_recv() {
+                Err(_) => return Some(Self::Fetching(fetch)),
+                Ok(Ok(audio)) => {
+                    let _ = updates.send(EngineUpdate::Notice("Transcribing locally…".into()));
+                    match worker.media_request(audio.pcm.clone(), fetch.cancelled.clone()) {
+                        Ok(reply) => return Some(Self::Transcribing(fetch, audio, reply)),
+                        Err(error) => (fetch, error),
+                    }
+                }
+                Ok(Err(error)) => (fetch, error),
+            },
+            Self::Transcribing(fetch, audio, reply) => match reply.try_recv() {
+                Err(_) => return Some(Self::Transcribing(fetch, audio, reply)),
+                Ok(Ok(text)) => {
+                    save_media(&audio, worker.media_model(), &text, updates);
+                    let _ = updates.send(EngineUpdate::Notice(format!("@media-result:{text}")));
+                    return None;
+                }
+                Ok(Err(error)) => (fetch, error),
+            },
+        };
+        // A failed job says so on the pill; cancelling it was the user's own doing.
+        let notice = if fetch.cancelled.load(Ordering::Acquire) {
+            failure
+        } else {
+            format!("{MEDIA_ERROR}{failure}")
+        };
+        let _ = updates.send(EngineUpdate::Notice(notice));
+        None
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn save_media(
+    audio: &crate::media_transcription::Download,
+    model: &str,
+    text: &str,
+    updates: &Sender<EngineUpdate>,
+) {
+    let notice = match crate::media_transcription::save(&audio.title, &audio.source, model, text) {
+        Ok(path)
+            if path.parent().and_then(Path::file_name)
+                == Some(std::ffi::OsStr::new("Failed Transcripts")) =>
+        {
+            "Media saved in transcript recovery".into()
+        }
+        #[cfg(target_os = "windows")]
+        Ok(path) if crate::paths::history_database().as_ref() == Ok(&path) => {
+            "Media saved in History · Media file unavailable".into()
+        }
+        Ok(_) => return,
+        Err(error) => format!("Media storage failed: {error}. Copy the result before quitting"),
+    };
+    let _ = updates.send(EngineUpdate::Notice(notice));
+}
+
+#[cfg(all(target_os = "linux", feature = "ask"))]
+mod ask {
+    use super::*;
+
+    /// Where Ask is. Speech, when configured, lives as long as the Ask that prepared it.
+    pub(super) enum Ask {
+        Idle,
+        Capturing {
+            capture: crate::assistant::screen::Capture,
+            speech: Option<crate::assistant::speech::Speech>,
+        },
+        /// The question is being recorded against this screenshot.
+        Listening {
+            image: Vec<u8>,
+            speech: Option<crate::assistant::speech::Speech>,
+        },
+        /// Stays after the answer finished so its speech can play out.
+        Answering {
+            answer: crate::assistant::Answer,
+            speech: Option<crate::assistant::speech::Speech>,
+        },
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) enum AskPhase {
+        Idle,
+        Capturing,
+        Listening,
+        Answering,
+    }
+
+    pub(super) enum Route {
+        Ignore,
+        BeginAsk,
+        /// Ends Ask; discards a question being recorded. `then_start` begins a dictation.
+        EndAsk {
+            cancel: bool,
+            then_start: bool,
+        },
+        Run(EngineCommand, AskEffect),
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) enum AskEffect {
+        Keep,
+        /// Stops speech and any screen capture.
+        Silence,
+        /// Also ends a shown answer.
+        End,
+    }
+
+    /// Decides what a command means for Ask, before anything runs.
+    pub(super) fn route(command: EngineCommand, status: &AppStatus, ask: AskPhase) -> Route {
+        use EngineCommand as C;
+        let question = *status == AppStatus::Recording && ask == AskPhase::Listening;
+        match command {
+            C::Ask | C::AskStop if question => Route::Run(C::Stop, AskEffect::Keep),
+            C::Ask | C::AskStart if *status == AppStatus::Ready && ask != AskPhase::Capturing => {
+                Route::BeginAsk
+            }
+            C::Ask | C::AskStart | C::AskStop => Route::Ignore,
+            C::CancelAsk => Route::EndAsk {
+                cancel: true,
+                then_start: false,
+            },
+            C::Start | C::Toggle | C::Stop if question => Route::EndAsk {
+                cancel: false,
+                then_start: !matches!(command, C::Stop),
+            },
+            C::Stop => Route::Run(command, AskEffect::Keep),
+            C::Start | C::Toggle if ask == AskPhase::Listening => {
+                Route::Run(command, AskEffect::Keep)
+            }
+            C::Start | C::Toggle | C::Media(_) => Route::Run(command, AskEffect::End),
+            command => Route::Run(command, AskEffect::Silence),
+        }
+    }
+
+    impl Ask {
+        pub(super) fn phase(&self) -> AskPhase {
+            match self {
+                Self::Idle => AskPhase::Idle,
+                Self::Capturing { .. } => AskPhase::Capturing,
+                Self::Listening { .. } => AskPhase::Listening,
+                Self::Answering { .. } => AskPhase::Answering,
+            }
+        }
+
+        fn mute(&mut self) {
+            if let Self::Capturing { speech, .. }
+            | Self::Listening { speech, .. }
+            | Self::Answering { speech, .. } = self
+            {
+                *speech = None;
+            }
+        }
+
+        pub(super) fn apply(&mut self, effect: AskEffect, updates: &Sender<EngineUpdate>) {
+            match (effect, &*self) {
+                (AskEffect::Keep, _) => {}
+                (AskEffect::End, Self::Answering { .. }) => {
+                    send_ask(updates, ask_cancelled_notice());
+                    *self = Self::Idle;
+                }
+                (_, Self::Capturing { .. }) => *self = Self::Idle,
+                _ => self.mute(),
+            }
+        }
+
+        /// Ends Listening and hands back its screenshot and speech.
+        pub(super) fn take_question(
+            &mut self,
+        ) -> Option<(Vec<u8>, Option<crate::assistant::speech::Speech>)> {
+            match std::mem::replace(self, Self::Idle) {
+                Self::Listening { image, speech } => Some((image, speech)),
+                other => {
+                    *self = other;
+                    None
+                }
+            }
+        }
+
+        /// Forwards speech notices and answer text.
+        pub(super) fn pump(&mut self, updates: &Sender<EngineUpdate>, cancelled: bool) {
+            if let Self::Listening {
+                speech: Some(active),
+                ..
+            }
+            | Self::Answering {
+                speech: Some(active),
+                ..
+            } = self
+            {
+                for notice in active.notices.try_iter() {
+                    send_ask(updates, serde_json::json!({"speech_notice": notice}));
+                }
+            }
+            if cancelled {
+                self.mute();
+            }
+            let Self::Answering { answer, speech } = self else {
+                return;
+            };
+            for event in answer.updates.try_iter() {
+                let value = match event {
+                    crate::assistant::Update::Delta(text) => {
+                        if let Some(active) = speech {
+                            active.append(&text);
+                        }
+                        serde_json::json!({"delta": text})
+                    }
+                    crate::assistant::Update::Finished(Ok(())) => {
+                        if let Some(active) = speech {
+                            active.finish();
+                        }
+                        serde_json::json!({"phase": "Done"})
+                    }
+                    crate::assistant::Update::Finished(Err(error)) => {
+                        *speech = None;
+                        serde_json::json!({"error": error})
+                    }
+                };
+                send_ask(updates, value);
+            }
+        }
+
+        /// True when the screenshot arrived and the question's recording should start.
+        pub(super) fn poll_capture(&mut self, updates: &Sender<EngineUpdate>) -> bool {
+            let Self::Capturing { capture, speech } = self else {
+                return false;
+            };
+            let Ok(result) = capture.result.try_recv() else {
+                return false;
+            };
+            let speech = speech.take();
+            match result {
+                Ok(image) => {
+                    *self = Self::Listening { image, speech };
+                    send_ask(
+                        updates,
+                        serde_json::json!({"reset": true, "phase": "Listening…", "screen": true}),
+                    );
+                    true
+                }
+                Err(error) => {
+                    *self = Self::Idle;
+                    send_ask(
+                        updates,
+                        serde_json::json!({"error": error, "screen": false}),
+                    );
+                    false
+                }
+            }
+        }
+    }
+
+    pub(super) fn begin_ask(ask: &mut Ask, cancelled: &AtomicBool, updates: &Sender<EngineUpdate>) {
+        *ask = Ask::Idle;
+        cancelled.store(false, Ordering::Release);
+        let prepared = crate::assistant::Configuration::load().and_then(|config| {
+            config.validate()?;
+            if !config.enabled {
+                return Err("Enable Ask in provider configuration first".into());
+            }
+            let (hidden, ready) = mpsc::channel();
+            let _ = updates.send(EngineUpdate::PrepareAsk(hidden));
+            match ready.recv_timeout(Duration::from_secs(2)) {
+                Ok(()) if !cancelled.load(Ordering::Acquire) => Ok(()),
+                _ => Err("Could not prepare screen capture; try Ask again".into()),
+            }
+        });
+        if let Err(error) = prepared {
+            send_ask(updates, serde_json::json!({"error": error}));
+            return;
+        }
+        let capture = crate::assistant::screen::Capture::default();
+        let speech = match crate::assistant::speech::Configuration::load() {
+            Ok(config) => crate::assistant::speech::Speech::prepare(config),
+            Err(error) => {
+                send_ask(updates, serde_json::json!({"speech_notice": error}));
+                None
+            }
+        };
+        *ask = Ask::Capturing { capture, speech };
+    }
+
+    /// Saves the heard question and starts its answer.
+    pub(super) fn answer_question(
+        (question, audio_file): (String, Option<SpooledAudio>),
+        (image, speech): (Vec<u8>, Option<crate::assistant::speech::Speech>),
+        model: &str,
+        cancelled: &Arc<AtomicBool>,
+        updates: &Sender<EngineUpdate>,
+    ) -> Ask {
+        let storage = crate::history::append_question_resilient(model, &question);
+        match audio_file {
+            Some(file) if question.trim().is_empty() => file.keep("no question heard"),
+            Some(file) if storage.is_ok() => file.discard(),
+            Some(file) => file.keep("question unsaved"),
+            None => {}
+        }
+        let warning = match storage {
+            Ok(None) => None,
+            Ok(Some(_)) => Some("Question saved in recovery".to_string()),
+            Err(error) => Some(error),
+        };
+        let stopped = cancelled.load(Ordering::Acquire);
+        let phase = if stopped { "Cancelled" } else { "Answering…" };
+        send_ask(
+            updates,
+            serde_json::json!({"question": question, "warning": warning, "phase": phase}),
+        );
+        if stopped {
+            return Ask::Idle;
+        }
+        if question.trim().is_empty() {
+            send_ask(
+                updates,
+                serde_json::json!({"error": "No question heard; try Ask again"}),
+            );
+            return Ask::Idle;
+        }
+        match crate::assistant::Configuration::load() {
+            Ok(config) => Ask::Answering {
+                answer: crate::assistant::Answer::start(question, image, config, cancelled.clone()),
+                speech,
+            },
+            Err(error) => {
+                send_ask(updates, serde_json::json!({"error": error}));
+                Ask::Idle
+            }
+        }
+    }
+
+    pub(super) fn send_ask(updates: &Sender<EngineUpdate>, value: serde_json::Value) {
+        let _ = updates.send(EngineUpdate::Ask(value));
+    }
+
+    pub(super) fn ask_cancelled_notice() -> serde_json::Value {
+        serde_json::json!({"phase": "Cancelled", "speech_notice": ""})
+    }
+    #[cfg(test)]
+    mod tests {
+        use super::{AskPhase as P, Route, route};
+        use crate::runtime::EngineCommand as C;
+        use crate::state::AppStatus::{Ready, Recording};
+
+        fn show(route: Route) -> String {
+            match route {
+                Route::Ignore => "ignore".into(),
+                Route::BeginAsk => "begin".into(),
+                Route::EndAsk { cancel, then_start } => format!("end {cancel} {then_start}"),
+                Route::Run(command, effect) => {
+                    let name = match command {
+                        C::Stop => "Stop",
+                        C::Start => "Start",
+                        C::Toggle => "Toggle",
+                        C::Media(_) => "Media",
+                        C::Cancel => "Cancel",
+                        C::Quit => "Quit",
+                        _ => "other",
+                    };
+                    format!("{name} {effect:?}")
+                }
+            }
+        }
+
+        #[test]
+        fn commands_route_by_engine_and_ask_phase() {
+            let cases = [
+                (Recording, P::Listening, C::Ask, "Stop Keep"),
+                (Recording, P::Listening, C::AskStop, "Stop Keep"),
+                (Ready, P::Idle, C::AskStart, "begin"),
+                (Ready, P::Answering, C::Ask, "begin"),
+                (Ready, P::Capturing, C::Ask, "ignore"),
+                (Recording, P::Idle, C::Ask, "ignore"),
+                (Ready, P::Idle, C::AskStop, "ignore"),
+                (Recording, P::Listening, C::CancelAsk, "end true false"),
+                (Recording, P::Listening, C::Stop, "end false false"),
+                (Recording, P::Listening, C::Toggle, "end false true"),
+                (Ready, P::Listening, C::Start, "Start Keep"),
+                (Ready, P::Answering, C::Toggle, "Toggle End"),
+                (Ready, P::Answering, C::Stop, "Stop Keep"),
+                (Ready, P::Answering, C::Media(String::new()), "Media End"),
+                (Ready, P::Capturing, C::Cancel, "Cancel Silence"),
+                (Ready, P::Idle, C::Quit, "Quit Silence"),
+            ];
+            for (status, phase, command, expected) in cases {
+                let routed = show(route(command, &status, phase));
+                assert_eq!(routed, expected, "{status:?} {phase:?}");
+            }
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use super::*;
 
     #[cfg(target_os = "windows")]
     #[test]
     fn capture_error_reports_error_then_ready_to_the_desktop() {
-        let (send, receive) = std::sync::mpsc::channel();
-        let mut status = crate::state::AppStatus::Recording;
-        super::recover_from_error(&send, &mut status, "Device removed".into());
+        let (send, receive) = mpsc::channel();
+        let mut status = AppStatus::Recording;
+        recover_from_error(&send, &mut status, "Device removed".into());
         assert!(matches!(
             receive.recv().unwrap(),
-            super::EngineUpdate::Status(crate::state::AppStatus::Error(_))
+            EngineUpdate::Status(AppStatus::Error(_))
         ));
         assert!(matches!(
             receive.recv().unwrap(),
-            super::EngineUpdate::Status(crate::state::AppStatus::Ready)
+            EngineUpdate::Status(AppStatus::Ready)
         ));
-        assert_eq!(status, crate::state::AppStatus::Ready);
+        assert_eq!(status, AppStatus::Ready);
     }
     #[test]
     fn recording_limit_stops_the_recording_and_says_why() {
-        let (updates, received) = std::sync::mpsc::channel();
+        let (updates, received) = mpsc::channel();
         assert!(matches!(
-            super::recording_limit_reached(&updates, Duration::from_secs(60 * 60)),
-            super::EngineCommand::Toggle
+            recording_limit_reached(&updates, Duration::from_secs(60 * 60)),
+            EngineCommand::Toggle
         ));
         assert!(matches!(
             received.try_recv(),
-            Ok(super::EngineUpdate::Notice(message))
+            Ok(EngineUpdate::Notice(message))
                 if message == "Stopped at the 60-minute limit"
-                    && super::is_limit_notice(&message)
+                    && is_limit_notice(&message)
         ));
-        assert!(!super::is_limit_notice(super::LIMIT_WARNING));
+        assert!(!is_limit_notice(LIMIT_WARNING));
     }
 
     #[test]
     fn paused_time_does_not_count_toward_the_limit() {
-        let levels = crate::audio::AudioLevels::new();
+        let levels = AudioLevels::new();
         let limit = Duration::from_secs(60 * 60);
-        let started = Some(std::time::Instant::now() - Duration::from_secs(59 * 60 + 1));
-        assert!(super::limit_wait(started, Some(&levels), limit, false).is_zero());
+        let started = Instant::now() - Duration::from_secs(59 * 60 + 1);
+        assert!(limit_wait(started, &levels, limit, false).is_zero());
         levels.set_paused(true);
-        assert_eq!(
-            super::limit_wait(started, Some(&levels), limit, false),
-            super::PAUSE_POLL
-        );
+        assert_eq!(limit_wait(started, &levels, limit, false), PAUSE_POLL);
         std::thread::sleep(Duration::from_millis(30));
         levels.set_paused(false);
         assert!(levels.paused_time() >= Duration::from_millis(30));
@@ -1549,7 +1551,7 @@ mod tests {
     fn the_warning_comes_a_minute_before_the_stop() {
         let limit = Duration::from_secs(60 * 60);
         let wait = |elapsed, warned| {
-            super::until_next_limit_step(limit, Duration::from_secs(elapsed), warned).as_secs()
+            until_next_limit_step(limit, Duration::from_secs(elapsed), warned).as_secs()
         };
         assert_eq!(wait(0, false), 59 * 60);
         assert_eq!(wait(11 * 60, false), 48 * 60);
@@ -1558,11 +1560,6 @@ mod tests {
         assert_eq!(wait(60 * 60, true), 0);
         assert_eq!(wait(61 * 60, true), 0);
     }
-
-    use std::path::Path;
-
-    use super::{begin_model_switch, model_name};
-    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[test]
     fn shutdown_cannot_be_reset_by_queued_model_setup() {

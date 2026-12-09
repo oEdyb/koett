@@ -34,6 +34,83 @@ impl Shortcut {
         Ok(Self { modifiers, key })
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn to_global_hotkey(&self) -> Result<global_hotkey::hotkey::HotKey, String> {
+        use global_hotkey::hotkey::{Code, HotKey, Modifiers as HotKeyModifiers};
+
+        let mut modifiers = HotKeyModifiers::empty();
+        modifiers.set(HotKeyModifiers::CONTROL, self.modifiers.control);
+        modifiers.set(HotKeyModifiers::ALT, self.modifiers.alt);
+        modifiers.set(HotKeyModifiers::SHIFT, self.modifiers.shift);
+        modifiers.set(HotKeyModifiers::SUPER, self.modifiers.super_key);
+
+        let key = match self.key {
+            Key::Space => Code::Space,
+            Key::Letter('A') => Code::KeyA,
+            Key::Letter('B') => Code::KeyB,
+            Key::Letter('C') => Code::KeyC,
+            Key::Letter('D') => Code::KeyD,
+            Key::Letter('E') => Code::KeyE,
+            Key::Letter('F') => Code::KeyF,
+            Key::Letter('G') => Code::KeyG,
+            Key::Letter('H') => Code::KeyH,
+            Key::Letter('I') => Code::KeyI,
+            Key::Letter('J') => Code::KeyJ,
+            Key::Letter('K') => Code::KeyK,
+            Key::Letter('L') => Code::KeyL,
+            Key::Letter('M') => Code::KeyM,
+            Key::Letter('N') => Code::KeyN,
+            Key::Letter('O') => Code::KeyO,
+            Key::Letter('P') => Code::KeyP,
+            Key::Letter('Q') => Code::KeyQ,
+            Key::Letter('R') => Code::KeyR,
+            Key::Letter('S') => Code::KeyS,
+            Key::Letter('T') => Code::KeyT,
+            Key::Letter('U') => Code::KeyU,
+            Key::Letter('V') => Code::KeyV,
+            Key::Letter('W') => Code::KeyW,
+            Key::Letter('X') => Code::KeyX,
+            Key::Letter('Y') => Code::KeyY,
+            Key::Letter('Z') => Code::KeyZ,
+            Key::Number(0) => Code::Digit0,
+            Key::Number(1) => Code::Digit1,
+            Key::Number(2) => Code::Digit2,
+            Key::Number(3) => Code::Digit3,
+            Key::Number(4) => Code::Digit4,
+            Key::Number(5) => Code::Digit5,
+            Key::Number(6) => Code::Digit6,
+            Key::Number(7) => Code::Digit7,
+            Key::Number(8) => Code::Digit8,
+            Key::Number(9) => Code::Digit9,
+            Key::Function(1) => Code::F1,
+            Key::Function(2) => Code::F2,
+            Key::Function(3) => Code::F3,
+            Key::Function(4) => Code::F4,
+            Key::Function(5) => Code::F5,
+            Key::Function(6) => Code::F6,
+            Key::Function(7) => Code::F7,
+            Key::Function(8) => Code::F8,
+            Key::Function(9) => Code::F9,
+            Key::Function(10) => Code::F10,
+            Key::Function(11) => Code::F11,
+            Key::Function(12) => Code::F12,
+            Key::Function(13) => Code::F13,
+            Key::Function(14) => Code::F14,
+            Key::Function(15) => Code::F15,
+            Key::Function(16) => Code::F16,
+            Key::Function(17) => Code::F17,
+            Key::Function(18) => Code::F18,
+            Key::Function(19) => Code::F19,
+            Key::Function(20) => Code::F20,
+            Key::Function(21) => Code::F21,
+            Key::Function(22) => Code::F22,
+            Key::Function(23) => Code::F23,
+            Key::Function(24) => Code::F24,
+            key => return Err(format!("unsupported shortcut key: {key:?}")),
+        };
+        Ok(HotKey::new(Some(modifiers), key))
+    }
+
     pub fn portal_trigger(&self) -> String {
         let mut parts = Vec::new();
         if self.modifiers.control {
@@ -160,6 +237,40 @@ mod tests {
             Shortcut::from_str("Win+Alt+K").unwrap().to_string(),
             "Alt+Super+K"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn shortcut_builds_a_global_hotkey_from_typed_keys() {
+        use global_hotkey::hotkey::{Code, HotKey, Modifiers};
+
+        for (binding, modifiers, key) in [
+            ("Meta+K", Modifiers::SUPER, Code::KeyK),
+            ("Win+Alt+K", Modifiers::SUPER | Modifiers::ALT, Code::KeyK),
+            (
+                "Ctrl+Shift+Space",
+                Modifiers::CONTROL | Modifiers::SHIFT,
+                Code::Space,
+            ),
+            ("Alt+F4", Modifiers::ALT, Code::F4),
+            ("Ctrl+0", Modifiers::CONTROL, Code::Digit0),
+        ] {
+            let shortcut = Shortcut::from_str(binding).expect(binding);
+            assert_eq!(
+                shortcut.to_global_hotkey(),
+                Ok(HotKey::new(Some(modifiers), key))
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn global_hotkey_rejects_out_of_range_keys() {
+        let mut shortcut = Shortcut::from_str("Ctrl+A").expect("valid shortcut");
+        for key in [Key::Letter('é'), Key::Number(10), Key::Function(25)] {
+            shortcut.key = key;
+            assert!(shortcut.to_global_hotkey().is_err());
+        }
     }
 
     #[test]

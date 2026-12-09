@@ -189,7 +189,7 @@ impl Snapshot {
             };
             let app = context.app.as_deref().unwrap_or_default();
             let browser = browser_app(app);
-            let root_title = queue.front().unwrap().0.CurrentName()?.to_string();
+            let root_title = root_check.CurrentName()?.to_string();
             let mut private = private_title(app, &self.title) || private_title(app, &root_title);
             if private || (browser && root_title.trim().is_empty()) {
                 return Ok(Read {

@@ -2,6 +2,25 @@ use super::*;
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
 
+#[derive(Debug, Default)]
+pub struct SaveOutcome {
+    pub fallback: Option<PathBuf>,
+    pub last_warning: Option<String>,
+}
+
+impl SaveOutcome {
+    pub(crate) fn warning_with_fallback(
+        self,
+        describe_fallback: impl FnOnce(PathBuf) -> String,
+    ) -> Option<String> {
+        let fallback = self.fallback.map(describe_fallback);
+        match (self.last_warning, fallback) {
+            (Some(warning), Some(fallback)) => Some(format!("{warning} · {fallback}")),
+            (warning, fallback) => warning.or(fallback),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Recovery {
     last: Option<String>,
@@ -103,7 +122,7 @@ fn retry_to(state: &mut Recovery, primary: &Path, fallback: &Path) -> Result<(),
     }
 }
 
-pub(super) fn persist(record: HistoryRecord, keep_last: bool) -> Result<Option<PathBuf>, String> {
+pub(super) fn persist(record: HistoryRecord, keep_last: bool) -> Result<SaveOutcome, String> {
     let _ = retry();
     let mut state = state().lock().map_err(|e| e.to_string())?;
     let locations = (|| {
@@ -144,7 +163,7 @@ fn persist_to(
     primary: &Path,
     fallback: &Path,
     last: &Path,
-) -> Result<Option<PathBuf>, String> {
+) -> Result<SaveOutcome, String> {
     if let Some(existing) = state.pending.get(&record.id)
         && existing != &record
     {
@@ -165,8 +184,12 @@ fn persist_to(
         Ok(())
     };
     match (saved, last_saved) {
-        (Ok(path), Ok(())) => Ok(path),
-        (Ok(_), Err(error)) => Err(format!("Transcript saved · Last action in memory: {error}")),
+        (Ok(fallback), last_saved) => Ok(SaveOutcome {
+            fallback,
+            last_warning: last_saved
+                .err()
+                .map(|error| format!("Transcript saved · Last action in memory: {error}")),
+        }),
         (Err(error), _) => {
             if keep_last && !record.text.trim().is_empty() {
                 state.last = Some(record.text);
@@ -328,20 +351,75 @@ mod tests {
         let unavailable = path.join("child");
         assert!(save_last_to(&unavailable, "replacement").is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn sqlite_save_succeeds_when_last_transcript_write_fails() {
+        let root = std::env::temp_dir().join(format!(
+            "koett-last-warning-{}-{}",
+            std::process::id(),
+            NEXT_FAILED_TRANSCRIPT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let last = root.join("Last Transcript.txt");
+        fs::create_dir(&last).unwrap();
+        let database = root.join("history.sqlite3");
         let mut state = Recovery::default();
         let record = new_record(OffsetDateTime::now_utc(), "model", "new", None).unwrap();
-        let error = persist_to(
+        let SaveOutcome {
+            fallback,
+            last_warning,
+        } = persist_to(
+            &mut state,
+            record.clone(),
+            true,
+            &database,
+            &root.join("fallback"),
+            &last,
+        )
+        .expect("a successful SQLite save is durable");
+        assert_eq!(fallback, None);
+        assert!(last_warning.is_some_and(|warning| {
+            warning.starts_with("Transcript saved · Last action in memory: ")
+        }));
+        assert!(state.pending.is_empty());
+        assert_eq!(state.last.as_deref(), Some("new"));
+        let store = HistoryStore::open(&database).unwrap();
+        assert_eq!(store.get(&record.id).unwrap(), Some(record));
+        drop(store);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn fallback_save_reports_its_path_and_last_transcript_warning() {
+        let root = std::env::temp_dir().join(format!(
+            "koett-fallback-warning-{}-{}",
+            std::process::id(),
+            NEXT_FAILED_TRANSCRIPT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let blocker = root.join("blocker");
+        fs::write(&blocker, "file").unwrap();
+        let mut state = Recovery::default();
+        let record = new_record(OffsetDateTime::now_utc(), "model", "new", None).unwrap();
+        let outcome = persist_to(
             &mut state,
             record,
             true,
-            &root.join("db"),
+            &blocker.join("db"),
             &root.join("fallback"),
-            &unavailable,
+            &blocker.join("Last Transcript.txt"),
         )
-        .unwrap_err();
-        assert!(error.starts_with("Transcript saved · Last action in memory"));
+        .expect("a successful fallback save is durable");
+        let path = outcome.fallback.clone().expect("fallback path");
+        assert!(path.is_file());
         assert!(state.pending.is_empty());
-        assert_eq!(state.last.as_deref(), Some("new"));
+        let message = outcome
+            .warning_with_fallback(|path| format!("Saved recovery: {}", path.display()))
+            .expect("combined warning");
+        assert!(message.starts_with("Transcript saved · Last action in memory: "));
+        assert!(message.ends_with(&format!(" · Saved recovery: {}", path.display())));
         fs::remove_dir_all(root).unwrap();
     }
 }

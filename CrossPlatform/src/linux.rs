@@ -1193,18 +1193,14 @@ fn run_x11(
                     model,
                     &final_text,
                     raw.or_else(|| (final_text != text).then_some(text)),
-                );
-                // The transcript is on disk (history or its fallback file); its audio can go.
-                if saved.is_ok() {
+                )
+                .and_then(|outcome| {
                     crate::transcription::recovery::transcript_saved(session);
-                }
-                let saved = saved.and_then(|fallback| {
-                    fallback.map_or(Ok(()), |path| {
-                        Err(format!(
-                            "the transcript was saved to the fallback file {}",
-                            path.display()
-                        ))
-                    })
+                    let warning = outcome.warning_with_fallback(|path| {
+                        let path = path.display();
+                        format!("the transcript was saved to the fallback file {path}")
+                    });
+                    warning.map_or(Ok(()), Err)
                 });
                 update_tray_status(tray, "@refresh");
                 delivery_results(delivered, saved)
@@ -1963,21 +1959,23 @@ async fn run_wayland(
                 &text,
                 (text != raw).then_some(raw),
             );
-            if saved.is_ok() {
-                crate::transcription::recovery::transcript_saved(session);
-            }
             if let Err(error) = delivered {
                 update_tray_status(tray, &format!("@error:{error}"));
             }
-            match saved {
-                Err(error) => {
-                    update_tray_status(tray, &format!("@error:{error}. Use Copy last transcript"))
+            let status = saved.and_then(|outcome| {
+                crate::transcription::recovery::transcript_saved(session);
+                let last_failed = outcome.last_warning.is_some();
+                let message = outcome
+                    .warning_with_fallback(|path| format!("Saved recovery: {}", path.display()));
+                match message {
+                    Some(warning) if last_failed => Err(warning),
+                    Some(notice) => Ok(format!("@notice:{notice}")),
+                    None => Ok("@refresh".into()),
                 }
-                Ok(Some(path)) => {
-                    update_tray_status(tray, &format!("@notice:Saved recovery: {}", path.display()))
-                }
-                Ok(None) => update_tray_status(tray, "@refresh"),
-            }
+            });
+            let status =
+                status.unwrap_or_else(|error| format!("@error:{error}. Use Copy last transcript"));
+            update_tray_status(tray, &status);
         }
         app.finish_delivery();
     }

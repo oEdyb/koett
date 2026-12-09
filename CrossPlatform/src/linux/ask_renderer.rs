@@ -96,7 +96,9 @@ impl Renderer {
                 )
                 .map_err(|e| e.to_string())?;
             widget.connect_local("decide-policy", false, move |values| {
-                let decision = values[1].get::<glib::Object>().unwrap();
+                let Ok(decision) = values[1].get::<glib::Object>() else {
+                    return Some(false.to_value());
+                };
                 if decision.type_().name() == "WebKitNavigationPolicyDecision"
                     && std::ffi::CStr::from_ptr(uri(request(action(decision.as_ptr())))).to_bytes()
                         == b"about:blank"
@@ -110,8 +112,8 @@ impl Renderer {
                 widget.as_ptr().cast(),
                 gtk::gdk::RGBA::TRANSPARENT.to_glib_none().0,
             );
-            let html =
-                CString::new(include_str!(concat!(env!("OUT_DIR"), "/ask-renderer.html"))).unwrap();
+            let html = CString::new(include_str!(concat!(env!("OUT_DIR"), "/ask-renderer.html")))
+                .map_err(|e| e.to_string())?;
             let pending = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
             let source = pending.clone();
             let weak = widget.downgrade();
@@ -138,7 +140,9 @@ impl Renderer {
         Self::render(&self.widget, self.evaluate, source);
     }
     fn render(widget: &gtk::Widget, evaluate: Evaluate, source: &str) {
-        let source = serde_json::to_string(source).unwrap();
+        let Ok(source) = serde_json::to_string(source) else {
+            return;
+        };
         let settings = gtk::Settings::default();
         let dark = std::env::var("GTK_THEME")
             .is_ok_and(|s| s.to_ascii_lowercase().contains("dark"))
@@ -149,7 +153,11 @@ impl Renderer {
             });
         let color = if dark { "#eeeeec" } else { "#2e3436" };
         let scheme = if dark { "dark" } else { "light" };
-        let js = CString::new(format!("if(window.renderMarkdown) {{ let s=document.getElementById('linux-theme'); if(!s) {{s=document.createElement('style');s.id='linux-theme';document.head.appendChild(s);}} s.textContent=':root{{color-scheme:{scheme};color:{color}}} h1,h2,h3,h4,h5,h6,strong,blockquote,th{{color:inherit}} pre,pre code{{background:#202124;color:#eee}}'; window.renderMarkdown({source}); }}")).unwrap();
+        let Ok(js) = CString::new(format!(
+            "if(window.renderMarkdown) {{ let s=document.getElementById('linux-theme'); if(!s) {{s=document.createElement('style');s.id='linux-theme';document.head.appendChild(s);}} s.textContent=':root{{color-scheme:{scheme};color:{color}}} h1,h2,h3,h4,h5,h6,strong,blockquote,th{{color:inherit}} pre,pre code{{background:#202124;color:#eee}}'; window.renderMarkdown({source}); }}"
+        )) else {
+            return;
+        };
         unsafe {
             evaluate(
                 widget.as_ptr().cast(),

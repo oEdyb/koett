@@ -362,12 +362,8 @@ pub fn helper() -> Result<(), String> {
     let opened = match mode.as_str() {
         "stream" => {
             let (send, receive) = mpsc::channel();
-            MicrophoneRecorder::start_inner(
-                MAX_RECORDING_DURATION,
-                Some(send),
-                microphone.as_deref(),
-            )
-            .map(|recorder| (recorder, receive))
+            MicrophoneRecorder::start_inner(Some(send), microphone.as_deref())
+                .map(|recorder| (recorder, receive))
         }
         "fixture" => microphone
             .as_deref()

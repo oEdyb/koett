@@ -15,20 +15,20 @@ LINE_LIMIT = 450
 
 # These are existing line counts. A reduction must lower or remove the entry.
 LEGACY_LINES = {
-    "src/audio.rs": 842,
-    "src/audio/windows_capture.rs": 553,
+    "src/audio.rs": 744,
+    "src/audio/windows_capture.rs": 549,
     "src/formatting.rs": 651,
     "src/history/tests.rs": 756,
-    "src/linux.rs": 4241,
+    "src/linux.rs": 4239,
     "src/linux/clipboard_owner.rs": 1280,
     "src/linux/control.rs": 489,
     "src/linux/history_view.rs": 608,
     "src/linux/meeting_control.rs": 500,
     "src/linux/meeting_control/tests.rs": 560,
-    "src/linux/output.rs": 987,
+    "src/linux/output.rs": 986,
     "src/linux/recording_overlay.rs": 1732,
     "src/linux/recording_overlay/paint.rs": 494,
-    "src/linux/recording_overlay/position.rs": 706,
+    "src/linux/recording_overlay/position.rs": 704,
     "src/linux/settings_view.rs": 1032,
     "src/linux/sketch.rs": 1928,
     "src/linux/sketch/keys.rs": 1038,
@@ -47,7 +47,7 @@ LEGACY_LINES = {
     "src/meeting/transcript/tests.rs": 604,
     "src/model.rs": 672,
     "src/model/tests.rs": 959,
-    "src/runtime.rs": 1585,
+    "src/runtime.rs": 1582,
     "src/settings.rs": 1082,
     "src/transcription.rs": 1026,
     "src/transcription/background.rs": 538,
@@ -70,11 +70,7 @@ LEGACY_UNWRAPS = {
     "examples/paste_focus_probe.rs": 7,
     "examples/sketch_clipboard_probe.rs": 5,
     "src/linux.rs": 1,
-    "src/linux/ask_renderer.rs": 4,
-    "src/linux/clipboard_owner.rs": 1,
-    "src/linux/recording_overlay/position.rs": 1,
     "src/meeting/live_sketch.rs": 6,
-    "src/windows/pin_reader.rs": 1,
 }
 
 ATTRIBUTION = re.compile(

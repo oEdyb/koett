@@ -829,7 +829,7 @@ fn serve(
                 break;
             }
             #[cfg(test)]
-            if let Some(hook) = BEFORE_CLAIM.lock().unwrap().take() {
+            if let Some(hook) = BEFORE_CLAIM.lock().ok().and_then(|mut g| g.take()) {
                 hook();
             }
             state.ownership.begin();

@@ -109,13 +109,18 @@ fn tools() -> Value {
 
 fn call(sources: &Sources, params: &Value) -> Result<Value, (i64, String)> {
     let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-    let args = params.get("arguments").cloned().unwrap_or(json!({}));
+    let empty = json!({});
+    let args = match params.get("arguments") {
+        None | Some(Value::Null) => Ok(&empty),
+        Some(args @ Value::Object(_)) => Ok(args),
+        Some(_) => Err("arguments must be an object".to_string()),
+    };
     let outcome = match name {
-        "koett_latest_dictation" => search(sources, &args, false),
-        "koett_search_history" => search(sources, &args, true),
-        "koett_dictation_stats" => stats(sources),
-        "koett_list_meetings" => list_meetings(&sources.meetings),
-        "koett_read_meeting" => read_meeting(&sources.meetings, &args),
+        "koett_latest_dictation" => args.and_then(|args| search(sources, args, false)),
+        "koett_search_history" => args.and_then(|args| search(sources, args, true)),
+        "koett_dictation_stats" => args.and_then(|_| stats(sources)),
+        "koett_list_meetings" => args.and_then(|_| list_meetings(&sources.meetings)),
+        "koett_read_meeting" => args.and_then(|args| read_meeting(&sources.meetings, args)),
         _ => return Err((-32602, format!("Unknown tool: {name}"))),
     };
     Ok(match outcome {
@@ -127,24 +132,30 @@ fn call(sources: &Sources, params: &Value) -> Result<Value, (i64, String)> {
 }
 
 fn search(sources: &Sources, args: &Value, filtered: bool) -> Result<Value, String> {
-    let limit = args
-        .get("limit")
-        .and_then(Value::as_u64)
-        .unwrap_or(10)
-        .clamp(1, MAX_LIMIT);
+    let limit = match args.get("limit") {
+        None | Some(Value::Null) => 10,
+        Some(value) => value
+            .as_u64()
+            .filter(|limit| (1..=MAX_LIMIT).contains(limit))
+            .ok_or_else(|| format!("limit must be an integer between 1 and {MAX_LIMIT}"))?,
+    };
+    let contains = match args.get("query").filter(|_| filtered) {
+        None | Some(Value::Null) => None,
+        Some(Value::String(query)) => Some(query.as_str()),
+        Some(_) => return Err("query must be a string".to_string()),
+    };
     let date = |key: &str| -> Result<Option<i64>, String> {
-        let Some(text) = args.get(key).and_then(Value::as_str).filter(|_| filtered) else {
-            return Ok(None);
+        let text = match args.get(key).filter(|_| filtered) {
+            None | Some(Value::Null) => return Ok(None),
+            Some(Value::String(text)) => text,
+            Some(_) => return Err(format!("{key} must be an RFC 3339 string")),
         };
         let at = time::OffsetDateTime::parse(text, &time::format_description::well_known::Rfc3339)
             .map_err(|e| format!("{key} must be RFC 3339, like 2026-12-01T00:00:00Z: {e}"))?;
         Ok(Some((at.unix_timestamp_nanos() / 1_000_000) as i64))
     };
     let filter = HistoryFilter {
-        contains: args
-            .get("query")
-            .and_then(Value::as_str)
-            .filter(|_| filtered),
+        contains,
         since_ms: date("since")?,
         until_ms: date("until")?,
         limit: limit as usize,
@@ -212,10 +223,10 @@ fn meeting_name(root: &Path, file: &Path) -> Option<String> {
 }
 
 fn read_meeting(root: &Path, args: &Value) -> Result<Value, String> {
-    let name = args
-        .get("name")
-        .and_then(Value::as_str)
-        .ok_or("name is required")?;
+    let name = match args.get("name") {
+        Some(Value::String(name)) if !name.is_empty() => name,
+        _ => return Err("name must be a non-empty string".to_string()),
+    };
     let path = safe_meeting_path(root, name)?;
     let size = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
     if size > MAX_MEETING_BYTES {
@@ -344,6 +355,18 @@ mod tests {
             call(json!({"since":"yesterday"}))["result"]["isError"],
             true
         );
+        for args in [
+            json!({"since":123}),
+            json!({"query":42}),
+            json!({"limit":"10"}),
+            json!({"limit":0}),
+            json!({"limit":999}),
+            json!([]),
+        ] {
+            let rejected = call(args);
+            assert_eq!(rejected["result"]["isError"], true);
+            assert!(rejected["result"]["structuredContent"].is_null());
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -365,6 +388,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(read["markdown"], "# Bundle");
+        for args in [json!({}), json!({"name":""}), json!({"name":1})] {
+            assert!(read_meeting(&sources.meetings, &args).is_err());
+        }
         for name in [
             "standup.md",
             "../secret.md",

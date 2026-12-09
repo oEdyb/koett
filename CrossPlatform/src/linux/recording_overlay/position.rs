@@ -36,13 +36,11 @@ fn save(position: &Position) {
     STORED.with(|stored| *stored.borrow_mut() = Some(Some(position.clone())));
     let result = (|| {
         let path = file().ok_or("Position directory unavailable".to_string())?;
-        std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
+        let parent = path.parent().ok_or("Position directory unavailable")?;
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         let temporary = path.with_extension("json.new");
-        std::fs::write(
-            &temporary,
-            serde_json::to_vec(position).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
+        let bytes = serde_json::to_vec(position).map_err(|e| e.to_string())?;
+        std::fs::write(&temporary, bytes).map_err(|e| e.to_string())?;
         std::fs::rename(temporary, path).map_err(|e| e.to_string())
     })();
     if let Err(error) = result {

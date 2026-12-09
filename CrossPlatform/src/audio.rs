@@ -191,15 +191,7 @@ pub struct MicrophoneRecorder {
 
 impl MicrophoneRecorder {
     pub fn start() -> Result<Self, String> {
-        Self::start_with_limit(MAX_RECORDING_DURATION)
-    }
-
-    pub fn start_with_limit(maximum_duration: Duration) -> Result<Self, String> {
-        Self::start_inner(maximum_duration, None, None)
-    }
-
-    pub fn start_streaming() -> Result<(Self, Receiver<Vec<f32>>), String> {
-        Self::start_streaming_with_device(None)
+        Self::start_inner(None, None)
     }
 
     pub fn start_streaming_with_device(
@@ -210,22 +202,15 @@ impl MicrophoneRecorder {
         #[cfg(not(target_os = "windows"))]
         {
             let (sender, receiver) = mpsc::channel();
-            let recorder = Self::start_inner(MAX_RECORDING_DURATION, Some(sender), microphone)?;
+            let recorder = Self::start_inner(Some(sender), microphone)?;
             Ok((recorder, receiver))
         }
     }
 
     fn start_inner(
-        maximum_duration: Duration,
         audio_chunks: Option<Sender<Vec<f32>>>,
         microphone: Option<&str>,
     ) -> Result<Self, String> {
-        if maximum_duration.is_zero() || maximum_duration > MAX_RECORDING_DURATION {
-            return Err(
-                "maximum recording duration must be between 0 and 7200 seconds".to_string(),
-            );
-        }
-
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         let capture_priority = preview::RecordingPriority::acquire()?;
         let host = cpal::default_host();
@@ -271,115 +256,32 @@ impl MicrophoneRecorder {
             supported.sample_format()
         );
 
+        macro_rules! build_typed_stream {
+            ($sample_type:ty) => {
+                build_stream::<$sample_type>(
+                    &device,
+                    &config,
+                    channels,
+                    producer,
+                    overflowed.clone(),
+                    stream_error.clone(),
+                    levels.clone(),
+                )
+            };
+        }
         let stream = match supported.sample_format() {
-            SampleFormat::I8 => build_stream::<i8>(
-                &device,
-                &config,
-                channels,
-                producer,
-                overflowed.clone(),
-                stream_error.clone(),
-                levels.clone(),
-            ),
-            SampleFormat::I16 => build_stream::<i16>(
-                &device,
-                &config,
-                channels,
-                producer,
-                overflowed.clone(),
-                stream_error.clone(),
-                levels.clone(),
-            ),
-            SampleFormat::I24 => build_stream::<I24>(
-                &device,
-                &config,
-                channels,
-                producer,
-                overflowed.clone(),
-                stream_error.clone(),
-                levels.clone(),
-            ),
-            SampleFormat::I32 => build_stream::<i32>(
-                &device,
-                &config,
-                channels,
-                producer,
-                overflowed.clone(),
-                stream_error.clone(),
-                levels.clone(),
-            ),
-            SampleFormat::I64 => build_stream::<i64>(
-                &device,
-                &config,
-                channels,
-                producer,
-                overflowed.clone(),
-                stream_error.clone(),
-                levels.clone(),
-            ),
-            SampleFormat::U8 => build_stream::<u8>(
-                &device,
-                &config,
-                channels,
-                producer,
-                overflowed.clone(),
-                stream_error.clone(),
-                levels.clone(),
-            ),
-            SampleFormat::U16 => build_stream::<u16>(
-                &device,
-                &config,
-                channels,
-                producer,
-                overflowed.clone(),
-                stream_error.clone(),
-                levels.clone(),
-            ),
-            SampleFormat::U24 => build_stream::<U24>(
-                &device,
-                &config,
-                channels,
-                producer,
-                overflowed.clone(),
-                stream_error.clone(),
-                levels.clone(),
-            ),
-            SampleFormat::U32 => build_stream::<u32>(
-                &device,
-                &config,
-                channels,
-                producer,
-                overflowed.clone(),
-                stream_error.clone(),
-                levels.clone(),
-            ),
-            SampleFormat::U64 => build_stream::<u64>(
-                &device,
-                &config,
-                channels,
-                producer,
-                overflowed.clone(),
-                stream_error.clone(),
-                levels.clone(),
-            ),
-            SampleFormat::F32 => build_stream::<f32>(
-                &device,
-                &config,
-                channels,
-                producer,
-                overflowed.clone(),
-                stream_error.clone(),
-                levels.clone(),
-            ),
-            SampleFormat::F64 => build_stream::<f64>(
-                &device,
-                &config,
-                channels,
-                producer,
-                overflowed.clone(),
-                stream_error.clone(),
-                levels.clone(),
-            ),
+            SampleFormat::I8 => build_typed_stream!(i8),
+            SampleFormat::I16 => build_typed_stream!(i16),
+            SampleFormat::I24 => build_typed_stream!(I24),
+            SampleFormat::I32 => build_typed_stream!(i32),
+            SampleFormat::I64 => build_typed_stream!(i64),
+            SampleFormat::U8 => build_typed_stream!(u8),
+            SampleFormat::U16 => build_typed_stream!(u16),
+            SampleFormat::U24 => build_typed_stream!(U24),
+            SampleFormat::U32 => build_typed_stream!(u32),
+            SampleFormat::U64 => build_typed_stream!(u64),
+            SampleFormat::F32 => build_typed_stream!(f32),
+            SampleFormat::F64 => build_typed_stream!(f64),
             format => return Err(format!("unsupported microphone sample format: {format}")),
         }?;
 

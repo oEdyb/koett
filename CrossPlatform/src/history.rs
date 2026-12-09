@@ -13,6 +13,7 @@ mod import;
 pub mod recovery;
 #[path = "history/store.rs"]
 mod store;
+pub use recovery::SaveOutcome;
 pub use store::{HistoryCursor, HistoryRecord, HistoryStore, HistorySummary};
 
 #[cfg(test)]
@@ -30,7 +31,7 @@ pub fn append_transcript(model: &str, text: &str) -> Result<(), String> {
     )
 }
 
-pub fn append_transcript_resilient(model: &str, text: &str) -> Result<Option<PathBuf>, String> {
+pub fn append_transcript_resilient(model: &str, text: &str) -> Result<SaveOutcome, String> {
     append_transcript_with_raw_resilient(model, text, None)
 }
 
@@ -38,9 +39,9 @@ pub fn append_transcript_with_raw_resilient(
     model: &str,
     text: &str,
     raw_text: Option<&str>,
-) -> Result<Option<PathBuf>, String> {
+) -> Result<SaveOutcome, String> {
     if text.trim().is_empty() && raw_text.unwrap_or("").trim().is_empty() {
-        return Ok(None);
+        return Ok(SaveOutcome::default());
     }
     recovery::persist(
         new_record(OffsetDateTime::now_utc(), model, text, raw_text)?,
@@ -90,6 +91,7 @@ pub fn append_question_resilient(model: &str, text: &str) -> Result<Option<PathB
         new_record(OffsetDateTime::now_utc(), model, text, None)?,
         false,
     )
+    .map(|outcome| outcome.fallback)
 }
 
 pub enum MediaRecovery {

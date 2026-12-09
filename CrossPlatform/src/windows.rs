@@ -2362,14 +2362,14 @@ impl WindowsApp {
         if saved && let Some(session) = self.delivering.take() {
             crate::transcription::recovery::transcript_saved(session);
         }
-        let history_error = match storage {
-            Ok(Some(path)) => Some(format!(
-                "The main transcript history failed. Koett saved this transcript to {}",
-                path.display()
-            )),
-            Ok(None) => None,
-            Err(error) => Some(error),
-        };
+        let history_error = storage.map_or_else(Some, |outcome| {
+            outcome.warning_with_fallback(|path| {
+                format!(
+                    "The main transcript history failed. Koett saved this transcript to {}",
+                    path.display()
+                )
+            })
+        });
         let history_failed = history_error.is_some();
         if history_error.is_some() || delivery_error.is_some() {
             let error = match (history_error, delivery_error) {

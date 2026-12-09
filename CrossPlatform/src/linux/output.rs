@@ -124,32 +124,43 @@ fn underlying_window() -> Option<u32> {
     std::env::var_os("NIRI_SOCKET")?;
     workspace_target(&niri_json("workspaces")?)
 }
-pub fn focused_identity() -> Option<(u32, String)> {
+/// The focused window outside Koett. Niri also gives its title; GNOME and KWin do not.
+pub(crate) struct FocusedWindow {
+    pub id: Option<u32>,
+    pub app_id: String,
+    pub title: Option<String>,
+}
+pub(crate) fn focused_window_info() -> Option<FocusedWindow> {
     if std::env::var_os("NIRI_SOCKET").is_none() {
-        return if super::gnome_focus::desktop() {
+        let focused = if super::gnome_focus::desktop() {
             super::gnome_focus::focused()
         } else {
             super::kwin_focus::focused()
         };
+        return focused.map(|(id, app_id)| FocusedWindow {
+            id: Some(id),
+            app_id,
+            title: None,
+        });
     }
     let value = niri_json("focused-window")?;
-    if value["pid"].as_u64() == Some(u64::from(std::process::id()))
-        || value["app_id"]
-            .as_str()
-            .is_some_and(|id| id == super::APP_ID)
-    {
+    let app_id = value["app_id"].as_str().unwrap_or_default();
+    if value["pid"].as_u64() == Some(u64::from(std::process::id())) || app_id == super::APP_ID {
         return None;
     }
-    Some((
-        u32::try_from(value["id"].as_u64()?).ok()?,
-        value["app_id"].as_str().unwrap_or_default().to_owned(),
-    ))
+    Some(FocusedWindow {
+        id: value["id"].as_u64().and_then(|id| u32::try_from(id).ok()),
+        app_id: app_id.to_owned(),
+        title: value["title"].as_str().map(ToOwned::to_owned),
+    })
 }
-
+pub fn focused_identity() -> Option<(u32, String)> {
+    let window = focused_window_info()?;
+    Some((window.id?, window.app_id))
+}
 pub fn focused_window() -> Option<u32> {
     focused_identity().map(|(id, _)| id)
 }
-
 /// Pastes text; when `earliest_post` is in the future, waits the remainder right before the
 /// final focus/clipboard check and paste key so `prepare_paste` and virtual keyboard setup
 /// overlap with the drawing settle window instead of stacking on top of it.
@@ -197,11 +208,13 @@ pub fn deliver(
             posted = Some(std::time::Instant::now());
         },
     )?;
-    confirm_text_read(
-        &mut trace,
-        tracked.get().then_some(read.as_ref()).flatten(),
-        posted,
-    )
+    // Electron can take Ctrl+V and paste nothing: only a clipboard read after the key counts.
+    let read = tracked.get().then_some(read.as_ref()).flatten();
+    let read_started = match (read, posted) {
+        (Some(read), Some(posted)) => read.wait_started(posted, TEXT_READ_WAIT),
+        _ => false,
+    };
+    trace.read_checked(read.is_some(), read_started)
 }
 
 fn copy_with_wl_copy(text: &str) -> Result<(), String> {
@@ -219,20 +232,6 @@ fn copy_with_wl_copy(text: &str) -> Result<(), String> {
         return Err("Copy failed; recover from History".into());
     }
     Ok(())
-}
-
-/// Sent keys aren't a paste: Electron can take Ctrl+V and paste nothing. Only a read of
-/// the clipboard after the key counts, so anything else reports a copy instead.
-fn confirm_text_read(
-    trace: &mut DeliveryStep,
-    read: Option<&super::clipboard_owner::ImageRead>,
-    posted: Option<std::time::Instant>,
-) -> Result<(), String> {
-    let read_started = match (read, posted) {
-        (Some(read), Some(posted)) => read.wait_started(posted, TEXT_READ_WAIT),
-        _ => false,
-    };
-    trace.read_checked(read.is_some(), read_started)
 }
 
 /// Outcome of pasting a contact sheet on the fallback Wayland path.
