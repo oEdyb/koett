@@ -5,7 +5,7 @@ use std::process::Stdio;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, PoisonError, RwLock, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
 use ashpd::desktop::clipboard::{Clipboard, SetSelectionOptions};
@@ -25,7 +25,7 @@ use x11rb::protocol::xproto::{self, ConnectionExt as _};
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 
-use self::completed_text::completed_text;
+use self::completion::{begin_completion, finish_completion, prepare_completion};
 use crate::history;
 use crate::meeting::{MeetingActivity, MeetingCall, MeetingRequest, MeetingUpdate, MeetingView};
 use crate::model::ModelProgress;
@@ -374,6 +374,7 @@ pub(crate) mod child;
 mod cli;
 mod clipboard_owner;
 mod completed_text;
+mod completion;
 mod control;
 mod dictionary_view;
 mod escape;
@@ -626,8 +627,129 @@ fn copy_shortcut_settings(to: &mut Settings, from: &Settings) {
     }
 }
 
+/// The one settings copy a backend reads. A failed reload keeps the last good one.
+#[derive(Clone)]
+struct LiveSettings(Arc<RwLock<Settings>>);
+
+impl LiveSettings {
+    fn new(settings: Settings) -> Self {
+        Self(Arc::new(RwLock::new(settings)))
+    }
+
+    fn snapshot(&self) -> Settings {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn reload(&self) -> Result<Settings, String> {
+        self.apply(Settings::load())
+    }
+
+    /// Like `reload`, but keeps the registered shortcut strings until
+    /// `commit_shortcuts`, so X11 can compare them against the file.
+    fn reload_preserving_shortcuts(&self) -> Result<Settings, String> {
+        self.apply_pinned(Settings::load())
+    }
+
+    fn fresh(&self) -> Settings {
+        self.reload().unwrap_or_else(|_| self.snapshot())
+    }
+
+    fn commit_shortcuts(&self, updated: &Settings) {
+        copy_shortcut_settings(&mut self.write(), updated);
+    }
+
+    fn apply(&self, loaded: Result<Settings, String>) -> Result<Settings, String> {
+        if let Ok(updated) = &loaded {
+            *self.write() = updated.clone();
+        }
+        loaded
+    }
+
+    fn apply_pinned(&self, loaded: Result<Settings, String>) -> Result<Settings, String> {
+        if let Ok(updated) = &loaded {
+            let mut cached = self.write();
+            let pinned = std::mem::replace(&mut *cached, updated.clone());
+            copy_shortcut_settings(&mut cached, &pinned);
+        }
+        loaded
+    }
+
+    fn write(&self) -> RwLockWriteGuard<'_, Settings> {
+        self.0.write().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn parse_x11_hotkey(value: &str) -> Result<HotKey, String> {
+    Shortcut::from_str(value)?.to_global_hotkey()
+}
+
+/// Registers the keys `old` lacks; on failure, takes back the ones it added.
+fn register_added(
+    hotkeys: &GlobalHotKeyManager,
+    old: &[HotKey],
+    desired: Vec<(ShortcutAction, HotKey)>,
+) -> Result<Vec<(ShortcutAction, HotKey)>, String> {
+    let mut added = Vec::new();
+    for (_, key) in desired.iter().filter(|(_, key)| !old.contains(key)) {
+        if let Err(error) = hotkeys.register(*key) {
+            for key in added {
+                let _ = hotkeys.unregister(key);
+            }
+            return Err(error.to_string());
+        }
+        added.push(*key);
+    }
+    Ok(desired)
+}
+
+#[cfg(test)]
+mod live_settings_tests {
+    use super::*;
+    use crate::replacements::{Snippet, SnippetExpansion};
+
+    #[test]
+    fn x11_reload_pins_registered_shortcuts_until_committed() {
+        let live = LiveSettings::new(Settings::default());
+        let mut updated = Settings::default();
+        *ShortcutAction::Dictation.setting_mut(&mut updated) = "Meta+K".into();
+        updated.paste_shortcut = PasteShortcut::CtrlShiftV;
+        updated.snippets = vec![Snippet {
+            phrase: "sig".into(),
+            match_case: false,
+            expansion: SnippetExpansion::Text {
+                replacement: "Best regards".into(),
+            },
+        }];
+        assert_eq!(live.apply_pinned(Ok(updated.clone())), Ok(updated.clone()));
+        let cached = live.snapshot();
+        assert_eq!(cached.snippets, updated.snippets);
+        assert_eq!(cached.paste_shortcut, PasteShortcut::CtrlShiftV);
+        assert!(
+            cached
+                .active_bindings()
+                .eq(Settings::default().active_bindings())
+        );
+        assert!(!cached.active_bindings().eq(updated.active_bindings()));
+        live.commit_shortcuts(&updated);
+        assert_eq!(live.snapshot(), updated);
+        let failed = live.apply_pinned(Err("unreadable".into()));
+        assert_eq!(failed, Err("unreadable".into()));
+        assert_eq!(live.snapshot(), updated);
+    }
+
+    #[test]
+    fn x11_hotkeys_parse_through_the_typed_shortcut() {
+        assert!(parse_x11_hotkey("Meta+K").is_ok());
+        assert!(parse_x11_hotkey("Meta+").is_err());
+        assert!(parse_x11_hotkey("not a shortcut").is_err());
+    }
+}
+
 fn run_x11(
-    mut settings: Settings,
+    settings: Settings,
     actions: Receiver<TrayAction>,
     tray: Option<&TrayUpdates>,
 ) -> Result<(), String> {
@@ -638,7 +760,7 @@ fn run_x11(
     let mut blocked_keys = std::collections::HashSet::new();
     let mut bindings = Vec::new();
     for (action, value) in settings.active_bindings() {
-        let key = HotKey::from_str(value).map_err(|error| error.to_string())?;
+        let key = parse_x11_hotkey(value)?;
         let registered = hotkeys.register(key).is_ok();
         if !registered {
             report_shortcut_failure(tray, "unavailable");
@@ -674,6 +796,7 @@ fn run_x11(
     );
     let mut output = X11Output::new()?;
     let engine = runtime::start(settings.clone());
+    let live = LiveSettings::new(settings);
     let mut app = LinuxEngine::new(engine);
     app.meeting_updates = tray.cloned();
     let mut last_settings_check = Instant::now();
@@ -681,107 +804,29 @@ fn run_x11(
     // Cancel, the tray, or `koett cancel` stop a dictation without saving.
     loop {
         for action in shutdown_action().into_iter().chain(actions.try_iter()) {
-            let (action, paste_request) = match action {
-                TrayAction::RecoveryPaste(request) => {
-                    if request.expired() {
-                        request.finish(Err(
-                            "Paste request expired; retry from the intended target".into(),
-                        ));
-                        continue;
-                    }
-                    (TrayAction::Recovery("paste-last".into()), Some(request))
-                }
-                action => (action, None),
-            };
-            match action {
-                TrayAction::RecoveryPaste(_) => unreachable!("normalized above"),
-                TrayAction::Menu(command, reply) => {
-                    let value = if command == "media-current" {
-                        app.current_media(tray)
-                    } else {
-                        app.menu_command(&command, tray)
-                    };
-                    let _ = reply.0.send(value);
-                }
-                TrayAction::Meeting(call) => app.meeting(call),
-                TrayAction::AskStart => app.command(EngineCommand::AskStart, || None),
-                TrayAction::AskStop => app.command(EngineCommand::AskStop, || None),
-                TrayAction::Ask => app.command(EngineCommand::Ask, || None),
-                TrayAction::CancelAsk => app.command(EngineCommand::CancelAsk, || None),
-                TrayAction::OpenMedia => app.open_media(tray),
-                TrayAction::Media(source) => app.command(EngineCommand::Media(source), || None),
-                TrayAction::CancelMedia => {
-                    let _ = app.engine.commands.send(EngineCommand::CancelMedia);
-                }
-                TrayAction::Formatting(value) => {
-                    app.command(EngineCommand::Formatting(value), || None)
-                }
-                TrayAction::SwitchModel(selection) => {
-                    app.command(EngineCommand::SwitchModel(selection), || None)
-                }
-                TrayAction::Toggle => app.toggle(|| output.focused_window()),
-                TrayAction::Start => app.command(EngineCommand::Start, || output.focused_window()),
-                TrayAction::Stop => app.command(EngineCommand::Stop, || output.focused_window()),
-                TrayAction::Cancel => app.command(EngineCommand::Cancel, || None),
-                TrayAction::OpenTranscripts => update_tray_status(tray, "@show"),
-                TrayAction::OpenSettings => {
-                    update_tray_status(tray, "@settings");
-                }
-                TrayAction::Recovery(command) if command == "undo-drawing" => {
-                    update_tray_status(tray, "@undo-drawing");
-                }
-                TrayAction::Recovery(command) if recovery::presses_paste(&command) => {
-                    delivery_started(tray);
-                    let target = paste_request
+            match app.dispatch(action, tray, || output.focused_window()) {
+                DispatchControl::Continue => {}
+                DispatchControl::PasteLast(request) => {
+                    let target = request
                         .as_ref()
                         .map_or_else(|| output.focused_window(), |request| request.target);
                     let last = recovery::last_text();
+                    let paste_shortcut = live
+                        .reload_preserving_shortcuts()
+                        .unwrap_or_else(|_| live.snapshot())
+                        .paste_shortcut;
                     let pasted = last
                         .clone()
-                        .and_then(|text| output.deliver(&text, target, settings.paste_shortcut));
-                    let shown = report_outcome(
-                        tray,
-                        settle_delivery(
-                            pasted.clone(),
-                            last.as_deref().ok(),
-                            recovery::ensure_copied,
-                        ),
+                        .and_then(|text| output.deliver(&text, target, paste_shortcut));
+                    let outcome = settle_delivery(
+                        pasted.clone(),
+                        last.as_deref().ok(),
+                        recovery::ensure_copied,
                     );
-                    // A script asked for a paste, so it hears that it didn't happen.
-                    if let Some(request) = paste_request {
-                        request.finish(pasted);
-                    }
-                    if let Err(error) = shown {
-                        update_tray_status(tray, &format!("@error:{error}"));
-                    }
+                    finish_recovery_paste(tray, request, outcome, pasted);
                 }
-                TrayAction::Recovery(command) => match recovery::operation(&command) {
-                    Err(error) => update_tray_status(tray, &format!("@error:{error}")),
-                    Ok(value) if command == "recovery-status" => update_tray_status(
-                        tray,
-                        &format!(
-                            "@notice:Unsaved: {} · Last available: {}",
-                            value["unsaved_count"], value["last_available"]
-                        ),
-                    ),
-                    Ok(_) if command == "retry-unsaved" => {
-                        update_tray_status(tray, "@refresh");
-                        update_tray_status(tray, "@notice:Unsaved transcripts saved");
-                    }
-                    Ok(_) => {}
-                },
-                TrayAction::Quit | TrayAction::QuitAnyway | TrayAction::Shutdown => {
-                    if action != TrayAction::Shutdown && app.quit_busy() {
-                        update_tray_status(
-                            tray,
-                            "@notice:Finish recording or processing before quitting",
-                        );
-                        continue;
-                    }
-                    if action == TrayAction::Quit && history::recovery::retry().is_err() {
-                        update_tray_status(tray, "@quit-protected");
-                        continue;
-                    }
+                DispatchControl::CopyLast => run_recovery(tray, "copy-last"),
+                DispatchControl::Quit => {
                     app.stop();
                     update_tray_status(tray, "@quit");
                     return Ok(());
@@ -789,6 +834,7 @@ fn run_x11(
             }
         }
         while let Ok(event) = GlobalHotKeyEvent::receiver().try_recv() {
+            let settings = live.snapshot();
             let editing = SHORTCUT_EDITING.load(std::sync::atomic::Ordering::Acquire);
             if event.state == HotKeyState::Pressed {
                 held_keys.insert(event.id);
@@ -838,21 +884,15 @@ fn run_x11(
         }
         app.poll(
             |model, text, raw, words, target, session| {
-                let loaded = Settings::load();
-                let paste_shortcut = loaded.as_ref().unwrap_or(&settings).paste_shortcut;
-                let (spoken, warning) = completed_text(text, loaded, &settings);
-                if let Some(warning) = warning {
-                    update_tray_status(tray, &format!("@notice:{warning}"));
-                }
+                let loaded = live.reload_preserving_shortcuts();
+                let settings = live.snapshot();
                 let sketches = sketch::take_keyframes(Duration::from_secs(8));
-                let (final_text, sheet) = sketch_delivery(&spoken, words, &sketches);
-                if nothing_to_deliver(&final_text, sheet.is_some()) {
-                    crate::transcription::recovery::transcript_dropped(session, "no speech heard");
-                    update_tray_status(tray, "@silence");
+                let prepared = prepare_completion(text, raw, words, &sketches, loaded, &settings);
+                let Some((final_text, raw, sheet)) = begin_completion(tray, session, prepared)
+                else {
                     return Ok(());
-                }
-                feedback::remember_sketch(&final_text, sheet.as_deref());
-                cache_completed(tray, &final_text);
+                };
+                let paste_shortcut = settings.paste_shortcut;
                 // Drawing first, as on Wayland: see `paste_result`.
                 let outcome = match &sheet {
                     Some(png) => {
@@ -872,22 +912,8 @@ fn run_x11(
                         recovery::ensure_copied,
                     ),
                 };
-                let delivered = report_outcome(tray, outcome);
-                let saved = history::append_transcript_with_raw_resilient(
-                    model,
-                    &final_text,
-                    raw.or_else(|| (final_text != text).then_some(text)),
-                )
-                .and_then(|outcome| {
-                    crate::transcription::recovery::transcript_saved(session);
-                    let warning = outcome.warning_with_fallback(|path| {
-                        let path = path.display();
-                        format!("the transcript was saved to the fallback file {path}")
-                    });
-                    warning.map_or(Ok(()), Err)
-                });
-                update_tray_status(tray, "@refresh");
-                delivery_results(delivered, saved)
+                finish_completion(tray, model, &final_text, raw.as_deref(), session, outcome);
+                Ok(())
             },
             |status| update_tray_status(tray, status),
             |levels| {
@@ -906,102 +932,82 @@ fn run_x11(
         app.finish_delivery();
         if last_settings_check.elapsed() >= Duration::from_millis(500) {
             last_settings_check = Instant::now();
-            if let Ok(updated) = Settings::load() {
-                settings.recording_mode = updated.recording_mode;
-                settings.microphone = updated.microphone;
-                settings.replacements = updated.replacements;
-                settings.dictionary = updated.dictionary;
-                settings.start_at_login = updated.start_at_login;
-                settings.pause_media = updated.pause_media;
-                settings.paste_shortcut = updated.paste_shortcut;
-            }
-            if let Ok(updated) = Settings::load()
+            let bound = live.snapshot();
+            if let Ok(updated) = live.reload_preserving_shortcuts()
                 && updated.validate_shortcuts().is_ok()
-                && !settings.active_bindings().eq(updated.active_bindings())
+                && !bound.active_bindings().eq(updated.active_bindings())
             {
-                let desired: Vec<_> = updated
-                    .active_bindings()
-                    .filter_map(|(action, value)| {
-                        HotKey::from_str(value).ok().map(|key| (action, key))
-                    })
-                    .collect();
                 let old: Vec<HotKey> = bindings
                     .iter()
                     .filter(|binding| binding.registered)
                     .map(|binding| binding.key)
                     .collect();
-                let mut added = Vec::new();
-                let mut failure = None;
-                for (_, key) in desired.iter().filter(|(_, key)| !old.contains(key)) {
-                    match hotkeys.register(*key) {
-                        Ok(()) => added.push(*key),
-                        Err(error) => {
-                            failure = Some(error.to_string());
-                            break;
+                let desired = updated
+                    .active_bindings()
+                    .map(|(action, value)| parse_x11_hotkey(value).map(|key| (action, key)))
+                    .collect::<Result<Vec<_>, String>>()
+                    .and_then(|desired| register_added(&hotkeys, &old, desired));
+                match desired {
+                    Err(error) => {
+                        if let Err(error) = Settings::update(|current| {
+                            if x11_shortcut_values(current).eq(x11_shortcut_values(&updated)) {
+                                copy_shortcut_settings(current, &bound);
+                            }
+                        }) {
+                            eprintln!("Shortcut rollback failed: {error}");
                         }
-                    }
-                }
-                if let Some(error) = failure {
-                    for key in added {
-                        let _ = hotkeys.unregister(key);
-                    }
-                    if let Err(error) = Settings::update(|current| {
-                        if x11_shortcut_values(current).eq(x11_shortcut_values(&updated)) {
-                            copy_shortcut_settings(current, &settings);
-                        }
-                    }) {
-                        eprintln!("Shortcut rollback failed: {error}");
-                    }
-                    report_shortcut_failure(
-                        tray,
-                        &format!("rebind failed: {error}; previous bindings retained"),
-                    );
-                    let old_values: Vec<_> = x11_shortcut_values(&settings)
-                        .map(|(_, chord)| chord)
-                        .collect();
-                    let next_values: Vec<_> = x11_shortcut_values(&updated)
-                        .map(|(action, chord)| if action.is_available() { chord } else { "" })
-                        .collect();
-                    shortcut_status(serde_json::json!({"ok":false,"backend":"x11",
+                        report_shortcut_failure(
+                            tray,
+                            &format!("rebind failed: {error}; previous bindings retained"),
+                        );
+                        let old_values: Vec<_> = x11_shortcut_values(&bound)
+                            .map(|(_, chord)| chord)
+                            .collect();
+                        let next_values: Vec<_> = x11_shortcut_values(&updated)
+                            .map(|(action, chord)| if action.is_available() { chord } else { "" })
+                            .collect();
+                        shortcut_status(serde_json::json!({"ok":false,"backend":"x11",
                             "active":old_values,"desired":next_values,
                             "error":{"code":"shortcut_rebind_failed","message":format!("Rebind failed: {error}; previous bindings retained"),"fix":"Choose an available shortcut in Settings."}}));
-                } else {
-                    blocked_keys.extend(held_keys.iter().copied());
-                    for binding in &mut bindings {
-                        if let Some(intent) = binding.latch.release() {
-                            match binding.action {
-                                ShortcutAction::Dictation => {
-                                    app.command(intent.into(), || output.focused_window())
+                    }
+                    Ok(desired) => {
+                        blocked_keys.extend(held_keys.iter().copied());
+                        for binding in &mut bindings {
+                            if let Some(intent) = binding.latch.release() {
+                                match binding.action {
+                                    ShortcutAction::Dictation => {
+                                        app.command(intent.into(), || output.focused_window())
+                                    }
+                                    ShortcutAction::Ask => {
+                                        app.command(ask_shortcut_command(intent), || None)
+                                    }
+                                    _ => (),
                                 }
-                                ShortcutAction::Ask => {
-                                    app.command(ask_shortcut_command(intent), || None)
-                                }
-                                _ => (),
                             }
                         }
+                        for key in old
+                            .iter()
+                            .filter(|key| !desired.iter().any(|(_, next)| next == *key))
+                        {
+                            let _ = hotkeys.unregister(*key);
+                        }
+                        bindings = desired
+                            .into_iter()
+                            .map(|(action, key)| X11Binding {
+                                action,
+                                key,
+                                registered: true,
+                                latch: ShortcutLatch::default(),
+                            })
+                            .collect();
+                        live.commit_shortcuts(&updated);
+                        let values: Vec<_> = x11_shortcut_values(&updated)
+                            .map(|(_, chord)| chord)
+                            .collect();
+                        shortcut_status(
+                            serde_json::json!({"ok":true,"backend":"x11","active":values,"desired":values}),
+                        );
                     }
-                    for key in old
-                        .iter()
-                        .filter(|key| !desired.iter().any(|(_, next)| next == *key))
-                    {
-                        let _ = hotkeys.unregister(*key);
-                    }
-                    bindings = desired
-                        .into_iter()
-                        .map(|(action, key)| X11Binding {
-                            action,
-                            key,
-                            registered: true,
-                            latch: ShortcutLatch::default(),
-                        })
-                        .collect();
-                    copy_shortcut_settings(&mut settings, &updated);
-                    let values: Vec<_> = x11_shortcut_values(&settings)
-                        .map(|(_, chord)| chord)
-                        .collect();
-                    shortcut_status(
-                        serde_json::json!({"ok":true,"backend":"x11","active":values,"desired":values}),
-                    );
                 }
             }
         }
@@ -1202,10 +1208,11 @@ async fn register_portal_host(connection: ashpd::zbus::Connection) -> Result<(),
 }
 
 async fn shortcut_events(
-    settings: Settings,
+    live: LiveSettings,
     actions: Sender<TrayAction>,
     updates: Option<TrayUpdates>,
 ) -> Result<(), String> {
+    let settings = live.snapshot();
     settings.validate_shortcuts()?;
     let connection = ashpd::zbus::Connection::session()
         .await
@@ -1311,14 +1318,14 @@ async fn shortcut_events(
                 }
                 if event.shortcut_id() == "media" && !media_pressed { media_pressed = true; let _ = actions.send(TrayAction::OpenMedia); }
                 if event.shortcut_id() == "ask" {
-                    let mode = Settings::load().unwrap_or_else(|_| settings.clone()).recording_mode;
+                    let mode = live.fresh().recording_mode;
                     if let Some(intent) = ask_latch.press(mode) {
                         let action = match intent { RecordingIntent::Start => TrayAction::AskStart, RecordingIntent::Stop => TrayAction::AskStop, RecordingIntent::Toggle => TrayAction::Ask };
                         let _ = actions.send(action);
                     }
                 }
                 if event.shortcut_id() == SHORTCUT_ID {
-                    let mode = Settings::load().unwrap_or_else(|_| settings.clone()).recording_mode;
+                    let mode = live.fresh().recording_mode;
                     if let Some(intent) = latch.press(mode) { let _ = actions.send(shortcut_action(intent)); }
                 }
             }
@@ -1362,7 +1369,7 @@ async fn shortcut_events(
 }
 
 async fn run_wayland(
-    mut settings: Settings,
+    settings: Settings,
     actions: Receiver<TrayAction>,
     tray: Option<&TrayUpdates>,
 ) -> Result<(), String> {
@@ -1374,7 +1381,8 @@ async fn run_wayland(
     }
     let _clipboard_shutdown = ClipboardShutdown;
     let (shortcut_sender, shortcut_receiver) = mpsc::channel();
-    let shortcut_settings = settings.clone();
+    let live = LiveSettings::new(settings);
+    let shortcut_settings = live.clone();
     let shortcut_updates = tray.cloned();
     let mut shortcut_task = Some(tokio::spawn(async move {
         shortcut_events(shortcut_settings, shortcut_sender, shortcut_updates).await
@@ -1386,7 +1394,7 @@ async fn run_wayland(
         WaylandOutput::new(connection).await
     }));
     let mut output = None;
-    let mut app = LinuxEngine::new(runtime::start(settings.clone()));
+    let mut app = LinuxEngine::new(runtime::start(live.snapshot()));
     app.meeting_updates = tray.cloned();
     let mut timer = tokio::time::interval(Duration::from_millis(16));
     let mut escape = escape::EscapeMonitor::default();
@@ -1436,58 +1444,13 @@ async fn run_wayland(
             .chain(actions.try_iter())
             .chain(shortcut_receiver.try_iter())
         {
-            let (action, paste_request) = match action {
-                TrayAction::RecoveryPaste(request) => {
-                    if request.expired() {
-                        request.finish(Err(
-                            "Paste request expired; retry from the intended target".into(),
-                        ));
-                        continue;
-                    }
-                    (TrayAction::Recovery("paste-last".into()), Some(request))
-                }
-                action => (action, None),
-            };
-            match action {
-                TrayAction::RecoveryPaste(_) => unreachable!("normalized above"),
-                TrayAction::Menu(command, reply) => {
-                    let value = if command == "media-current" {
-                        app.current_media(tray)
-                    } else {
-                        app.menu_command(&command, tray)
-                    };
-                    let _ = reply.0.send(value);
-                }
-                TrayAction::Meeting(call) => app.meeting(call),
-                TrayAction::AskStart => app.command(EngineCommand::AskStart, || None),
-                TrayAction::AskStop => app.command(EngineCommand::AskStop, || None),
-                TrayAction::Ask => app.command(EngineCommand::Ask, || None),
-                TrayAction::CancelAsk => app.command(EngineCommand::CancelAsk, || None),
-                TrayAction::OpenMedia => app.open_media(tray),
-                TrayAction::Media(source) => app.command(EngineCommand::Media(source), || None),
-                TrayAction::CancelMedia => {
-                    let _ = app.engine.commands.send(EngineCommand::CancelMedia);
-                }
-                TrayAction::Formatting(value) => {
-                    app.command(EngineCommand::Formatting(value), || None)
-                }
-                TrayAction::SwitchModel(selection) => {
-                    app.command(EngineCommand::SwitchModel(selection), || None)
-                }
-                TrayAction::Toggle => app.toggle(output::capture_target),
-                TrayAction::Start => app.command(EngineCommand::Start, output::capture_target),
-                TrayAction::Stop => app.command(EngineCommand::Stop, output::capture_target),
-                TrayAction::Cancel => app.command(EngineCommand::Cancel, || None),
-                TrayAction::OpenTranscripts => update_tray_status(tray, "@show"),
-                TrayAction::OpenSettings => update_tray_status(tray, "@settings"),
-                TrayAction::Recovery(command) if command == "undo-drawing" => {
-                    update_tray_status(tray, "@undo-drawing");
-                }
-                TrayAction::Recovery(command) if recovery::presses_paste(&command) => {
-                    delivery_started(tray);
+            match app.dispatch(action, tray, output::capture_target) {
+                DispatchControl::Continue => {}
+                DispatchControl::PasteLast(request) => {
+                    let paste_shortcut = live.fresh().paste_shortcut;
                     let (outcome, pasted) = match recovery::last_text() {
                         Ok(text) => {
-                            let now = paste_request
+                            let now = request
                                 .as_ref()
                                 .map_or(Some(output::PASTE_NOW), |request| request.target);
                             let png = feedback::sketch_for(&text);
@@ -1496,7 +1459,7 @@ async fn run_wayland(
                                 &text,
                                 png.as_deref(),
                                 now,
-                                settings.paste_shortcut,
+                                paste_shortcut,
                             )
                             .await;
                             let reply = match &pasted {
@@ -1516,59 +1479,26 @@ async fn run_wayland(
                         }
                         Err(error) => (Outcome::Failed(error.clone()), Err(error)),
                     };
-                    let shown = report_outcome(tray, outcome);
-                    // A script asked for a paste, so it hears that it didn't happen.
-                    if let Some(request) = paste_request {
-                        request.finish(pasted);
-                    }
-                    if let Err(error) = shown {
+                    finish_recovery_paste(tray, request, outcome, pasted);
+                }
+                DispatchControl::CopyLast => {
+                    let bundle = recovery::last_text()
+                        .ok()
+                        .and_then(|text| feedback::sketch_for(&text).map(|png| (png, text)));
+                    let Some((png, text)) = bundle else {
+                        run_recovery(tray, "copy-last");
+                        continue;
+                    };
+                    let offered = if output.is_none() {
+                        clipboard_owner::offer(clipboard_owner::Payload::bundle(&png, &text))
+                    } else {
+                        restore_sketch_clipboard(output.as_ref(), Some(&png), &text).await
+                    };
+                    if let Err(error) = offered {
                         update_tray_status(tray, &format!("@error:{error}"));
                     }
                 }
-                TrayAction::Recovery(command)
-                    if command == "copy-last"
-                        && recovery::last_text()
-                            .ok()
-                            .is_some_and(|text| feedback::sketch_for(&text).is_some()) =>
-                {
-                    if let Ok(text) = recovery::last_text()
-                        && let Some(png) = feedback::sketch_for(&text)
-                        && let Err(error) = if output.is_none() {
-                            clipboard_owner::offer(clipboard_owner::Payload::bundle(&png, &text))
-                        } else {
-                            restore_sketch_clipboard(output.as_ref(), Some(&png), &text).await
-                        }
-                    {
-                        update_tray_status(tray, &format!("@error:{error}"));
-                    }
-                }
-                TrayAction::Recovery(command) => match recovery::operation(&command) {
-                    Err(error) => update_tray_status(tray, &format!("@error:{error}")),
-                    Ok(value) if command == "recovery-status" => update_tray_status(
-                        tray,
-                        &format!(
-                            "@notice:Unsaved: {} · Last available: {}",
-                            value["unsaved_count"], value["last_available"]
-                        ),
-                    ),
-                    Ok(_) if command == "retry-unsaved" => {
-                        update_tray_status(tray, "@refresh");
-                        update_tray_status(tray, "@notice:Unsaved transcripts saved");
-                    }
-                    Ok(_) => {}
-                },
-                TrayAction::Quit | TrayAction::QuitAnyway | TrayAction::Shutdown => {
-                    if action != TrayAction::Shutdown && app.quit_busy() {
-                        update_tray_status(
-                            tray,
-                            "@notice:Finish recording or processing before quitting",
-                        );
-                        continue;
-                    }
-                    if action == TrayAction::Quit && history::recovery::retry().is_err() {
-                        update_tray_status(tray, "@quit-protected");
-                        continue;
-                    }
+                DispatchControl::Quit => {
                     if let Some(task) = &shortcut_task {
                         task.abort();
                     }
@@ -1606,28 +1536,20 @@ async fn run_wayland(
             },
         );
         for (model, formatted, original, words, target, session) in completed {
-            let loaded = Settings::load();
-            let (spoken, warning) = completed_text(&formatted, loaded.clone(), &settings);
-            if let Ok(updated) = loaded {
-                settings = updated;
-            }
-            if let Some(warning) = warning {
-                update_tray_status(tray, &format!("@notice:{warning}"));
-            }
+            let loaded = live.reload();
+            let settings = live.snapshot();
             let sketches = sketch::take_keyframes(Duration::from_secs(8));
-            let (text, sheet) = sketch_delivery(&spoken, &words, &sketches);
-            if nothing_to_deliver(&text, sheet.is_some()) {
-                crate::transcription::recovery::transcript_dropped(session, "no speech heard");
-                update_tray_status(tray, "@silence");
+            let prepared = prepare_completion(
+                &formatted,
+                original.as_deref(),
+                &words,
+                &sketches,
+                loaded,
+                &settings,
+            );
+            let Some((text, raw, sheet)) = begin_completion(tray, session, prepared) else {
                 continue;
-            }
-            let raw = if sheet.is_some() {
-                spoken.as_str()
-            } else {
-                original.as_deref().unwrap_or(&formatted)
             };
-            feedback::remember_sketch(&text, sheet.as_deref());
-            cache_completed(tray, &text);
             let delivered = paste_result(
                 output.as_ref(),
                 &text,
@@ -1637,29 +1559,7 @@ async fn run_wayland(
             )
             .await;
             let outcome = settle_result(output.as_ref(), &text, sheet.as_deref(), delivered).await;
-            let delivered = report_outcome(tray, outcome);
-            let saved = history::append_transcript_with_raw_resilient(
-                &model,
-                &text,
-                (text != raw).then_some(raw),
-            );
-            if let Err(error) = delivered {
-                update_tray_status(tray, &format!("@error:{error}"));
-            }
-            let status = saved.and_then(|outcome| {
-                crate::transcription::recovery::transcript_saved(session);
-                let last_failed = outcome.last_warning.is_some();
-                let message = outcome
-                    .warning_with_fallback(|path| format!("Saved recovery: {}", path.display()));
-                match message {
-                    Some(warning) if last_failed => Err(warning),
-                    Some(notice) => Ok(format!("@notice:{notice}")),
-                    None => Ok("@refresh".into()),
-                }
-            });
-            let status =
-                status.unwrap_or_else(|error| format!("@error:{error}. Use Copy last transcript"));
-            update_tray_status(tray, &status);
+            finish_completion(tray, &model, &text, raw.as_deref(), session, outcome);
         }
         app.finish_delivery();
     }
@@ -2309,6 +2209,81 @@ impl LinuxEngine {
                 Err(error) => self.status = AppStatus::Error(error),
             }
         }
+    }
+
+    /// Handles one tray, shortcut or script action. What needs the backend's
+    /// output (pastes, the sketch clipboard) or ends the loop comes back to it.
+    fn dispatch(
+        &mut self,
+        action: TrayAction,
+        tray: Option<&TrayUpdates>,
+        focus: impl FnOnce() -> Option<u32>,
+    ) -> DispatchControl {
+        match action {
+            TrayAction::RecoveryPaste(request) if request.expired() => {
+                request.finish(Err(
+                    "Paste request expired; retry from the intended target".into()
+                ));
+            }
+            TrayAction::RecoveryPaste(request) => {
+                delivery_started(tray);
+                return DispatchControl::PasteLast(Some(request));
+            }
+            TrayAction::Menu(command, reply) => {
+                let value = if command == "media-current" {
+                    self.current_media(tray)
+                } else {
+                    self.menu_command(&command, tray)
+                };
+                let _ = reply.0.send(value);
+            }
+            TrayAction::Meeting(call) => self.meeting(call),
+            TrayAction::AskStart => self.command(EngineCommand::AskStart, || None),
+            TrayAction::AskStop => self.command(EngineCommand::AskStop, || None),
+            TrayAction::Ask => self.command(EngineCommand::Ask, || None),
+            TrayAction::CancelAsk => self.command(EngineCommand::CancelAsk, || None),
+            TrayAction::OpenMedia => self.open_media(tray),
+            TrayAction::Media(source) => self.command(EngineCommand::Media(source), || None),
+            TrayAction::CancelMedia => {
+                let _ = self.engine.commands.send(EngineCommand::CancelMedia);
+            }
+            TrayAction::Formatting(value) => {
+                self.command(EngineCommand::Formatting(value), || None)
+            }
+            TrayAction::SwitchModel(selection) => {
+                self.command(EngineCommand::SwitchModel(selection), || None)
+            }
+            TrayAction::Toggle => self.toggle(focus),
+            TrayAction::Start => self.command(EngineCommand::Start, focus),
+            TrayAction::Stop => self.command(EngineCommand::Stop, focus),
+            TrayAction::Cancel => self.command(EngineCommand::Cancel, || None),
+            TrayAction::OpenTranscripts => update_tray_status(tray, "@show"),
+            TrayAction::OpenSettings => update_tray_status(tray, "@settings"),
+            TrayAction::Recovery(command) if command == "undo-drawing" => {
+                update_tray_status(tray, "@undo-drawing");
+            }
+            TrayAction::Recovery(command) if recovery::presses_paste(&command) => {
+                delivery_started(tray);
+                return DispatchControl::PasteLast(None);
+            }
+            TrayAction::Recovery(command) if command == "copy-last" => {
+                return DispatchControl::CopyLast;
+            }
+            TrayAction::Recovery(command) => run_recovery(tray, &command),
+            quit @ (TrayAction::Quit | TrayAction::QuitAnyway | TrayAction::Shutdown) => {
+                if quit != TrayAction::Shutdown && self.quit_busy() {
+                    update_tray_status(
+                        tray,
+                        "@notice:Finish recording or processing before quitting",
+                    );
+                } else if quit == TrayAction::Quit && history::recovery::retry().is_err() {
+                    update_tray_status(tray, "@quit-protected");
+                } else {
+                    return DispatchControl::Quit;
+                }
+            }
+        }
+        DispatchControl::Continue
     }
 
     fn stop(self) {
@@ -3173,6 +3148,48 @@ fn sketch_delivery(
     }
 }
 
+/// What `LinuxEngine::dispatch` leaves to the backend, which owns the output.
+enum DispatchControl {
+    Continue,
+    Quit,
+    PasteLast(Option<recovery::PasteRequest>),
+    CopyLast,
+}
+
+fn run_recovery(tray: Option<&TrayUpdates>, command: &str) {
+    match recovery::operation(command) {
+        Err(error) => update_tray_status(tray, &format!("@error:{error}")),
+        Ok(value) if command == "recovery-status" => update_tray_status(
+            tray,
+            &format!(
+                "@notice:Unsaved: {} · Last available: {}",
+                value["unsaved_count"], value["last_available"]
+            ),
+        ),
+        Ok(_) if command == "retry-unsaved" => {
+            update_tray_status(tray, "@refresh");
+            update_tray_status(tray, "@notice:Unsaved transcripts saved");
+        }
+        Ok(_) => {}
+    }
+}
+
+fn finish_recovery_paste(
+    tray: Option<&TrayUpdates>,
+    request: Option<recovery::PasteRequest>,
+    outcome: Outcome,
+    pasted: Result<(), String>,
+) {
+    let shown = report_outcome(tray, outcome);
+    // A script asked for a paste, so it hears that it didn't happen.
+    if let Some(request) = request {
+        request.finish(pasted);
+    }
+    if let Err(error) = shown {
+        update_tray_status(tray, &format!("@error:{error}"));
+    }
+}
+
 fn delivery_started(tray: Option<&TrayUpdates>) {
     if let Some(tray) = tray {
         tray.send(window::Update::DeliveryStarted);
@@ -3289,17 +3306,6 @@ async fn settle_delivery_async(delivered: Result<(), String>, text: Option<Strin
     })
     .await
     .unwrap_or_else(|_| settle_delivery(error, None, |_| false))
-}
-
-fn delivery_results(
-    delivered: Result<(), String>,
-    saved: Result<(), String>,
-) -> Result<(), String> {
-    match (delivered, saved) {
-        (Err(delivery), Err(storage)) => Err(format!("{delivery}; {storage}")),
-        (Err(error), _) | (_, Err(error)) => Err(error),
-        _ => Ok(()),
-    }
 }
 
 #[cfg(test)]
@@ -3542,8 +3548,8 @@ mod delivery_tests {
             receiver.try_recv().unwrap(),
             TrayMessage::Window(window::Update::DeliveryFailed)
         ));
-        let failure = delivery_results(Ok(()), Err("storage failed".into()));
-        assert_eq!(failure, Err("storage failed".into()));
+        let status = completion::save_completion_status(Err("storage failed".into()));
+        assert_eq!(status, "@error:storage failed. Use Copy last transcript");
         assert!(receiver.try_recv().is_err());
     }
 
@@ -3552,14 +3558,8 @@ mod delivery_tests {
         let (sender, receiver) = mpsc::channel();
         let tray = TrayUpdates { sender };
         cache_completed(Some(&tray), "Recover this exact result");
-        let error = delivery_results(
-            Err("clipboard failed".into()),
-            Err("history and fallback failed".into()),
-        )
-        .unwrap_err();
-        assert!(
-            error.contains("clipboard failed") && error.contains("history and fallback failed")
-        );
+        let status = completion::save_completion_status(Err("history and fallback failed".into()));
+        assert!(status.starts_with("@error:history and fallback failed"));
         assert!(matches!(
             receiver.recv().unwrap(),
             TrayMessage::Window(window::Update::DeliveryStarted)
