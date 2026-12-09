@@ -19,7 +19,7 @@ LEGACY_LINES = {
     "src/audio/windows_capture.rs": 549,
     "src/formatting.rs": 651,
     "src/history/tests.rs": 756,
-    "src/linux.rs": 4239,
+    "src/linux.rs": 3938,
     "src/linux/clipboard_owner.rs": 1280,
     "src/linux/control.rs": 489,
     "src/linux/history_view.rs": 608,
@@ -69,7 +69,6 @@ LEGACY_UNWRAPS = {
     "examples/fallback_clipboard_probe.rs": 12,
     "examples/paste_focus_probe.rs": 7,
     "examples/sketch_clipboard_probe.rs": 5,
-    "src/linux.rs": 1,
     "src/meeting/live_sketch.rs": 6,
 }
 

@@ -127,28 +127,24 @@ enum TrayAction {
     RecoveryPaste(recovery::PasteRequest),
 }
 
-enum TrayUpdate {
+enum TrayMessage {
+    Window(window::Update),
     Meeting(MeetingUpdate),
-    PrepareAsk(Sender<()>),
-    Status(String),
-    Completed(String),
-    DeliveryStarted,
-    Delivered,
-    /// The paste didn't happen, but the text is on the clipboard.
-    Copied,
-    /// One half of a drawing result pasted; see `Outcome::Partial`.
-    Partial {
-        text_landed: bool,
-        other_copied: bool,
-    },
-    DeliveryFailed,
-    Levels(crate::audio::AudioLevels),
-    Shortcut(String),
 }
 
 #[derive(Clone)]
 struct TrayUpdates {
-    sender: Sender<TrayUpdate>,
+    sender: Sender<TrayMessage>,
+}
+
+impl TrayUpdates {
+    fn send(&self, update: window::Update) {
+        let _ = self.sender.send(TrayMessage::Window(update));
+    }
+
+    fn meeting(&self, update: MeetingUpdate) {
+        let _ = self.sender.send(TrayMessage::Meeting(update));
+    }
 }
 
 #[derive(Debug)]
@@ -375,6 +371,7 @@ mod ask_settings;
 mod ask_view;
 mod browser_media;
 pub(crate) mod child;
+mod cli;
 mod clipboard_owner;
 mod completed_text;
 mod control;
@@ -431,294 +428,10 @@ fn route_meeting_update(
 }
 
 pub fn run() -> Result<(), String> {
-    if std::env::args().nth(1).as_deref() == Some("meeting") {
-        std::process::exit(meeting_control::run(
-            &std::env::args().skip(2).collect::<Vec<_>>(),
-        ));
-    }
-    if std::env::args().nth(1).as_deref() == Some("update-build") {
-        updates::print_build();
+    if cli::run_if_command()? {
         return Ok(());
     }
-    if std::env::args().nth(1).as_deref() == Some("update-watch") {
-        return updates::watch(&std::env::args().skip(2).collect::<Vec<_>>());
-    }
-    if let Some(command) = std::env::args().nth(1).filter(|c| c.starts_with("menu-")) {
-        if command == "menu-help" {
-            println!(
-                "{}",
-                serde_json::json!({"ok":true,"commands":["menu-status","menu-image-paste APP_ID ctrl_v|ctrl_shift_v|default","menu-model compact|parakeet_v2|parakeet_v3|nemotron","menu-mode toggle|hold","menu-microphone default|CPAL_ID","menu-login on|off", "menu-dictionary-import ABSOLUTE_PATH", "menu-format raw|s1-mini", "menu-format style casual|semi-casual|semi-formal|formal", "menu-format structure prose|lists", "menu-format context general|email", "menu-open models|formatting|about|settings"]})
-            );
-        } else {
-            let command = std::iter::once(command)
-                .chain(std::env::args().skip(2))
-                .collect::<Vec<_>>()
-                .join(" ");
-            let response = control::request(&command)?;
-            println!("{response}");
-            if serde_json::from_str::<serde_json::Value>(&response).map_err(|e| e.to_string())?["ok"]
-                == false
-            {
-                std::process::exit(1);
-            }
-        }
-        return Ok(());
-    }
-    if std::env::args().nth(1).as_deref() == Some("paste-target-status") {
-        println!("{}", control::request("paste-target-status")?);
-        return Ok(());
-    }
-    if let Some(command) = std::env::args().nth(1).filter(|c| {
-        matches!(
-            c.as_str(),
-            "permissions"
-                | "permissions-status"
-                | "drawing-status"
-                | "undo-drawing"
-                | "undo"
-                | "draw-lock"
-                | "status"
-                | "history"
-                | "dictionary"
-                | "check-updates"
-                | "update-status"
-                | "rollback-update"
-        )
-    }) {
-        let response = match control::request(&command) {
-            Ok(response) => response,
-            // Rollback acts, so this must only run once: not in a guard and again here.
-            Err(_) if matches!(command.as_str(), "update-status" | "rollback-update") => {
-                let answer = updates::offline(&command).unwrap_or_default();
-                println!("{answer}");
-                std::process::exit(if answer["ok"] == true { 0 } else { 1 });
-            }
-            Err(_)
-                if matches!(
-                    command.as_str(),
-                    "status"
-                        | "undo"
-                        | "history"
-                        | "dictionary"
-                        | "check-updates"
-                        | "update-status"
-                        | "rollback-update"
-                ) =>
-            {
-                println!(
-                    "{}",
-                    serde_json::json!({"ok":false,"error":{"code":"not_running","message":"Start Koett and retry"}})
-                );
-                std::process::exit(1);
-            }
-            Err(error) => return Err(error),
-        };
-        println!("{response}");
-        if matches!(
-            command.as_str(),
-            "drawing-status"
-                | "undo-drawing"
-                | "undo"
-                | "draw-lock"
-                | "status"
-                | "check-updates"
-                | "rollback-update"
-        ) && serde_json::from_str::<serde_json::Value>(&response).map_err(|e| e.to_string())?["ok"]
-            == false
-        {
-            std::process::exit(1);
-        }
-        return Ok(());
-    }
-    if std::env::args().nth(1).as_deref() == Some("shortcuts-help") {
-        println!(
-            "{}",
-            serde_json::json!({"ok":true,"commands":["shortcuts-status","shortcuts-edit","settings"],"editing":"X11: Settings > Shortcuts. Wayland: shortcuts-edit opens the live desktop session."})
-        );
-        return Ok(());
-    }
-    if let Some(command) = std::env::args()
-        .nth(1)
-        .filter(|c| matches!(c.as_str(), "shortcuts-status" | "shortcuts-edit"))
-    {
-        println!("{}", control::request(&command)?);
-        return Ok(());
-    }
-    if let Some(command) = std::env::args()
-        .nth(1)
-        .filter(|c| matches!(c.as_str(), "media-current" | "media-status" | "media-copy"))
-    {
-        println!("{}", control::request(&command)?);
-        return Ok(());
-    }
-    if std::env::args().nth(1).as_deref() == Some("media-help") {
-        println!(
-            "{}",
-            serde_json::json!({"ok":true,"commands":["media HTTP(S)_URL","transcribe-url HTTP(S)_URL","transcribe-file ABSOLUTE_PATH","media-current","media-status","media-copy","cancel-media","media-transcripts"],"current":"Reads only the focused accessible document; otherwise opens manual URL entry","result":"Separate media cache; status never prints transcript text"})
-        );
-        return Ok(());
-    }
-    if std::env::args().nth(1).as_deref() == Some("recovery-help") {
-        println!(
-            "{}",
-            serde_json::json!({"commands":["copy-last","paste-last","paste-target-status","copy-unsaved","retry-unsaved","recovery-status","media-transcripts","failed-transcripts","failed-recordings","quit"],"paste_last":"Posts paste to the unchanged niri/KWin/X11 target; otherwise copies with an error. Success confirms key posting, not target consumption."})
-        );
-        return Ok(());
-    }
-    if std::env::args().nth(1).is_some_and(|c| {
-        matches!(
-            c.as_str(),
-            "copy-last"
-                | "paste-last"
-                | "copy-unsaved"
-                | "retry-unsaved"
-                | "recovery-status"
-                | "media-transcripts"
-                | "failed-transcripts"
-                | "failed-recordings"
-                | "quit"
-        )
-    }) {
-        let response = control::request(&std::env::args().nth(1).unwrap())?;
-        println!("{response}");
-        let value: serde_json::Value =
-            serde_json::from_str(&response).map_err(|e| e.to_string())?;
-        if value["ok"] == false {
-            std::process::exit(1);
-        }
-        return Ok(());
-    }
-    let mut command = std::env::args().nth(1).unwrap_or_else(|| "show".into());
-    #[cfg(feature = "ask")]
-    if command == "ask-status" {
-        println!("{}", control::ask_status()?);
-        return Ok(());
-    }
-    #[cfg(feature = "ask")]
-    if command == "ask-help" {
-        println!(
-            "{}",
-            serde_json::json!({"commands": ["ask", "ask-start", "ask-stop", "ask-cancel", "ask-status", "ask-configure < configuration.json", "ask-key PROVIDER < secret", "ask-key cartesia < secret", "ask-speech-configure < configuration.json", "ask-speech-status"], "desktop_shortcut": "Ctrl+Alt+Space; portal-managed on Wayland", "configuration": {"enabled": false, "provider": "groq|openRouter|custom", "model": "provider model identifier", "endpoint": "HTTPS chat completions URL"}})
-        );
-        return Ok(());
-    }
-    #[cfg(feature = "ask")]
-    if command == "ask-speech-configure" {
-        use std::io::Read;
-        let mut input = String::new();
-        std::io::stdin()
-            .take(4097)
-            .read_to_string(&mut input)
-            .map_err(|_| "Cannot read speech configuration")?;
-        if input.len() > 4096 {
-            return Err("Speech configuration exceeds limit".into());
-        }
-        let config: crate::assistant::speech::Configuration =
-            serde_json::from_str(&input).map_err(|_| "Invalid speech configuration")?;
-        config.save()?;
-        println!("{{\"ok\":true}}");
-        return Ok(());
-    }
-    #[cfg(feature = "ask")]
-    if command == "ask-speech-status" {
-        println!(
-            "{}",
-            serde_json::json!({"ok":true,"configuration":crate::assistant::speech::Configuration::load()?,"voices":crate::assistant::speech::VOICES.map(|v|v.0)})
-        );
-        return Ok(());
-    }
-    #[cfg(feature = "ask")]
-    if command == "ask-configure" {
-        use std::io::Read;
-        let mut input = String::new();
-        std::io::stdin()
-            .take(16385)
-            .read_to_string(&mut input)
-            .map_err(|_| "Cannot read configuration")?;
-        if input.len() > 16384 {
-            return Err("Configuration exceeds limit".into());
-        }
-        let configuration: crate::assistant::Configuration =
-            serde_json::from_str(&input).map_err(|_| "Invalid Ask configuration")?;
-        configuration.save()?;
-        println!("{{\"ok\":true}}");
-        return Ok(());
-    }
-    #[cfg(feature = "ask")]
-    if command == "ask-key" {
-        use std::io::Read;
-        let provider = std::env::args()
-            .nth(2)
-            .ok_or("Usage: koett ask-key PROVIDER < secret")?;
-        let mut key = String::new();
-        std::io::stdin()
-            .take(8193)
-            .read_to_string(&mut key)
-            .map_err(|_| "Cannot read key")?;
-        crate::assistant::secret(
-            &provider,
-            Some(key.trim()),
-            &std::sync::atomic::AtomicBool::new(false),
-        )?;
-        println!("{{\"ok\":true}}");
-        return Ok(());
-    }
-    #[cfg(not(feature = "ask"))]
-    if command == "ask" || command.starts_with("ask-") {
-        return Err("Ask is not available in this build".into());
-    }
-    if command == "media" {
-        let source = std::env::args()
-            .nth(2)
-            .ok_or("Usage: koett media HTTP(S)_URL")?;
-        if std::env::args().count() != 3 {
-            return Err("Usage: koett media HTTP(S)_URL".into());
-        }
-        crate::media_transcription::validate_url(&source)?;
-        command = format!("media {source}");
-    }
-    // The Mac control names, for scripts that work on both.
-    if command == "transcribe-url" || command == "transcribe-file" {
-        let usage = format!(
-            "Usage: koett {command} {}",
-            if command == "transcribe-url" {
-                "HTTP(S)_URL"
-            } else {
-                "ABSOLUTE_PATH"
-            }
-        );
-        let source = std::env::args().nth(2).ok_or(usage.clone())?;
-        if std::env::args().count() != 3 {
-            return Err(usage);
-        }
-        if command == "transcribe-url" {
-            crate::media_transcription::validate_url(&source)?;
-        } else {
-            crate::media_transcription::validate_file(&source)?;
-        }
-        command = format!("media {source}");
-    }
-    if matches!(command.as_str(), "show" | "--background")
-        && let Ok(settings) = Settings::load()
-        && let Err(error) = set_start_at_login(settings.start_at_login)
-    {
-        eprintln!("Launch at login: {error}");
-    }
-    if !matches!(command.as_str(), "show" | "--background")
-        && control::tray_action(&command).is_none()
-    {
-        println!("{}", unknown_command());
-        std::process::exit(1);
-    }
-    if control::send(&command).is_ok() {
-        if command.starts_with("ask") {
-            println!("{{\"ok\":true,\"accepted\":true}}");
-        }
-        return Ok(());
-    }
-    if !matches!(command.as_str(), "show" | "--background") {
-        return Err("Koett is not running. Launch Koett first".into());
-    }
+    let command = std::env::args().nth(1).unwrap_or_else(|| "show".into());
     recording_overlay::prepare()?;
     let instance = single_instance()?;
     let settings = Settings::load()?;
@@ -762,51 +475,22 @@ pub fn run() -> Result<(), String> {
                     Err(_) => break,
                 };
                 match update {
-                    TrayUpdate::Meeting(update) => {
+                    TrayMessage::Meeting(update) => {
                         route_meeting_update(update, &worker_ui, |view, recoverable| {
                             if let Some(tray) = &tray {
                                 let _ = tray.update(|tray| tray.update_meeting(view, recoverable));
                             }
                         })
                     }
-                    TrayUpdate::Levels(levels) => {
-                        let _ = worker_ui.send(window::Update::Levels(levels));
-                    }
-                    TrayUpdate::DeliveryFailed => {
-                        let _ = worker_ui.send(window::Update::DeliveryFailed);
-                    }
-                    TrayUpdate::DeliveryStarted => {
-                        let _ = worker_ui.send(window::Update::DeliveryStarted);
-                    }
-                    TrayUpdate::Copied => {
-                        let _ = worker_ui.send(window::Update::Copied);
-                    }
-                    TrayUpdate::Partial {
-                        text_landed,
-                        other_copied,
-                    } => {
-                        let _ = worker_ui.send(window::Update::Partial {
-                            text_landed,
-                            other_copied,
-                        });
-                    }
-                    TrayUpdate::Delivered => {
-                        let _ = worker_ui.send(window::Update::Delivered);
-                    }
-                    TrayUpdate::Completed(text) => {
-                        let _ = worker_ui.send(window::Update::Completed(text));
-                    }
-                    TrayUpdate::PrepareAsk(ack) => {
-                        let _ = worker_ui.send(window::Update::PrepareAsk(ack));
-                    }
-                    TrayUpdate::Status(status) => {
-                        let _ = worker_ui.send(window::Update::Status(status.clone()));
-                        if let Some(tray) = &tray {
-                            let _ = tray.update(|t| t.update_status(status));
+                    TrayMessage::Window(update) => {
+                        let status = match &update {
+                            window::Update::Status(status) => Some(status.clone()),
+                            _ => None,
+                        };
+                        let _ = worker_ui.send(update);
+                        if let (Some(status), Some(tray)) = (status, &tray) {
+                            let _ = tray.update(|tray| tray.update_status(status));
                         }
-                    }
-                    TrayUpdate::Shortcut(shortcut) => {
-                        let _ = worker_ui.send(window::Update::Shortcut(shortcut.clone()));
                     }
                 }
             }
@@ -991,7 +675,7 @@ fn run_x11(
     let mut output = X11Output::new()?;
     let engine = runtime::start(settings.clone());
     let mut app = LinuxEngine::new(engine);
-    app.meeting_updates = tray.map(|tray| tray.sender.clone());
+    app.meeting_updates = tray.cloned();
     let mut last_settings_check = Instant::now();
     // Esc never cancels: it belongs to whatever app has focus. Only the pill's
     // Cancel, the tray, or `koett cancel` stop a dictation without saving.
@@ -1208,12 +892,12 @@ fn run_x11(
             |status| update_tray_status(tray, status),
             |levels| {
                 if let Some(tray) = tray {
-                    let _ = tray.sender.send(TrayUpdate::Levels(levels));
+                    tray.send(window::Update::Levels(levels));
                 }
             },
             |ack| {
                 if let Some(tray) = tray {
-                    let _ = tray.sender.send(TrayUpdate::PrepareAsk(ack));
+                    tray.send(window::Update::PrepareAsk(ack));
                 } else {
                     let _ = ack.send(());
                 }
@@ -1703,7 +1387,7 @@ async fn run_wayland(
     }));
     let mut output = None;
     let mut app = LinuxEngine::new(runtime::start(settings.clone()));
-    app.meeting_updates = tray.map(|tray| tray.sender.clone());
+    app.meeting_updates = tray.cloned();
     let mut timer = tokio::time::interval(Duration::from_millis(16));
     let mut escape = escape::EscapeMonitor::default();
     loop {
@@ -1910,12 +1594,12 @@ async fn run_wayland(
             |status| update_tray_status(tray, status),
             |levels| {
                 if let Some(tray) = tray {
-                    let _ = tray.sender.send(TrayUpdate::Levels(levels));
+                    tray.send(window::Update::Levels(levels));
                 }
             },
             |ack| {
                 if let Some(tray) = tray {
-                    let _ = tray.sender.send(TrayUpdate::PrepareAsk(ack));
+                    tray.send(window::Update::PrepareAsk(ack));
                 } else {
                     let _ = ack.send(());
                 }
@@ -2393,7 +2077,7 @@ struct LinuxEngine {
     capture_refused: bool,
     stop_sent: bool,
     delivery_session: Option<u64>,
-    meeting_updates: Option<Sender<TrayUpdate>>,
+    meeting_updates: Option<TrayUpdates>,
 }
 
 impl LinuxEngine {
@@ -2507,6 +2191,13 @@ impl LinuxEngine {
             )
     }
 
+    fn publish(&self) {
+        QUIT_BUSY.store(self.ordinary_busy(), std::sync::atomic::Ordering::Release);
+        if let Ok(mut phase) = menu_preferences::PHASE.write() {
+            *phase = menu_preferences::phase_name(&self.status);
+        }
+    }
+
     fn meeting(&self, call: MeetingCall) {
         let _ = self.engine.commands.send(EngineCommand::Meeting(call));
     }
@@ -2514,7 +2205,7 @@ impl LinuxEngine {
     fn finish_delivery(&mut self) {
         if let Some(session) = self.delivery_session.take() {
             self.engine.finish_delivery(session);
-            QUIT_BUSY.store(self.ordinary_busy(), std::sync::atomic::Ordering::Release);
+            self.publish();
         }
     }
 
@@ -2525,9 +2216,7 @@ impl LinuxEngine {
     fn command(&mut self, command: EngineCommand, focus: impl FnOnce() -> Option<u32>) {
         if meeting_reserved() && command.conflicts_with_meeting() {
             if let Some(updates) = &self.meeting_updates {
-                let _ = updates.send(TrayUpdate::Meeting(MeetingUpdate::Issue(
-                    MEETING_BUSY_MESSAGE.into(),
-                )));
+                updates.meeting(MeetingUpdate::Issue(MEETING_BUSY_MESSAGE.into()));
             }
             return;
         }
@@ -2535,6 +2224,11 @@ impl LinuxEngine {
         let Some(_admitted) = updates::admit() else {
             return;
         };
+        self.command_admitted(command, focus);
+        self.publish();
+    }
+
+    fn command_admitted(&mut self, command: EngineCommand, focus: impl FnOnce() -> Option<u32>) {
         if matches!(command, EngineCommand::Cancel) {
             self.engine.cancel_dictation();
             // Sketches of a cancelled dictation are never pasted later.
@@ -2599,12 +2293,10 @@ impl LinuxEngine {
             EngineCommand::SwitchModel(_) | EngineCommand::Formatting(_) | EngineCommand::Media(_)
         ) {
             self.configuration_pending = true;
-            QUIT_BUSY.store(true, std::sync::atomic::Ordering::Release);
         }
         if capture_requested(&self.status, &command) {
             self.capture_is_ask = is_ask;
             self.capture_pending = true;
-            QUIT_BUSY.store(true, std::sync::atomic::Ordering::Release);
         }
         self.stop_sent |= self.status == AppStatus::Recording
             && matches!(command, EngineCommand::Toggle | EngineCommand::Stop);
@@ -2648,7 +2340,7 @@ impl LinuxEngine {
             match update {
                 EngineUpdate::Meeting(update) => {
                     if let Some(sender) = &self.meeting_updates {
-                        let _ = sender.send(TrayUpdate::Meeting(update));
+                        sender.meeting(update);
                     }
                 }
                 EngineUpdate::PrepareAsk(ack) => prepare_ask(ack),
@@ -2658,7 +2350,7 @@ impl LinuxEngine {
                             == Some("Cancelled")
                     {
                         self.capture_pending = false;
-                        QUIT_BUSY.store(self.ordinary_busy(), std::sync::atomic::Ordering::Release);
+                        self.publish();
                     }
                     #[cfg(feature = "ask")]
                     crate::assistant::update_status(&value);
@@ -2666,7 +2358,7 @@ impl LinuxEngine {
                 }
                 EngineUpdate::FormattingBusy(busy) => {
                     self.configuration_pending = busy;
-                    QUIT_BUSY.store(self.ordinary_busy(), std::sync::atomic::Ordering::Release);
+                    self.publish();
                     status_changed(if busy { "@format-busy" } else { "@format-idle" })
                 }
                 EngineUpdate::ActiveModel(model) => {
@@ -2679,15 +2371,12 @@ impl LinuxEngine {
                     self.configuration_pending = false;
                     self.stop_sent = false;
                     recording_cue(&self.status, &status);
-                    if let Ok(mut phase) = menu_preferences::PHASE.write() {
-                        *phase = menu_preferences::phase_name(&status);
-                    }
                     self.status = status;
                     self.capture_pending = false;
+                    self.publish();
                     if self.status == AppStatus::Ready {
                         updates::engine_ready();
                     }
-                    QUIT_BUSY.store(self.ordinary_busy(), std::sync::atomic::Ordering::Release);
                     status_changed(status_text(&self.status).as_str());
                 }
                 EngineUpdate::TranscriptReady {
@@ -2777,13 +2466,13 @@ fn report_shortcut_failure(tray: Option<&TrayUpdates>, detail: &str) {
 
 fn update_tray_status(tray: Option<&TrayUpdates>, status: &str) {
     if let Some(tray) = tray {
-        let _ = tray.sender.send(TrayUpdate::Status(status.to_string()));
+        tray.send(window::Update::Status(status.to_string()));
     }
 }
 
 fn update_shortcut(tray: Option<&TrayUpdates>, shortcut: &str) {
     if let Some(tray) = tray {
-        let _ = tray.sender.send(TrayUpdate::Shortcut(shortcut.to_string()));
+        tray.send(window::Update::Shortcut(shortcut.to_string()));
     }
 }
 
@@ -3486,7 +3175,7 @@ fn sketch_delivery(
 
 fn delivery_started(tray: Option<&TrayUpdates>) {
     if let Some(tray) = tray {
-        let _ = tray.sender.send(TrayUpdate::DeliveryStarted);
+        tray.send(window::Update::DeliveryStarted);
     }
 }
 fn cache_completed(tray: Option<&TrayUpdates>, text: &str) {
@@ -3495,7 +3184,7 @@ fn cache_completed(tray: Option<&TrayUpdates>, text: &str) {
     }
     delivery_started(tray);
     if let Some(tray) = tray {
-        let _ = tray.sender.send(TrayUpdate::Completed(text.to_owned()));
+        tray.send(window::Update::Completed(text.to_owned()));
     }
 }
 
@@ -3571,17 +3260,17 @@ fn settle_bundle(
 /// Tells the window, and returns the error still worth showing.
 fn report_outcome(tray: Option<&TrayUpdates>, outcome: Outcome) -> Result<(), String> {
     if let Some(tray) = tray {
-        let _ = tray.sender.send(match &outcome {
-            Outcome::Pasted => TrayUpdate::Delivered,
-            Outcome::Copied => TrayUpdate::Copied,
+        tray.send(match &outcome {
+            Outcome::Pasted => window::Update::Delivered,
+            Outcome::Copied => window::Update::Copied,
             Outcome::Partial {
                 text_landed,
                 other_copied,
-            } => TrayUpdate::Partial {
+            } => window::Update::Partial {
                 text_landed: *text_landed,
                 other_copied: *other_copied,
             },
-            Outcome::Failed(_) => TrayUpdate::DeliveryFailed,
+            Outcome::Failed(_) => window::Update::DeliveryFailed,
         });
     }
     match outcome {
@@ -3661,7 +3350,7 @@ mod delivery_tests {
             );
             assert!(matches!(
                 receiver.try_recv(),
-                Ok(TrayUpdate::DeliveryFailed)
+                Ok(TrayMessage::Window(window::Update::DeliveryFailed))
             ));
         }
     }
@@ -3673,16 +3362,19 @@ mod delivery_tests {
         cache_completed(Some(&tray), "private fixture");
         assert!(matches!(
             receiver.try_recv(),
-            Ok(TrayUpdate::DeliveryStarted)
+            Ok(TrayMessage::Window(window::Update::DeliveryStarted))
         ));
-        assert!(matches!(receiver.try_recv(), Ok(TrayUpdate::Completed(_))));
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(TrayMessage::Window(window::Update::Completed(_)))
+        ));
         let _ = report_outcome(
             Some(&tray),
             settle_delivery(Err("target changed".into()).clone(), None, |_| false),
         );
         assert!(matches!(
             receiver.try_recv(),
-            Ok(TrayUpdate::DeliveryFailed)
+            Ok(TrayMessage::Window(window::Update::DeliveryFailed))
         ));
     }
     #[test]
@@ -3776,10 +3468,10 @@ mod delivery_tests {
         assert_eq!(shown, Ok(()), "no error row over the result");
         assert!(matches!(
             receiver.try_recv(),
-            Ok(TrayUpdate::Partial {
+            Ok(TrayMessage::Window(window::Update::Partial {
                 text_landed: false,
                 other_copied: true
-            })
+            }))
         ));
     }
 
@@ -3793,7 +3485,10 @@ mod delivery_tests {
         });
         assert_eq!(outcome, Outcome::Copied);
         assert_eq!(report_outcome(Some(&tray), outcome), Ok(()));
-        assert!(matches!(receiver.try_recv(), Ok(TrayUpdate::Copied)));
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(TrayMessage::Window(window::Update::Copied))
+        ));
         assert!(
             receiver.try_recv().is_err(),
             "nothing else, so the pill says it once"
@@ -3811,7 +3506,7 @@ mod delivery_tests {
         );
         assert!(matches!(
             receiver.try_recv(),
-            Ok(TrayUpdate::DeliveryFailed)
+            Ok(TrayMessage::Window(window::Update::DeliveryFailed))
         ));
     }
 
@@ -3831,7 +3526,10 @@ mod delivery_tests {
             Some(&tray),
             settle_delivery(Ok(()).clone(), None, |_| false),
         );
-        assert!(matches!(receiver.try_recv(), Ok(TrayUpdate::Delivered)));
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(TrayMessage::Window(window::Update::Delivered))
+        ));
         let _ = report_outcome(
             Some(&tray),
             settle_delivery(
@@ -3842,7 +3540,7 @@ mod delivery_tests {
         );
         assert!(matches!(
             receiver.try_recv().unwrap(),
-            TrayUpdate::DeliveryFailed
+            TrayMessage::Window(window::Update::DeliveryFailed)
         ));
         let failure = delivery_results(Ok(()), Err("storage failed".into()));
         assert_eq!(failure, Err("storage failed".into()));
@@ -3864,10 +3562,10 @@ mod delivery_tests {
         );
         assert!(matches!(
             receiver.recv().unwrap(),
-            TrayUpdate::DeliveryStarted
+            TrayMessage::Window(window::Update::DeliveryStarted)
         ));
         assert!(
-            matches!(receiver.recv().unwrap(), TrayUpdate::Completed(text) if text == "Recover this exact result")
+            matches!(receiver.recv().unwrap(), TrayMessage::Window(window::Update::Completed(text)) if text == "Recover this exact result")
         );
     }
 }
@@ -3888,7 +3586,8 @@ mod menu_tests {
                 let (sender, receiver) = mpsc::channel();
                 let updates = TrayUpdates { sender };
                 report_shortcut_failure(Some(&updates), detail);
-                let TrayUpdate::Status(notice) = receiver.recv().unwrap() else {
+                let TrayMessage::Window(window::Update::Status(notice)) = receiver.recv().unwrap()
+                else {
                     panic!("missing shortcut notice");
                 };
                 assert!(notice.starts_with("@notice:"));
