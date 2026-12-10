@@ -51,7 +51,7 @@ LEGACY_LINES = {
     "src/settings.rs": 1082,
     "src/transcription.rs": 1026,
     "src/transcription/background.rs": 538,
-    "src/transcription/cohere.rs": 1175,
+    "src/transcription/cohere.rs": 1174,
     "src/windows.rs": 3461,
     "src/windows/clipboard.rs": 786,
     "src/windows/desktop.rs": 1722,

@@ -15,6 +15,8 @@ use crate::audio::AudioRecording;
 
 #[cfg(target_os = "linux")]
 mod keep_awake;
+#[cfg(target_os = "linux")]
+mod log;
 
 pub const COHERE_MODEL_FILE: &str = "model.gguf";
 /// transcribe.cpp rejects audio shorter than two frame hops (320 samples / 20 ms).
@@ -217,6 +219,7 @@ fn load_api_from(path: &Path) -> Result<TranscribeApi, String> {
     // and immediately validate every struct size via transcribe_abi_struct_size.
     unsafe {
         let library = libloading::Library::new(path).map_err(|error| error.to_string())?;
+        log::drop_debug(&library);
         macro_rules! sym {
             ($name:literal, $ty:ty) => {
                 *library
@@ -648,10 +651,9 @@ impl CohereTranscriber {
 
         let mut rest_until = Instant::now();
         if self.vad.is_none() {
-            while !cancelled.load(Ordering::Acquire)
-                && self
-                    .next_chunk(&audio_chunks, cancelled, &mut rest_until)
-                    .is_some()
+            while self
+                .next_chunk(&audio_chunks, cancelled, &mut rest_until)
+                .is_some()
             {}
             return Ok(None);
         }
@@ -665,9 +667,6 @@ impl CohereTranscriber {
         let mut is_long = false;
 
         while let Some(chunk) = self.next_chunk(&audio_chunks, cancelled, &mut rest_until) {
-            if cancelled.load(Ordering::Acquire) {
-                return Err("background transcription was cancelled".to_string());
-            }
             input_samples = input_samples.saturating_add(chunk.len());
             if !is_long {
                 initial_audio.extend(chunk);

@@ -14,14 +14,15 @@ impl CohereTranscriber {
         cancelled: &AtomicBool,
         rest_until: &mut Instant,
     ) -> Option<Vec<f32>> {
-        loop {
+        while !cancelled.load(Ordering::Acquire) {
             self.keep_gpu_awake(rest_until);
             match audio_chunks.recv_timeout(Duration::from_millis(25)) {
                 Ok(chunk) => return Some(chunk),
-                Err(RecvTimeoutError::Timeout) if !cancelled.load(Ordering::Acquire) => {}
-                Err(_) => return None,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return None,
             }
         }
+        None
     }
 
     /// An idle NVIDIA card drops its clocks and the real decode then takes 5-10
