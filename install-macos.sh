@@ -169,6 +169,7 @@ new_app_installed=1
 codesign --verify --deep --strict "$app_path"
 
 "$app_path/Contents/MacOS/koett" --register-login
-open -n -g "$app_path"
+# A clean environment: T3 Code kills apps that carry a finished agent chat's variables.
+env -i HOME="$HOME" PATH=/usr/bin:/bin open -n -g "$app_path"
 
 echo "Installed and started Koett."
