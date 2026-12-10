@@ -1,7 +1,11 @@
 import FluidAudio
 import Foundation
 
-struct CohereTranscriber: Sendable {
+protocol CohereTranscribing: Sendable {
+    func transcribe(_ url: URL, mode: CohereAsrConfig.TranscriptMode) async throws -> ASRResult
+}
+
+struct CohereTranscriber: CohereTranscribing {
     let pipeline: CoherePipeline
     let models: CoherePipeline.LoadedModels
 
@@ -43,15 +47,20 @@ struct CohereTranscriber: Sendable {
 
     @concurrent
     func transcribe(_ url: URL, mode: CohereAsrConfig.TranscriptMode) async throws -> ASRResult {
-        try Task.checkCancellation()
-        let samples = try DictationTranscriber.loadSamples(url) ?? AudioConverter().resampleAudioFile(url)
-        try Task.checkCancellation()
+        let samples = try Self.samples(url)
         let duration = Double(samples.count) / Double(CohereAsrConfig.sampleRate)
         let result = try await pipeline.transcribeLong(
             audio: samples, models: models, language: Self.language(for: duration),
             transcriptMode: mode, skipSilentWindows: true
         )
         return ASRResult(text: result.text, confidence: 0, duration: duration, processingTime: result.totalSeconds)
+    }
+
+    static func samples(_ url: URL) throws -> [Float] {
+        try Task.checkCancellation()
+        let samples = try DictationTranscriber.loadSamples(url) ?? AudioConverter().resampleAudioFile(url)
+        try Task.checkCancellation()
+        return samples
     }
 
     static func language(for duration: TimeInterval) -> CohereAsrConfig.Language? {

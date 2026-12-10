@@ -61,8 +61,9 @@ meeting_products="$(swift build -c release --show-bin-path)"
 meeting_library="$("$project_dir/scripts/build-meeting-whisper.sh")"
 
 resource_bundle=".build/release/Koett_Koett.bundle"
-if [[ ! -d "$resource_bundle" ]]; then
-    echo "Koett renderer resources were not built." >&2
+kernel_bundle="$meeting_products/cohere-metal_CohereMetal.bundle"
+if [[ ! -d "$resource_bundle" || ! -d "$kernel_bundle" ]]; then
+    echo "Koett renderer or speech resources were not built." >&2
     exit 1
 fi
 
@@ -76,6 +77,8 @@ fi
 plutil -insert KoettSourceCommit -string "$source_commit" "$stage_app/Contents/Info.plist"
 ditto "$resource_bundle" \
     "$stage_app/Contents/Resources/Koett_Koett.bundle"
+ditto "$kernel_bundle" "$stage_app/Contents/Resources/${kernel_bundle:t}"
+cp "Packaging/Notices/cohere-metal-LICENSE.txt" "$stage_app/Contents/Resources/"
 
 if [[ -z "$signing_identity" ]]; then
     signing_identity=$(security find-identity -v -p codesigning | awk \

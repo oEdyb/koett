@@ -21,6 +21,10 @@ let package = Package(
             url: "https://github.com/FluidInference/FluidAudio.git",
             exact: "0.18.6"
         ),
+        .package(
+            url: "https://github.com/BradleyFarquharson/cohere-metal",
+            revision: "03ee5b8c0597c8bd414875944ddacbac96985d58"
+        ),
     ],
     targets: [
         .systemLibrary(name: "CSQLite", pkgConfig: "sqlite3"),
@@ -62,6 +66,7 @@ let package = Package(
                 "MeetingASRProtocol",
                 .product(name: "Sparkle", package: "Sparkle"),
                 .product(name: "FluidAudio", package: "FluidAudio"),
+                .product(name: "CohereMetal", package: "cohere-metal"),
             ],
             resources: [
                 .copy("Resources/AssistantRenderer"),

@@ -102,14 +102,18 @@
 
 ### Local speech engines
 
-- Cohere Transcribe 2.0 Nano through FluidAudio `0.18.6` is the default.
+- Cohere Transcribe 2.0 Nano is the default. It runs on cohere-metal on macOS
+  26+ when its exported weights are in
+  `~/Library/Application Support/Koett/Models/cohere-metal-nano-q8q4`. Without
+  them, or after any engine error, it runs through FluidAudio `0.18.6`, loaded
+  only then. The GPU stays warm only while Koett records.
   Both Cohere models download once and prewarm at startup. Nano downloads
   about 505 MB. The optional 2B model downloads about 4 GB.
 - Cohere uses clean output for dictation, Ask, and Nemotron recovery.
   Media uses verbatim output. Clips under four seconds use explicit English,
   and longer clips use language detection. Choose Parakeet v3 for Swedish.
-  Cohere provides no token timestamps, so drawing links use Koett's existing
-  time estimate. Dictionary spelling corrections still apply.
+  cohere-metal gives dictation word times for drawing links; FluidAudio's
+  Cohere has none, so links then use Koett's time estimate. Dictionary spelling corrections still apply.
 - On the M5 MacBook Air (24 GiB), Nano's automatic and explicit English prompts
   returned identical text on three 1–3 second English excerpts from LibriSpeech
   and FLEURS. The explicit prompt keeps the short-clip language predictable.

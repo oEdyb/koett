@@ -1,6 +1,14 @@
 {
-  "originHash" : "67716d3097d076e06cedaf9dc63d77ba44f1b3ff793af80991f7860d7a4b2198",
+  "originHash" : "01a26da8fa04d2d6acd7f29aea47f8f8068a0cfc6109e0a8a9dc9b4f9f211f6e",
   "pins" : [
+    {
+      "identity" : "cohere-metal",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/BradleyFarquharson/cohere-metal",
+      "state" : {
+        "revision" : "03ee5b8c0597c8bd414875944ddacbac96985d58"
+      }
+    },
     {
       "identity" : "fluidaudio",
       "kind" : "remoteSourceControl",

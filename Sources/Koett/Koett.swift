@@ -55,10 +55,13 @@ final class KoettController: NSObject {
     lazy var assistantClient = AssistantClient()
     lazy var assistantSpeech = CartesiaSpeechOutput()
     enum BatchTranscriber {
-        case cohere(CohereTranscriber)
+        case cohere(any CohereTranscribing)
+        case cohereMetal(any CohereMetalTranscribing)
         case parakeet(AsrManager)
     }
-    private(set) var batchTranscriber: BatchTranscriber?
+    var batchTranscriber: BatchTranscriber?
+    var loadFallback: () async throws -> any CohereTranscribing = { try await CohereTranscriber.load(.transcribe2Nano) }
+    private var keepWarm: Task<Void, Never>?
     let nemotronAdapter: NemotronStreamingAdapter?
     private(set) var startSound: AVAudioPlayer?
     private(set) var stopSound: AVAudioPlayer?
@@ -113,6 +116,7 @@ final class KoettController: NSObject {
                 soundSettings?.refresh()
                 refreshEscapeMonitor()
                 refreshCaptureWatch()
+                refreshKeepWarm()
                 appUpdater?.stateDidChange()
             }
         }
@@ -294,6 +298,15 @@ final class KoettController: NSObject {
         let progress = fluidAudioProgressHandler(model: modelName)
         switch speechEngine.offlineModel {
         case let .cohere(model):
+            if model == .transcribe2Nano, CohereMetalTranscriber.isAvailable() {
+                setSetupStatus(.loadingModel(modelName))
+                do {
+                    batchTranscriber = .cohereMetal(try await CohereMetalTranscriber.load())
+                    return
+                } catch {
+                    fputs("Warning: Cohere on Metal is unavailable: \(error.localizedDescription)\n", stderr)
+                }
+            }
             let cohere = try await CohereTranscriber.load(model, progressHandler: progress) { [weak self] in
                 await self?.setSetupStatus(.loadingModel(modelName))
             }
@@ -332,6 +345,17 @@ final class KoettController: NSObject {
         switch batchTranscriber {
         case let .cohere(cohere):
             return try await cohere.transcribe(url, mode: purpose == .media ? .verbatim : .clean)
+        case let .cohereMetal(metal):
+            let mode: CohereAsrConfig.TranscriptMode = purpose == .media ? .verbatim : .clean
+            do {
+                return try await metal.transcribe(url, mode: mode)
+            } catch {
+                try Task.checkCancellation()
+                fputs("Warning: Cohere on Metal failed; using Core ML: \(error.localizedDescription)\n", stderr)
+                let fallback = try await loadFallback()
+                batchTranscriber = .cohere(fallback)
+                return try await fallback.transcribe(url, mode: mode)
+            }
         case let .parakeet(manager):
             if purpose == .media {
                 let layers = await manager.decoderLayerCount
@@ -349,8 +373,23 @@ final class KoettController: NSObject {
     }
 
     func applyCohereSpelling(to text: String) -> String {
-        guard case .cohere = batchTranscriber else { return text }
-        return DictionarySpelling.apply(text, entries: dictionaryStore.entries)
+        switch batchTranscriber {
+        case .cohere, .cohereMetal: DictionarySpelling.apply(text, entries: dictionaryStore.entries)
+        case .parakeet, nil: text
+        }
+    }
+
+    private func refreshKeepWarm() {
+        keepWarm?.cancel()
+        keepWarm = nil
+        guard state == .recording || state == .assistantRecording, speechEngine != .nemotron,
+              case let .cohereMetal(metal) = batchTranscriber else { return }
+        keepWarm = Task {
+            while !Task.isCancelled {
+                try? await metal.keepWarm()
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+        }
     }
 
     func startLoadingSpeechDetector() {
