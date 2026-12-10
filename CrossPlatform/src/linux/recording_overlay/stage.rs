@@ -16,8 +16,8 @@ pub(super) const fn surface(width: i32) -> (i32, i32) {
 }
 /// The pill on a surface anchored to the bottom edge: centred, 24 px up.
 pub(super) const RESTING: (i32, i32) = (PAD_X, surface(WIDTH).1 - ROW - 24);
-const LANE_GAP: i32 = 8;
-const LANE_HEIGHT: i32 = 30;
+pub(super) const LANE_GAP: i32 = 8;
+pub(super) const LANE_HEIGHT: i32 = 30;
 
 /// The light each mode puts around the pill.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,7 +46,7 @@ impl Light {
         Self::Issue,
     ];
 
-    fn class(self) -> &'static str {
+    pub(super) fn class(self) -> &'static str {
         match self {
             Self::Calm => "koett-light-calm",
             Self::Dictation => "koett-light-dictation",

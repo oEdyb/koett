@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use super::bundle::Bundle;
 use super::bundle::records::Intent;
 use super::bundle::scan::{DiskState, scan, scan_all};
-use super::job::process_job;
+use super::job::{process_job, run_in_background};
 use super::session::{capture_bundle, drain, open, persist_intent};
 use super::*;
 use crate::runtime::{EngineCommand, EngineUpdate};
@@ -57,10 +57,14 @@ impl MeetingController {
         let root = crate::paths::meetings_directory();
         let scan_root = root.clone();
         let post = commands.clone();
+        let failures = updates.clone();
         let boot = thread::spawn(move || {
             let count = scan_root.and_then(|root| {
                 let states = scan_all(&root).map_err(|error| error.to_string())?;
                 bundle::projections::replay_pending(&root, &states);
+                if let Some(failure) = failure::unresolved(&root) {
+                    let _ = failures.send(EngineUpdate::Meeting(MeetingUpdate::Failed(failure)));
+                }
                 Ok(states.iter().filter(|state| state.is_recoverable()).count())
             });
             emit(&post, Event::BootScanned(count));
@@ -204,6 +208,7 @@ impl MeetingController {
     }
 
     pub(crate) fn shutdown(&mut self) {
+        models::stop();
         self.apply(Event::Shutdown(Instant::now()));
         if let Some(worker) = self.worker.take() {
             worker.join();
@@ -511,16 +516,3 @@ fn recoverable_count(root: &Path) -> Result<usize, String> {
 
 #[cfg(test)]
 mod tests;
-
-/// Transcribing runs at the lowest CPU and disk priority, so the desktop stays
-/// responsive. Linux applies `nice` per thread; the helper and fallback threads
-/// started from here inherit it.
-fn run_in_background() {
-    // SAFETY: plain syscalls on the calling thread's own id with constant arguments.
-    unsafe {
-        let tid = libc::gettid();
-        libc::setpriority(libc::PRIO_PROCESS, tid as libc::id_t, 19);
-        // ioprio_set(IOPRIO_WHO_PROCESS, tid, IOPRIO_CLASS_IDLE << 13)
-        libc::syscall(libc::SYS_ioprio_set, 1, tid, 3 << 13);
-    }
-}

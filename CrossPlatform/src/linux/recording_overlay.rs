@@ -1,6 +1,8 @@
 //! Optional GTK layer-shell feedback. The shim must precede libwayland in the
 //! dynamic loader's symbol scope; late dlopen alone is insufficient. See
 //! https://github.com/wmww/gtk4-layer-shell/blob/main/linking.md.
+mod failure;
+mod glyph;
 mod meeting;
 mod paint;
 mod position;
@@ -8,6 +10,7 @@ mod stage;
 use super::meeting_confirm::{Choice, Press, Shown};
 use crate::meeting::capture::TrackLevel;
 use crate::meeting::{MeetingScope, Tracks};
+pub(super) use failure::FailurePanel;
 use gtk4::{self as gtk, glib::translate::ToGlibPtr, prelude::*};
 use libloading::Library;
 pub(super) use meeting::MeetingPill;
@@ -716,10 +719,8 @@ fn sync_animation(
 }
 
 fn pill_button(label: &str) -> gtk::Button {
-    let button = gtk::Button::with_label(label);
-    button.set_focusable(false);
+    let button = chip(label);
     button.add_css_class("koett-pill-button");
-    button.set_valign(gtk::Align::Center);
     button
 }
 
@@ -1003,7 +1004,6 @@ impl RecordingOverlay {
         }
     }
 
-    /// Keeps Done and recovery up while the pointer rests on the pill.
     /// On GNOME, a pill about to appear must be registered first: the extension
     /// may have been turned off and on since, which forgets it, and an unregistered
     /// window would map as an ordinary one. While the extension is off the pill stays

@@ -2,8 +2,8 @@ use super::stage::{self, PAD_TOP, PAD_X, RESTING, Stage};
 use super::*;
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
-struct Position {
-    connector: Option<String>,
+pub(super) struct Position {
+    pub(super) connector: Option<String>,
     x: u32,
     y: u32,
 }
@@ -23,7 +23,7 @@ fn file() -> Option<std::path::PathBuf> {
 }
 
 thread_local! { static DRAGGING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; static STORED: RefCell<Option<Option<Position>>> = const { RefCell::new(None) }; }
-fn load() -> Option<Position> {
+pub(super) fn load() -> Option<Position> {
     STORED.with(|stored| {
         stored
             .borrow_mut()
@@ -48,7 +48,7 @@ fn save(position: &Position) {
     }
 }
 
-fn monitors(window: &gtk::Window) -> Vec<gtk::gdk::Monitor> {
+pub(super) fn monitors(window: &gtk::Window) -> Vec<gtk::gdk::Monitor> {
     gtk::prelude::WidgetExt::display(window)
         .monitors()
         .iter::<gtk::gdk::Monitor>()
@@ -290,7 +290,7 @@ fn target_monitor(window: &gtk::Window, pointer: (f64, f64)) -> Option<gtk::gdk:
     outputs.into_iter().nth(monitor_under(&rects, pointer)?)
 }
 
-fn current_monitor(window: &gtk::Window) -> Option<gtk::gdk::Monitor> {
+pub(super) fn current_monitor(window: &gtk::Window) -> Option<gtk::gdk::Monitor> {
     window
         .surface()
         .and_then(|s| s.display().monitor_at_surface(&s))
@@ -298,9 +298,9 @@ fn current_monitor(window: &gtk::Window) -> Option<gtk::gdk::Monitor> {
 }
 
 /// Where a `size` pill is right now, from its monitor's top-left corner.
-fn current_pill(monitor: &gtk::gdk::Monitor, size: (i32, i32)) -> (i32, i32) {
+pub(super) fn current_pill(monitor: &gtk::gdk::Monitor, size: (i32, i32)) -> (i32, i32) {
     let rect = Rect::from(monitor.geometry());
-    match load().filter(|saved| saved.connector.as_deref() == monitor.connector().as_deref()) {
+    match load() {
         Some(saved) => pixels(&saved, rect, size),
         None => resting(rect, size),
     }

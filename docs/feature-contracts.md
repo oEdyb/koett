@@ -301,6 +301,19 @@
   dictation pill. Koett therefore uses the smallest direct AppKit solution from
   those APIs. FluidAudio 0.15.6 is not part of this UI path and remains pinned.
 
+### Failed meetings (Linux)
+
+- A meeting that fails to transcribe or save opens its own panel beside the
+  pill. It stays until it is closed or a retry succeeds; dictation never
+  replaces it. `FailureState` is its only state.
+- The panel claims the recording is safe only when every captured track in the
+  seal is on disk at its sealed size. Reasons never show paths or file names.
+- Retry sends the existing recover request. After a restart, the newest failed
+  meeting returns unless it was closed. A meeting kept without a transcript on
+  purpose is not a failure.
+- Starting a meeting downloads a missing Parakeet v3 in the background.
+  Recording never waits. Transcription waits, and replaces a damaged model.
+
 ### Transcript persistence and recovery
 
 - Dictation, completed Ask questions, and failed media saves share one persistence

@@ -143,3 +143,14 @@ window.koett-pill { background: transparent; }
 
 
 .koett-ask-answer, .koett-ask-answer text { background: transparent; }
+
+/* A failed meeting, beside the pill until it is closed or a retry succeeds. */
+.koett-failure { padding: 0 12px 0 0; }
+.koett-failure > box { margin: 14px 12px 14px 0; }
+.koett-pill .koett-failure .koett-failure-title { font-weight: 600; }
+.koett-pill .koett-failure .koett-failure-detail { opacity: 0.8; }
+.koett-pill .koett-failure button.koett-chip { box-shadow: none; }
+.koett-pill .koett-failure button.koett-chip-primary { margin-right: 8px; }
+.koett-pill .koett-failure button.koett-chip:disabled { opacity: 0.35; }
+.koett-pill-dark .koett-failure button.koett-chip-icon { box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12); }
+.koett-pill-light .koett-failure button.koett-chip-icon { box-shadow: 0 0 0 1px rgba(28, 25, 23, 0.12); }

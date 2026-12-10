@@ -4,18 +4,18 @@ use super::timeline::{self, Bar, COLUMNS};
 use super::{Phase, Pill, STEP, STRIP_X, shows_pencil};
 use gtk4 as gtk;
 
-type Rgb = (f64, f64, f64);
-type Rgba = (f64, f64, f64, f64);
+pub(super) type Rgb = (f64, f64, f64);
+pub(super) type Rgba = (f64, f64, f64, f64);
 
 /// Meeting lanes draw a side quieter than this as nothing.
 const LANE_FLOOR: f64 = 0.12;
 
 pub(super) struct Palette {
     bar: Rgba,
-    dim: Rgba,
+    pub(super) dim: Rgba,
     accent: Rgb,
-    meeting: Rgb,
-    amber: Rgb,
+    pub(super) meeting: Rgb,
+    pub(super) amber: Rgb,
     band: Rgba,
 }
 
@@ -37,11 +37,11 @@ pub(super) const LIGHT: Palette = Palette {
     band: (0.85, 0.267, 0.227, 0.16),
 };
 
-fn rgb(context: &gtk::cairo::Context, (r, g, b): Rgb) {
+pub(super) fn rgb(context: &gtk::cairo::Context, (r, g, b): Rgb) {
     context.set_source_rgb(r, g, b);
 }
 
-fn rgba(context: &gtk::cairo::Context, (r, g, b, a): Rgba, alpha: f64) {
+pub(super) fn rgba(context: &gtk::cairo::Context, (r, g, b, a): Rgba, alpha: f64) {
     context.set_source_rgba(r, g, b, a * alpha);
 }
 
@@ -177,33 +177,14 @@ fn glyph(
             context.fill()
         }
         Phase::Transcribing | Phase::MeetingSaving => {
-            rgba(context, palette.dim, 1.0);
-            context.set_line_width(2.0);
-            context.arc(23.0, cy, 6.0, 0.0, std::f64::consts::TAU);
-            context.stroke()?;
-            rgb(
-                context,
-                if meeting {
-                    palette.meeting
-                } else {
-                    palette.accent
-                },
-            );
-            context.arc(23.0, cy, 6.0, pill.spin, pill.spin + 1.6);
-            context.stroke()
+            let color = if meeting {
+                palette.meeting
+            } else {
+                palette.accent
+            };
+            super::glyph::spinner(context, cy, pill.spin, color, palette)
         }
-        Phase::Recovery | Phase::Message => {
-            context.set_line_width(1.8);
-            context.move_to(23.0, cy - 7.0);
-            context.line_to(30.0, cy + 6.0);
-            context.line_to(16.0, cy + 6.0);
-            context.close_path();
-            context.move_to(23.0, cy - 2.0);
-            context.line_to(23.0, cy + 1.5);
-            context.stroke()?;
-            context.arc(23.0, cy + 3.8, 1.0, 0.0, std::f64::consts::TAU);
-            context.fill()
-        }
+        Phase::Recovery | Phase::Message => super::glyph::warning(context, cy, palette.accent),
         Phase::Done | Phase::Media => {
             for (index, bar) in [7.0, 13.0, 19.0, 13.0, 7.0].into_iter().enumerate() {
                 rounded(

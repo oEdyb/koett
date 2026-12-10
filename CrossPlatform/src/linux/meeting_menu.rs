@@ -1,5 +1,6 @@
 //! Tray items for the one foreground meeting, from its latest view.
 use super::meeting_confirm::{Choice, Press, Shown};
+use crate::meeting::bundle::scan::scan_all;
 use crate::meeting::{MeetingId, MeetingRequest, MeetingView, StopKey};
 use std::time::Instant;
 
@@ -10,6 +11,8 @@ pub(super) enum MeetingAction {
     Stop(MeetingId),
     /// Answers only the confirmation this item was built for.
     Confirm(Choice, StopKey),
+    /// Retries the newest meeting that has audio but no transcript.
+    Recover,
 }
 
 impl MeetingAction {
@@ -18,9 +21,20 @@ impl MeetingAction {
         match self {
             Self::Start => Some(MeetingRequest::Start(MeetingId::new())),
             Self::Stop(id) => Some(MeetingRequest::Stop(id)),
+            Self::Recover => {
+                newest_recoverable().map(|id| MeetingRequest::Recover { id, backend: None })
+            }
             Self::Confirm(choice, key) => choice.request(Press { key: Some(key), at }, shown),
         }
     }
+}
+
+fn newest_recoverable() -> Option<MeetingId> {
+    let states = scan_all(&crate::paths::meetings_directory().ok()?).ok()?;
+    states
+        .iter()
+        .find(|state| state.is_recoverable())
+        .map(|state| state.id())
 }
 
 /// One tray line; `None` is a disabled status line.
@@ -55,10 +69,11 @@ pub(super) fn items(view: &MeetingView, recoverable: usize) -> Vec<MeetingItem> 
         MeetingView::Processing { .. } => vec![item("Transcribing meeting…", None)],
         _ => vec![item("Start meeting", Some(MeetingAction::Start))],
     };
+    let recover = matches!(view, MeetingView::Idle).then_some(MeetingAction::Recover);
     match recoverable {
         0 => {}
-        1 => items.push(item("1 meeting to recover", None)),
-        count => items.push(item(&format!("{count} meetings to recover"), None)),
+        1 => items.push(item("1 meeting to recover", recover)),
+        count => items.push(item(&format!("{count} meetings to recover"), recover)),
     }
     items
 }
@@ -180,11 +195,11 @@ mod tests {
     fn a_recoverable_count_adds_one_line() {
         assert_eq!(
             labels(&items(&MeetingView::Idle, 1)),
-            [("Start meeting", true), ("1 meeting to recover", false)]
+            [("Start meeting", true), ("1 meeting to recover", true)]
         );
         assert_eq!(
             labels(&items(&MeetingView::Idle, 3)),
-            [("Start meeting", true), ("3 meetings to recover", false)]
+            [("Start meeting", true), ("3 meetings to recover", true)]
         );
     }
 }

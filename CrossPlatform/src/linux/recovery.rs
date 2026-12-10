@@ -1,6 +1,9 @@
+use super::TrayAction;
 use crate::{history::recovery, paths};
+use gtk4::{self as gtk, prelude::*};
 use std::io::Write;
 use std::process::{Command, Stdio};
+use std::sync::mpsc::Sender;
 
 /// All Paste actions use controller delivery; `operation` only copies.
 pub fn presses_paste(command: &str) -> bool {
@@ -218,4 +221,28 @@ mod paste_tests {
             "Copied · paste into your target application"
         );
     }
+}
+
+pub fn ask_before_quitting(window: &gtk::ApplicationWindow, actions: &Sender<TrayAction>) {
+    let dialog = gtk::MessageDialog::builder().transient_for(window).modal(true).text("Unsaved transcripts remain in memory").secondary_text("Saving failed. Retry Save or Copy Unsaved before quitting. Quit Anyway discards these records.").build();
+    dialog.add_button("Keep open", gtk::ResponseType::Cancel);
+    dialog.add_button("Copy Unsaved", gtk::ResponseType::Other(1));
+    dialog.add_button("Retry Save", gtk::ResponseType::Other(2));
+    dialog.add_button("Quit Anyway", gtk::ResponseType::Other(3));
+    dialog.connect_response({
+        let actions = actions.clone();
+        move |dialog, response| {
+            let action = match response {
+                gtk::ResponseType::Other(1) => Some(TrayAction::Recovery("copy-unsaved".into())),
+                gtk::ResponseType::Other(2) => Some(TrayAction::Recovery("retry-unsaved".into())),
+                gtk::ResponseType::Other(3) => Some(TrayAction::QuitAnyway),
+                _ => None,
+            };
+            if let Some(action) = action {
+                let _ = actions.send(action);
+            }
+            dialog.close();
+        }
+    });
+    dialog.present();
 }

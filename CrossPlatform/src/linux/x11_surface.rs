@@ -31,7 +31,7 @@ fn atom(connection: &RustConnection, name: &str) -> Result<u32, String> {
         .map_err(|error| error.to_string())
 }
 
-fn xid(window: &gtk::Window) -> Result<u32, String> {
+pub fn xid(window: &gtk::Window) -> Result<u32, String> {
     use gtk4::glib::translate::ToGlibPtr;
     type XidFn = unsafe extern "C" fn(*mut gdk::ffi::GdkSurface) -> std::ffi::c_ulong;
     gtk::prelude::WidgetExt::realize(window);
@@ -70,7 +70,7 @@ fn physical(monitor: &gdk::Monitor) -> (i32, i32, i32, i32) {
 /// Takes a realized window out of the window manager's hands. Only then is it sure
 /// to stay undecorated and above, and never to be given focus: GTK rewrites the focus
 /// hint when it shows a window, and a window manager gives a new window focus anyway.
-fn float(window: &gtk::Window) -> Result<u32, String> {
+pub fn float(window: &gtk::Window) -> Result<u32, String> {
     let xid = xid(window)?;
     let (connection, _) = connect()?;
     connection
@@ -92,7 +92,7 @@ pub fn raise(window: &gtk::Window) {
     }
 }
 
-fn move_window(xid: u32, x: i32, y: i32, size: Option<(i32, i32)>) -> Result<(), String> {
+pub fn move_window(xid: u32, x: i32, y: i32, size: Option<(i32, i32)>) -> Result<(), String> {
     let (connection, _) = connect()?;
     let mut change = ConfigureWindowAux::new()
         .x(x)

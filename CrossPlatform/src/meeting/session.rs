@@ -71,19 +71,22 @@ pub(super) fn open(
     let mut bundle = Bundle::create(root, plan.manifest).map_err(unavailable)?;
     let result = arm(attempt, &mut bundle, commands);
     match result {
-        Ok((marks, tracks, epoch)) => Ok(OpenedCapture {
-            levels: Tracks {
-                you: tracks.you.level.clone(),
-                other: tracks.other.level.clone(),
-            },
-            capture: LiveCapture::Armed(Box::new(CaptureResources {
-                marks,
-                tracks,
-                bundle: Arc::new(bundle),
-            })),
-            epoch,
-            health: CaptureHealth::default(),
-        }),
+        Ok((marks, tracks, epoch)) => {
+            super::models::download_in_background();
+            Ok(OpenedCapture {
+                levels: Tracks {
+                    you: tracks.you.level.clone(),
+                    other: tracks.other.level.clone(),
+                },
+                capture: LiveCapture::Armed(Box::new(CaptureResources {
+                    marks,
+                    tracks,
+                    bundle: Arc::new(bundle),
+                })),
+                epoch,
+                health: CaptureHealth::default(),
+            })
+        }
         Err(error) => {
             if let Err(issue) = bundle.remove_if_empty() {
                 eprintln!("Could not clean up unused meeting: {issue}");

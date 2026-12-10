@@ -11,7 +11,7 @@ use time::{OffsetDateTime, UtcOffset};
 
 use crate::annotation::TimedWord;
 use crate::dictionary::DictionaryEntry;
-use crate::model::{LocalModel, VAD_FILE, validate_local_model_until_cancelled};
+use crate::model::{LocalModel, VAD_FILE};
 use crate::settings::Settings;
 use crate::transcription::{ParakeetTranscriber, StreamingVad};
 
@@ -90,12 +90,7 @@ impl Decoder for Parakeet<'_> {
     fn decode(&mut self, windows: &[Window]) -> Result<Vec<DecodedWindow>, String> {
         if self.engine.is_none() {
             check_cancelled(self.cancelled)?;
-            let directory = LocalModel::ParakeetV3.directory()?;
-            validate_local_model_until_cancelled(
-                LocalModel::ParakeetV3,
-                &directory,
-                self.cancelled,
-            )?;
+            let directory = super::models::prepare(self.cancelled)?;
             self.engine = Some(ParakeetTranscriber::load_with_dictionary(
                 &directory,
                 4,
@@ -156,12 +151,13 @@ pub(super) fn transcribe(
     cancelled: &AtomicBool,
 ) -> Result<Rendered, String> {
     let mut points = mark_points(bundle, seal)?;
-    let parakeet = LocalModel::ParakeetV3.directory()?;
-    let vad_directory = if parakeet.join(VAD_FILE).is_file() {
-        parakeet
-    } else {
-        settings.model_directory()?
-    };
+    let vad_directory = [
+        LocalModel::ParakeetV3.directory()?,
+        settings.model_directory()?,
+    ]
+    .into_iter()
+    .find(|directory| directory.join(VAD_FILE).is_file())
+    .map_or_else(|| super::models::prepare(cancelled), Ok)?;
     let mut vad = StreamingVad::load(&vad_directory)?;
     let helper = match (preferred, settings.meeting.gpu_python.as_deref()) {
         (Backend::Gpu, Some(python)) => match Helper::start(bundle, python, cancelled) {
@@ -304,6 +300,7 @@ fn read_track(
         let mut samples_f32 = Vec::with_capacity(silence.len());
         for chunk in reader {
             check_cancelled(cancelled)?;
+            super::models::transcribed(channel, end, cutoff);
             let chunk = chunk.map_err(|err| err.to_string())?;
             let first = match &chunk {
                 TrackChunk::Pcm { first, .. } => *first,

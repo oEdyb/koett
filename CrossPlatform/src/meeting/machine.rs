@@ -615,7 +615,11 @@ fn failed_processing_returns_idle_and_reports_recovery_issue() {
     assert_eq!(
         effects,
         vec![
-            Effect::Notify(MeetingUpdate::Issue("decoder exit".into())),
+            Effect::Notify(MeetingUpdate::Failed(failure::MeetingFailure {
+                id: session.info.id,
+                kept: failure::Kept::Nothing,
+                reason: "Transcribing stopped unexpectedly.",
+            })),
             Effect::NotifyView(MeetingView::Idle)
         ]
     );
@@ -756,22 +760,6 @@ fn status_resolves_live_or_disk_views_and_reports_missing_ids() {
         assert!(effects.is_empty());
         assert_eq!(reply, expected);
     }
-}
-
-#[test]
-fn interrupt_causes_map_to_their_recovery_reasons() {
-    assert_eq!(
-        InterruptCause::Shutdown.recovery_reason(),
-        RecoveryReason::Interrupted
-    );
-    assert_eq!(
-        InterruptCause::IntentUncertain("sync failed".into()).recovery_reason(),
-        RecoveryReason::Interrupted
-    );
-    assert_eq!(
-        InterruptCause::CaptureFault("disk low".into()).recovery_reason(),
-        RecoveryReason::CaptureFailed("disk low".into())
-    );
 }
 
 fn published() -> Published {

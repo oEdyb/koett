@@ -15,6 +15,7 @@ pub enum DrawingRequest {
 
 pub enum Update {
     Meeting(crate::meeting::MeetingView),
+    MeetingFailed(crate::meeting::failure::MeetingFailure),
     MeetingSketch(crate::meeting::SketchScope),
     DrawingCommand(DrawingRequest, Sender<serde_json::Value>, Instant),
     RecordingStatus(Sender<serde_json::Value>),
@@ -412,6 +413,9 @@ fn build_window(
         latest_delivery.clone(),
         actions.clone(),
     );
+    let mut failure_panel = overlay
+        .as_ref()
+        .map(|overlay| super::recording_overlay::FailurePanel::new(overlay, actions.clone()));
     // Done: shown briefly after a successful paste, held while hovered, then
     // faded. Copied to clipboard, when a paste didn't happen, shows the same way.
     // Not pasted only appears when even the clipboard failed, and stays until
@@ -652,7 +656,18 @@ fn build_window(
                         if let Some(overlay) = &overlay {
                             overlay.meeting_view(meeting_pill.as_ref());
                         }
+                        if let Some(panel) = &failure_panel {
+                            panel.viewed(&view);
+                        }
                     }
+                    Update::MeetingFailed(failure) => match &failure_panel {
+                        Some(panel) => panel.failed(failure),
+                        // Without a pill the window is all there is to say it in.
+                        None => {
+                            notice = Some(format!("{}. {}", failure.title(), failure.reason));
+                            notice_until = None;
+                        }
+                    },
                     Update::MeetingSketch(crate::meeting::SketchScope::Open(scope)) => {
                         meeting_scope = Some(scope);
                     }
@@ -690,31 +705,7 @@ fn build_window(
                         recovery.set_label("Copy last transcript");
                     }
                     Update::Status(message) if message == "@quit-protected" => {
-                        let dialog = gtk::MessageDialog::builder().transient_for(&window).modal(true).text("Unsaved transcripts remain in memory").secondary_text("Saving failed. Retry Save or Copy Unsaved before quitting. Quit Anyway discards these records.").build();
-                        dialog.add_button("Keep open", gtk::ResponseType::Cancel);
-                        dialog.add_button("Copy Unsaved", gtk::ResponseType::Other(1));
-                        dialog.add_button("Retry Save", gtk::ResponseType::Other(2));
-                        dialog.add_button("Quit Anyway", gtk::ResponseType::Other(3));
-                        dialog.connect_response({
-                            let actions = actions.clone();
-                            move |dialog, response| {
-                                let action = match response {
-                                    gtk::ResponseType::Other(1) => {
-                                        Some(TrayAction::Recovery("copy-unsaved".into()))
-                                    }
-                                    gtk::ResponseType::Other(2) => {
-                                        Some(TrayAction::Recovery("retry-unsaved".into()))
-                                    }
-                                    gtk::ResponseType::Other(3) => Some(TrayAction::QuitAnyway),
-                                    _ => None,
-                                };
-                                if let Some(action) = action {
-                                    let _ = actions.send(action);
-                                }
-                                dialog.close();
-                            }
-                        });
-                        dialog.present();
+                        super::recovery::ask_before_quitting(&window, &actions);
                     }
                     Update::Status(message) if message == "@quit" => {
                         if let Some(overlay) = &overlay {
@@ -1063,6 +1054,9 @@ fn build_window(
                     meeting_pill.as_ref(),
                     meeting_scope.as_ref(),
                 );
+                if let Some(panel) = &mut failure_panel {
+                    panel.update(overlay);
+                }
             }
             status.set_text(
                 &recording_started

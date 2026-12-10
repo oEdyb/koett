@@ -8,7 +8,8 @@ use super::bundle::scan::DiskState;
 use super::session::seal;
 use super::transcript;
 use super::{
-    Backend, JobInput, JobSource, Published, RecoverableBundle, RecoveryReason, SealedBundle,
+    Backend, Channel, JobInput, JobSource, Offset, Published, RecoverableBundle, RecoveryReason,
+    SealedBundle,
 };
 
 pub(super) fn process_job(
@@ -38,6 +39,7 @@ fn run(
     cancelled: &AtomicBool,
 ) -> Result<Published, RecoveryReason> {
     check_cancelled(cancelled)?;
+    super::models::transcribed(Channel::You, Offset(0), Offset(0));
     bundle
         .clear_job_directory()
         .map_err(|error| RecoveryReason::DecodeFailed(error.to_string()))?;
@@ -130,4 +132,17 @@ fn record_failure(bundle: &Bundle, attempts: u64, last_error: JobError) -> Recov
         );
     }
     reason
+}
+
+/// Transcribing runs at the lowest CPU and disk priority, so the desktop stays
+/// responsive. Linux applies `nice` per thread; the helper and fallback threads
+/// started from here inherit it.
+pub(super) fn run_in_background() {
+    // SAFETY: plain syscalls on the calling thread's own id with constant arguments.
+    unsafe {
+        let tid = libc::gettid();
+        libc::setpriority(libc::PRIO_PROCESS, tid as libc::id_t, 19);
+        // ioprio_set(IOPRIO_WHO_PROCESS, tid, IOPRIO_CLASS_IDLE << 13)
+        libc::syscall(libc::SYS_ioprio_set, 1, tid, 3 << 13);
+    }
 }

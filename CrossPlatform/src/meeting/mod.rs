@@ -1,7 +1,9 @@
 pub(crate) mod bundle;
 pub(crate) mod capture;
 mod controller;
+pub(crate) mod failure;
 mod job;
+pub(crate) mod models;
 mod session;
 mod ticket;
 mod transcript;
@@ -237,6 +239,7 @@ pub(crate) enum MeetingUpdate {
     View(MeetingView, usize),
     Sketch(SketchScope),
     HistoryChanged,
+    Failed(failure::MeetingFailure),
     Issue(String),
 }
 
@@ -802,7 +805,7 @@ fn next(active: Active, event: Event) -> Transition {
             },
             Event::Closed(completed, result),
         ) if attempt == completed => {
-            let effects = vec![Effect::Notify(MeetingUpdate::Sketch(SketchScope::Closed))];
+            let mut effects = vec![Effect::Notify(MeetingUpdate::Sketch(SketchScope::Closed))];
             match result {
                 Ok(bundle) if goal == CloseGoal::Finish => process(
                     info,
@@ -812,10 +815,8 @@ fn next(active: Active, event: Event) -> Transition {
                     },
                     effects,
                 ),
-                Ok(_) => notify_view(Active::Idle, effects),
-                Err((_, issue)) => {
-                    let mut effects = effects;
-                    effects.push(Effect::Notify(MeetingUpdate::Issue(issue)));
+                result => {
+                    effects.extend(failure::closed(info.id, &goal, result));
                     notify_view(Active::Idle, effects)
                 }
             }
@@ -830,14 +831,10 @@ fn next(active: Active, event: Event) -> Transition {
             ),
             Err(error) => (Active::Idle, vec![], Reply::Error(error)),
         },
-        (Active::Processing { attempt, .. }, Event::Processed(completed, result))
+        (Active::Processing { info, attempt }, Event::Processed(completed, result))
             if attempt == completed =>
         {
-            let update = match result {
-                Ok(_) => MeetingUpdate::HistoryChanged,
-                Err((_, reason)) => MeetingUpdate::Issue(recovery_issue(reason)),
-            };
-            notify_view(Active::Idle, vec![Effect::Notify(update)])
+            notify_view(Active::Idle, failure::outcome(info.id, result))
         }
         (Active::Recording(live) | Active::ConfirmStop { live, .. }, Event::Shutdown(at)) => {
             let cutoff = live.epoch.offset(at);
@@ -923,17 +920,6 @@ fn notify_view(active: Active, mut effects: Vec<Effect>) -> Transition {
         effects.push(Effect::NotifyView(view));
     }
     (active, effects, Reply::None)
-}
-
-fn recovery_issue(reason: RecoveryReason) -> String {
-    match reason {
-        RecoveryReason::Interrupted => "Meeting interrupted".into(),
-        RecoveryReason::HeldByUser => "Meeting held".into(),
-        RecoveryReason::FallbackUsed => "Meeting used the fallback decoder".into(),
-        RecoveryReason::CaptureFailed(issue)
-        | RecoveryReason::DecodeFailed(issue)
-        | RecoveryReason::PublishFailed(issue) => issue,
-    }
 }
 
 #[cfg(test)]

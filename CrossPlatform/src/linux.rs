@@ -416,16 +416,16 @@ fn route_meeting_update(
     ui: &Sender<window::Update>,
     tray_view: impl FnOnce(&MeetingView, usize),
 ) {
-    let message = match update {
+    let _ = ui.send(match update {
         MeetingUpdate::View(view, recoverable) => {
             tray_view(&view, recoverable);
             window::Update::Meeting(view)
         }
         MeetingUpdate::Sketch(scope) => window::Update::MeetingSketch(scope),
         MeetingUpdate::HistoryChanged => window::Update::Status("@refresh".into()),
+        MeetingUpdate::Failed(failure) => window::Update::MeetingFailed(failure),
         MeetingUpdate::Issue(issue) => window::Update::Status(format!("@notice:{issue}")),
-    };
-    let _ = ui.send(message);
+    });
 }
 
 pub fn run() -> Result<(), String> {
