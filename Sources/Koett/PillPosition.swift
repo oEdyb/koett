@@ -57,6 +57,19 @@ struct PillPosition {
         return pill.maxY + PillStage.laneGap + PillStage.laneHeight > display.visibleFrame.maxY
     }
 
+    /// Where a panel goes to clear the pill and its chip lane.
+    static func beyondLane(_ size: NSSize, pill: NSRect, displays: [PillDisplay]) -> NSRect {
+        let reach = 2 * PillStage.laneGap + PillStage.laneHeight
+        let y = laneBelow(pill, displays: displays) ? pill.minY - reach - size.height : pill.maxY + reach
+        var frame = NSRect(x: pill.midX - size.width / 2, y: y, width: size.width, height: size.height)
+        let center = NSPoint(x: pill.midX, y: pill.midY)
+        if let visible = (displays.first { NSPointInRect(center, $0.visibleFrame) } ?? displays.first)?.visibleFrame {
+            frame.origin.x = min(max(frame.minX, visible.minX), max(visible.minX, visible.maxX - size.width))
+            if frame.maxY > visible.maxY { frame.origin.y = pill.minY - PillStage.laneGap - size.height }
+        }
+        return frame
+    }
+
     private func clamp(_ point: NSPoint, size: NSSize, to frame: NSRect) -> NSPoint {
         NSPoint(x: min(max(point.x, frame.minX), max(frame.minX, frame.maxX - size.width)),
                 y: min(max(point.y, frame.minY), max(frame.minY, frame.maxY - size.height)))

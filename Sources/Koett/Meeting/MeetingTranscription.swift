@@ -10,12 +10,14 @@ struct MeetingTranscription: Sendable {
     let mode: MeetingASRMode
     let networkDenied: Bool
     let dictionary: [DictionaryEntry]
+    let prepareModels: @Sendable () async throws -> Void
 
     init(root: URL, history: TranscriptStore, bundle: Bundle = .main, mode: MeetingASRMode = .parakeet,
          models: URL? = nil, executable: URL? = nil, library: URL? = nil, networkDenied: Bool = false,
-         dictionary: [DictionaryEntry] = []) {
+         dictionary: [DictionaryEntry] = [], prepareModels: @escaping @Sendable () async throws -> Void = {}) {
         self.root = root
         self.dictionary = dictionary
+        self.prepareModels = prepareModels
         self.history = history
         self.models = models ?? URL.cachesDirectory.appending(path: "koett-meeting-models")
         let bin = bundle.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])
@@ -33,7 +35,7 @@ struct MeetingTranscription: Sendable {
             let projection = try MeetingPublication.projections(at: bundle.directory, receipt: receipt)
             if !receipt.fallback || !projection.historyIndexed
                 || (bundle.manifest.exportDirectory != nil && projection.vaultPath == nil) {
-                _ = try MeetingPublication.replay(bundle: bundle, receipt: receipt, markdown: markdown, history: history)
+                try publish(receipt, markdown, bundle)
                 return
             }
         }
@@ -42,8 +44,10 @@ struct MeetingTranscription: Sendable {
         guard seal.tracks.values.contains(where: { $0.capturedUntil > 0 }) else {
             throw MeetingCommandError(code: "no_audio", message: "This meeting has no complete audio records to recover.")
         }
-        var stage = "decode"
+        var stage = "models"
         do {
+            try await prepareModels()
+            stage = "decode"
             let result = try await decode(bundle: bundle, seal: seal, progress: progress)
             try Task.checkCancellation()
             stage = "publication"
@@ -51,13 +55,24 @@ struct MeetingTranscription: Sendable {
             let markdown = result.render(seal: seal, assets: assets, dictionary: dictionary)
             let receipt = try MeetingPublication.commit(markdown, bundle: bundle, backends: result.backends,
                                                         fallback: result.fallback, assets: assets.map(\.path))
-            _ = try MeetingPublication.replay(bundle: bundle, receipt: receipt, markdown: markdown, history: history)
+            try publish(receipt, markdown, bundle)
         } catch {
             try Task.checkCancellation()
             if !(error is CancellationError) {
-                try? bundle.write(MeetingJobFailure(stage: stage, message: error.localizedDescription), "job.json")
+                try? bundle.write(MeetingJobFailure(stage: stage, message: error.localizedDescription,
+                                                    reason: MeetingFailure.reason(error)), "job.json")
             }
             throw error
+        }
+    }
+
+    private func publish(_ receipt: MeetingArtifact, _ markdown: String, _ bundle: MeetingBundle) throws {
+        let state = try MeetingPublication.replay(bundle: bundle, receipt: receipt, markdown: markdown, history: history)
+        if !state.historyIndexed {
+            throw MeetingCommandError(code: "not_in_history", message: "Koett couldn't add it to History.")
+        }
+        if bundle.manifest.exportDirectory != nil, state.vaultPath == nil {
+            throw MeetingCommandError(code: "not_exported", message: "Koett couldn't add it to your meeting notes folder.")
         }
     }
 

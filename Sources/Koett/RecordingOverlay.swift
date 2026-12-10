@@ -127,6 +127,7 @@ final class RecordingOverlayController: NSObject {
     private(set) var isShowingTranscribing = false
     var onLatestOutcomeChange: (() -> Void)?
     var onPasteAgain: (() -> Void)?
+    var onMove: (() -> Void)?
 
     init(defaults: UserDefaults = .standard) {
         position = PillPosition(defaults: defaults)
@@ -173,6 +174,7 @@ final class RecordingOverlayController: NSObject {
                               displays: PillDisplay.current)
             layoutPanel()
             hoverChanged()
+            onMove?()
         }
         pillView.copyButton.action = { [weak self] in self?.copyResult(to: .general) }
         pillView.pasteButton.action = { [weak self] in
@@ -713,7 +715,7 @@ final class RecordingOverlayController: NSObject {
         dismissWorkItem?.cancel()
         let workItem = DispatchWorkItem { [weak self] in
             guard let self, pillView.content == .meetingSaving || pillView.content == .meeting else { return }
-            showError(MeetingPillState.firstSentence(issue) + " · Audio kept", keepUntilClicked: true)
+            showError(MeetingPillState.firstSentence(issue), keepUntilClicked: true)
         }
         dismissWorkItem = workItem
         DispatchQueue.main.asyncAfter(deadline: .now() + remaining, execute: workItem)

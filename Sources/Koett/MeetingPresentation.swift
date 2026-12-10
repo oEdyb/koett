@@ -145,8 +145,9 @@ enum MeetingMenu {
             } ?? []
         case .saving: [.init(title: "Saving Meeting…", action: nil)]
         case .processing:
-            [.init(title: snapshot.progress.map { "Transcribing Meeting… \(Int(($0 * 100).rounded()))%" }
-                ?? "Transcribing Meeting…", action: nil)]
+            [.init(title: [snapshot.step == .downloading ? "Downloading Speech Model…" : "Transcribing Meeting…",
+                           snapshot.progress.map { "\(Int(($0 * 100).rounded()))%" }].compactMap { $0 }.joined(separator: " "),
+                   action: nil)]
         }
     }
 

@@ -128,13 +128,26 @@ public enum MeetingModelPins {
     public static let vad = "ggml-silero-v6.2.0.bin"
     public static let parakeet = "parakeet-tdt-0.6b-v3"
 
-    public struct Pin: Sendable {
+    public struct Pin: Equatable, Sendable {
         public let relative: String
         public let bytes: UInt64
         public let hash: String
+        package let source: URL
+
+        package init(relative: String, bytes: UInt64, hash: String, source: URL) {
+            self.relative = relative
+            self.bytes = bytes
+            self.hash = hash
+            self.source = source
+        }
 
         public func verify(in root: URL) throws -> URL {
             let url = root.appending(path: relative)
+            try verify(file: url)
+            return url
+        }
+
+        package func verify(file url: URL) throws {
             guard let file = try? FileHandle(forReadingFrom: url) else { throw MeetingASRError.model(relative) }
             defer { try? file.close() }
             var sha = SHA256()
@@ -147,17 +160,32 @@ public enum MeetingModelPins {
             guard count == bytes, sha.finalize().map({ String(format: "%02x", $0) }).joined() == hash else {
                 throw MeetingASRError.model(relative)
             }
-            return url
         }
+
+        package func isPresent(in root: URL) -> Bool {
+            let attributes = try? FileManager.default.attributesOfItem(atPath: root.appending(path: relative).path)
+            return attributes?[.type] as? FileAttributeType == .typeRegular && attributes?[.size] as? UInt64 == bytes
+        }
+    }
+
+    /// Every mode falls back to Parakeet and finds speech with the VAD.
+    package static func required(for mode: MeetingASRMode) throws -> [Pin] {
+        let whisper: Set<String> = switch mode {
+        case .parakeet: [vad]
+        case .turbo: [vad, turbo]
+        case .routed: [vad, turbo, swedish]
+        }
+        return try load().filter { $0.relative.hasPrefix(parakeet + "/") || whisper.contains($0.relative) }
     }
 
     public static func load() throws -> [Pin] {
         guard let manifest = Bundle.module.url(forResource: "Models", withExtension: "tsv") else { throw MeetingASRError.model("model manifest") }
         return try String(contentsOf: manifest, encoding: .utf8).split(whereSeparator: \.isNewline).map {
             let fields = $0.split(separator: "\t")
-            guard fields.count == 6, let bytes = UInt64(fields[4]) else { throw MeetingASRError.model("model manifest") }
+            guard fields.count == 6, let bytes = UInt64(fields[4]),
+                  let source = URL(string: "https://huggingface.co/\(fields[1])/resolve/\(fields[2])/\(fields[3])?download=true") else { throw MeetingASRError.model("model manifest") }
             let path = fields[0] == "v3" ? "\(parakeet)/\(fields[3])" : String(fields[3])
-            return Pin(relative: path, bytes: bytes, hash: String(fields[5]))
+            return Pin(relative: path, bytes: bytes, hash: String(fields[5]), source: source)
         }
     }
 }

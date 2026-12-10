@@ -165,7 +165,7 @@ final class PillSnapshotTests: XCTestCase {
             ("meeting-1h00m00", meeting(from: 3_588, seconds: 12)),
             ("meeting-saving", meeting(phase: .saving)),
             ("meeting-failure", { controller in
-                controller.showError("No system audio arrived · Audio kept", keepUntilClicked: true)
+                controller.showError("No system audio arrived", keepUntilClicked: true)
                 settle(controller)
             }),
         ]

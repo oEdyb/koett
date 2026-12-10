@@ -21,6 +21,7 @@ struct MeetingProjections: Codable, Sendable {
 struct MeetingJobFailure: Codable {
     let stage: String
     let message: String
+    var reason: String?
 }
 
 enum MeetingPublication {

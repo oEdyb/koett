@@ -314,6 +314,19 @@
   dictation pill. Koett therefore uses the smallest direct AppKit solution from
   those APIs. FluidAudio 0.15.6 is not part of this UI path and remains pinned.
 
+### Failed meetings
+
+- A meeting that fails to transcribe or save opens its own panel beside the
+  pill. It stays until it is closed or a retry succeeds; dictation never
+  replaces it. `MeetingFailureState` is its only state.
+- The panel claims the recording is safe only when every captured track in the
+  seal is on disk at its sealed size. Reasons never show paths or file names.
+- Retry sends the existing `recover` command. After a restart, the newest
+  failed meeting (`job.json`, no receipt) returns unless it was closed.
+- Starting a meeting checks the worker's model files by size and downloads
+  missing ones in the background from `Models.tsv`. Recording never waits.
+  Transcription waits, verifies every hash, and replaces damaged files.
+
 ### Transcript persistence and recovery
 
 - Dictation, completed Ask questions, and failed media saves share one persistence

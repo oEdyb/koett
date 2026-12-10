@@ -3,6 +3,8 @@ import Foundation
 import MeetingASRProtocol
 import OSLog
 
+enum MeetingStep: String, Codable, Sendable { case downloading, transcribing }
+
 struct MeetingSnapshot: Codable, Sendable {
     var phase: MeetingState.Phase
     var id: UUID?
@@ -11,7 +13,10 @@ struct MeetingSnapshot: Codable, Sendable {
     var tracks: [String: MeetingTrackStatus]
     var issue: String?
     var progress: Double?
+    var step: MeetingStep?
 }
+
+enum MeetingOutcome: Equatable, Sendable { case transcribed, failed(reason: String) }
 
 enum MeetingCommand: Sendable {
     case start(UUID), stop(UUID), finish(MeetingStopKey), cancel(MeetingStopKey), resume(MeetingStopKey)
@@ -43,8 +48,11 @@ final class MeetingController {
     private var status: [MeetingTrack: MeetingTrackStatus] = [:]
     private var issue: String?
     private var progress: Double?
+    private var step: MeetingStep?
     var onSnapshot: ((MeetingSnapshot) -> Void)?
-    var process: ((UUID, @escaping @MainActor @Sendable (Double) -> Void) async throws -> Void)?
+    /// Called before the snapshot that ends the meeting.
+    var onOutcome: ((UUID, MeetingOutcome) -> Void)?
+    var process: ((UUID, @escaping @MainActor @Sendable (MeetingStep, Double) -> Void) async throws -> Void)?
     /// Drains the meeting's drawings before the seal; returns marks that did not land.
     var sealMarks: (@MainActor (UUID) async -> [String])?
 
@@ -64,7 +72,7 @@ final class MeetingController {
         .init(phase: state.phase, id: state.id, confirmation: state.confirmation,
               elapsedFrames: state.cutoff ?? capture?.clock.offset() ?? 0,
               tracks: Dictionary(uniqueKeysWithValues: status.map { ($0.key.rawValue, $0.value) }),
-              issue: issue, progress: progress)
+              issue: issue, progress: progress, step: step)
     }
 
     func offset(atHostTime hostTime: UInt64) -> UInt64? {
@@ -249,14 +257,15 @@ final class MeetingController {
 
     private func interrupt(_ message: String) {
         guard state.reservesForeground, state.phase != .saving, let capture else { return }
+        let recorded = state.phase != .starting
         let intent = MeetingIntent(cutoff: capture.clock.offset(), goal: .interrupted, issue: message)
         _ = state.transition(.interrupted(state.attempt, intent.cutoff))
         issue = message
         try? capture.bundle.write(intent, "intent.json")
-        drain(capture, intent: intent)
+        drain(capture, intent: intent, interruption: recorded ? MeetingFailure.reason(interruption: message) : nil)
     }
 
-    private func drain(_ capture: Capture, intent: MeetingIntent) {
+    private func drain(_ capture: Capture, intent: MeetingIntent, interruption: String? = nil) {
         publish()
         timer?.invalidate()
         timer = nil
@@ -271,16 +280,19 @@ final class MeetingController {
         Task { [weak self] in
             let markIssues = await self?.sealMarks?(id) ?? []
             var saved = false
+            var failure = interruption
             do {
                 try await writer.finish(intent, markIssues: markIssues)
                 saved = true
             } catch {
                 self?.issue = "Could not finish saving. Use meeting recovery. \(error.localizedDescription)"
+                failure = MeetingFailure.reason(error, otherwise: "Koett couldn't finish saving.")
             }
             guard let self else { return }
             self.capture = nil
             status.removeAll()
             let enqueue = saved && intent.goal == .finish && process != nil
+            if let failure { onOutcome?(id, .failed(reason: failure)) }
             _ = state.transition(.sealed(state.attempt, process: enqueue))
             reserve(false)
             if enqueue { launch(id) } else { launchPending() }
@@ -300,17 +312,24 @@ final class MeetingController {
         let attempt = state.attempt
         issue = nil
         progress = 0
+        step = .transcribing
         task = Task { [weak self] in
             guard let self else { return }
             do {
-                try await process?(id) { [weak self] value in
+                try await process?(id) { [weak self] step, value in
                     guard let self, state.attempt == attempt, state.phase == .processing else { return }
+                    self.step = step
                     progress = min(1, max(0, value))
                     publish()
                 }
-            } catch { issue = error.localizedDescription }
+                onOutcome?(id, .transcribed)
+            } catch {
+                issue = error.localizedDescription
+                if !Task.isCancelled { onOutcome?(id, .failed(reason: MeetingFailure.reason(error))) }
+            }
             if state.transition(.processed(attempt)) == .changed {
                 progress = nil
+                step = nil
                 task = nil
                 launchPending()
                 publish()
@@ -371,12 +390,20 @@ extension KoettController {
         })
         let history = transcriptStore
         controller.process = { [weak self] id, progress in
-            let mode: MeetingASRMode = self?.microphoneDefaults.bool(forKey: "meetingUseRoutedMetal") == true ? .routed : .parakeet
-            let dictionary = self?.dictionaryStore.entries ?? []
-            try await MeetingTranscription(root: root, history: history, mode: mode, dictionary: dictionary)
-                .run(id, progress: progress)
+            guard let self else { return }
+            let mode = meetingMode, models = meetingModels
+            try await MeetingTranscription(root: root, history: history, mode: mode, models: models.root, dictionary: dictionaryStore.entries) {
+                try await models.prepare(mode, verify: true) { fraction in
+                    Task { @MainActor in progress(.downloading, fraction) }
+                }
+                await progress(.transcribing, 0)
+            }.run(id) { progress(.transcribing, $0) }
         }
         return controller
+    }
+
+    var meetingMode: MeetingASRMode {
+        microphoneDefaults.bool(forKey: "meetingUseRoutedMetal") ? .routed : .parakeet
     }
 
     func replayMeetingPublications() {

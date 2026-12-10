@@ -191,7 +191,7 @@ final class MeetingPresentationTests: XCTestCase {
         overlay.showMeeting(snapshot(.idle, issue: "No system audio arrived. Check System Audio Recording access and retry."),
                             shown: nil)
         try await Task.sleep(for: .seconds(RecordingOverlayController.savingHold + 0.2))
-        XCTAssertEqual(overlay.pillView.content, .error("No system audio arrived · Audio kept"))
+        XCTAssertEqual(overlay.pillView.content, .error("No system audio arrived"))
     }
 
     func testADictationClaimsThePillDuringTheSavingHold() async throws {

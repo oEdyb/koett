@@ -10,6 +10,7 @@ final class MeetingUIState {
     /// Bumped by each list query and each recovery; only the newest query may apply.
     var recoverGeneration: UInt64 = 0
     var lastPhase = MeetingState.Phase.idle
+    var failure = MeetingFailureState.none
     /// The meeting whose drawings the sketch overlay takes now.
     var sketchMeeting: UUID?
     var sketchSession: UInt64 = 1 << 62
@@ -19,7 +20,16 @@ final class MeetingUIState {
 extension KoettController {
     static let meetingExportKey = "meetingExportDirectory"
 
+    static let closedMeetingFailuresKey = "closedMeetingFailures"
+
     func connectMeetingUI() {
+        meeting.onOutcome = { [weak self] id, outcome in self?.meetingEnded(id, outcome) }
+        meetingFailurePanel.onRetry = { [weak self] in
+            guard let self, case let .failed(failure) = meetingUI.failure else { return }
+            sendMeetingCommand(.recover(failure.id))
+        }
+        meetingFailurePanel.onClose = { [weak self] in self?.closeMeetingFailure() }
+        recordingOverlay.onMove = { [weak self] in self?.meetingFailurePanel.layout() }
         recordingOverlay.onMeetingCommand = { [weak self] command in self?.sendMeetingCommand(command) }
         meeting.onSnapshot = { [weak self] snapshot in self?.meetingSnapshotChanged(snapshot) }
         meeting.sealMarks = { [weak self] id in
@@ -83,7 +93,14 @@ extension KoettController {
     func meetingSnapshotChanged(_ snapshot: MeetingSnapshot) {
         let now = ProcessInfo.processInfo.systemUptime
         meetingUI.shown = MeetingConfirmShown.follow(meetingUI.shown, key: snapshot.confirmation, now: now)
-        recordingOverlay.showMeeting(snapshot, shown: meetingUI.shown)
+        var pill = snapshot
+        if snapshot.phase == .idle, meetingUI.failure.current != nil { pill.issue = nil }
+        recordingOverlay.showMeeting(pill, shown: meetingUI.shown)
+        if snapshot.phase == .starting, meetingUI.lastPhase != .starting {
+            let models = meetingModels, mode = meetingMode
+            Task(priority: .utility) { try? await models.prepare(mode) }
+        }
+        changeMeetingFailure(.processing(snapshot.phase == .processing ? snapshot.id : nil))
         noteSystemAudio(snapshot)
         followMeetingSketches(snapshot)
         let previous = meetingUI.lastPhase
@@ -145,7 +162,37 @@ extension KoettController {
             let changed = items.map(\.id) != meetingUI.recoverable.map(\.id)
             meetingUI.recoverable = items
             if changed { rebuildMenu() }
+            if meetingUI.failure == .none,
+               let failed = items.first(where: { $0.phase == "failed" && !self.closedMeetingFailures.contains($0.id.uuidString) }) {
+                changeMeetingFailure(.failed(MeetingFailure(failed.id, in: root)))
+            }
         }
+    }
+
+    // MARK: Failure
+
+    private var closedMeetingFailures: [String] {
+        get { microphoneDefaults.stringArray(forKey: Self.closedMeetingFailuresKey) ?? [] }
+        set { microphoneDefaults.set(newValue, forKey: Self.closedMeetingFailuresKey) }
+    }
+
+    func meetingEnded(_ id: UUID, _ outcome: MeetingOutcome) {
+        closedMeetingFailures.removeAll { $0 == id.uuidString }
+        switch outcome {
+        case .transcribed: changeMeetingFailure(.transcribed(id))
+        case let .failed(reason): changeMeetingFailure(.failed(MeetingFailure(id, in: meeting.root, reason: reason)))
+        }
+    }
+
+    func closeMeetingFailure() {
+        guard let id = meetingUI.failure.current?.id else { return }
+        closedMeetingFailures.append(id.uuidString)
+        changeMeetingFailure(.closed)
+    }
+
+    private func changeMeetingFailure(_ event: MeetingFailureState.Event) {
+        meetingUI.failure.transition(event)
+        meetingFailurePanel.show(meetingUI.failure, snapshot: meeting.snapshot)
     }
 
     // MARK: Menu

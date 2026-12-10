@@ -33,6 +33,8 @@ final class KoettController: NSObject {
     )
     lazy var meeting = makeMeetingController()
     let meetingUI = MeetingUIState()
+    let meetingModels = MeetingModels()
+    let meetingFailurePanel = MeetingFailurePanel()
     var controlRequested = false
     var controlServer: LocalControlServer?
     var automaticPasteTarget: PasteTarget?

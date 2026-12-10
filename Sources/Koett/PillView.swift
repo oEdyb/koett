@@ -328,27 +328,10 @@ final class PillView: NSView {
         case .recording, .cancelled, .status, .progress:
             NSBezierPath(ovalIn: NSRect(x: 19, y: cy - 4, width: 8, height: 8)).fill()
         case .transcribing, .meetingSaving:
-            let ring = NSBezierPath(ovalIn: NSRect(x: 17, y: cy - 6, width: 12, height: 12))
-            ring.lineWidth = 2
-            palette.dim.setStroke()
-            ring.stroke()
-            let arc = NSBezierPath()
-            arc.lineWidth = 2
-            arc.lineCapStyle = .round
-            let start = -spin * 180 / .pi
-            arc.appendArc(withCenter: NSPoint(x: 23, y: cy), radius: 6, startAngle: start, endAngle: start - 92, clockwise: true)
-            (content == .meetingSaving ? palette.meeting : palette.accent).setStroke()
-            arc.stroke()
+            PillGlyph.spinner(at: cy, spin: spin, color: content == .meetingSaving ? palette.meeting : palette.accent,
+                              palette: palette)
         case .notPasted, .error:
-            path.lineWidth = 1.8
-            path.move(to: NSPoint(x: 23, y: cy + 7))
-            path.line(to: NSPoint(x: 30, y: cy - 6))
-            path.line(to: NSPoint(x: 16, y: cy - 6))
-            path.close()
-            path.move(to: NSPoint(x: 23, y: cy + 2))
-            path.line(to: NSPoint(x: 23, y: cy - 1.5))
-            path.stroke()
-            NSBezierPath(ovalIn: NSRect(x: 22, y: cy - 4.8, width: 2, height: 2)).fill()
+            PillGlyph.warning(at: cy, color: palette.accent)
         case .done, .copied, .partial, .media:
             for (index, height) in [7.0, 13.0, 19.0, 13.0, 7.0].enumerated() {
                 NSBezierPath(
@@ -515,4 +498,38 @@ final class PillView: NSView {
 extension PillContent {
     /// Audio is being captured in this row.
     var records: Bool { self == .recording || self == .meeting }
+}
+
+/// Glyphs at the left end of a pill row centred on `cy`.
+@MainActor
+enum PillGlyph {
+    static func spinner(at cy: CGFloat, spin: CGFloat, color: NSColor, palette: PillPalette) {
+        let ring = NSBezierPath(ovalIn: NSRect(x: 17, y: cy - 6, width: 12, height: 12))
+        ring.lineWidth = 2
+        palette.dim.setStroke()
+        ring.stroke()
+        let arc = NSBezierPath()
+        arc.lineWidth = 2
+        arc.lineCapStyle = .round
+        let start = -spin * 180 / .pi
+        arc.appendArc(withCenter: NSPoint(x: 23, y: cy), radius: 6, startAngle: start, endAngle: start - 92, clockwise: true)
+        color.setStroke()
+        arc.stroke()
+    }
+
+    static func warning(at cy: CGFloat, color: NSColor) {
+        color.set()
+        let path = NSBezierPath()
+        path.lineCapStyle = .round
+        path.lineJoinStyle = .round
+        path.lineWidth = 1.8
+        path.move(to: NSPoint(x: 23, y: cy + 7))
+        path.line(to: NSPoint(x: 30, y: cy - 6))
+        path.line(to: NSPoint(x: 16, y: cy - 6))
+        path.close()
+        path.move(to: NSPoint(x: 23, y: cy + 2))
+        path.line(to: NSPoint(x: 23, y: cy - 1.5))
+        path.stroke()
+        NSBezierPath(ovalIn: NSRect(x: 22, y: cy - 4.8, width: 2, height: 2)).fill()
+    }
 }
