@@ -25,7 +25,7 @@ LEGACY_LINES = {
     "src/linux/history_view.rs": 608,
     "src/linux/meeting_control.rs": 500,
     "src/linux/meeting_control/tests.rs": 560,
-    "src/linux/output.rs": 986,
+    "src/linux/output.rs": 985,
     "src/linux/recording_overlay.rs": 1732,
     "src/linux/recording_overlay/paint.rs": 475,
     "src/linux/recording_overlay/position.rs": 704,

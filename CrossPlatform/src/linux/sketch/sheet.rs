@@ -1,11 +1,12 @@
-//! Numbered contact sheet: keyframes in time order, packed into
-//! aspect-justified rows on a dark canvas, each with a small number chip that
-//! matches its `- #N (M:SS)` bullet. PNG decode/encode uses GDK textures, so no
-//! image crate is added; cairo does the drawing.
+//! Numbered contact sheet: keyframes in time order, in rows on a dark canvas as
+//! large as the caps allow and never past native size, each with a small number
+//! chip that matches its `- #N (M:SS)` bullet. PNG decode/encode uses GDK
+//! textures, so no image crate is added; cairo does the drawing.
 use gtk4::{cairo, gdk, glib, prelude::*};
 
-const LONG_EDGE: f64 = 1600.0;
-const MAX_PIXELS: f64 = 1_560_000.0;
+/// Most that Claude and Codex see without shrinking it; T3 Code re-encodes past 2000 px.
+const LONG_EDGE: f64 = 2000.0;
+const MAX_PIXELS: f64 = 3_750_000.0;
 const GUTTER: f64 = 6.0;
 const CHIP: f64 = 24.0;
 const INSET: f64 = 5.0;
@@ -113,38 +114,69 @@ pub fn crop_to_ink(
     crop(png, left, top, right - left, bottom - top)
 }
 
-/// Rows of frame indices plus each row's height, for a canvas `width` wide.
-fn layout(aspects: &[f64], width: f64) -> Vec<(Vec<usize>, f64)> {
-    let columns = (aspects.len() as f64).sqrt().ceil().max(1.0) as usize;
-    (0..aspects.len())
+/// Rows of frame indices plus each row's height.
+type Rows = Vec<(Vec<usize>, f64)>;
+
+/// Rows at most `width` wide. No tile passes its native size, and a short last
+/// row stays as tall as the row above it.
+fn layout(sizes: &[(f64, f64)], columns: usize, width: f64) -> Rows {
+    let mut above = f64::INFINITY;
+    (0..sizes.len())
         .collect::<Vec<_>>()
         .chunks(columns)
         .map(|row| {
-            let sum: f64 = row.iter().map(|index| aspects[*index]).sum();
-            let free = width - GUTTER * (row.len() as f64 + 1.0);
-            (row.to_vec(), free / sum)
+            let aspects: f64 = row
+                .iter()
+                .map(|&index| sizes[index].0 / sizes[index].1)
+                .sum();
+            let native = row
+                .iter()
+                .map(|&index| sizes[index].1)
+                .fold(f64::INFINITY, f64::min);
+            let mut height = ((width - GUTTER * (row.len() as f64 + 1.0)) / aspects).min(native);
+            if row.len() < columns {
+                height = height.min(above);
+            }
+            above = height;
+            (row.to_vec(), height)
         })
         .collect()
 }
 
-fn canvas_height(rows: &[(Vec<usize>, f64)]) -> f64 {
-    rows.iter().map(|(_, height)| height).sum::<f64>() + GUTTER * (rows.len() as f64 + 1.0)
+fn canvas_size(sizes: &[(f64, f64)], rows: &Rows) -> (f64, f64) {
+    rows.iter()
+        .fold((0.0, GUTTER), |(width, height), (row, tall)| {
+            let tiles: f64 = row
+                .iter()
+                .map(|&index| sizes[index].0 / sizes[index].1 * tall)
+                .sum();
+            let row_width = tiles + GUTTER * (row.len() as f64 + 1.0);
+            (row_width.max(width), height + tall + GUTTER)
+        })
 }
 
-/// Canvas width plus row layout fitting the long-edge and pixel caps.
-fn fit(aspects: &[f64]) -> (f64, Vec<(Vec<usize>, f64)>) {
-    let mut width = LONG_EDGE;
-    for _ in 0..4 {
-        let rows = layout(aspects, width);
-        let height = canvas_height(&rows);
-        let shrink = (LONG_EDGE / height).min((MAX_PIXELS / (width * height)).sqrt());
-        if shrink >= 0.999 {
-            return (width, rows);
+/// The layout within the caps whose most shrunken tile is shrunk the least.
+fn fit(sizes: &[(f64, f64)]) -> Rows {
+    let mut best = (0.0, Rows::new());
+    for columns in 1..=sizes.len() {
+        let mut rows = layout(sizes, columns, LONG_EDGE);
+        for _ in 0..16 {
+            let (width, height) = canvas_size(sizes, &rows);
+            let shrink = (LONG_EDGE / height).min((MAX_PIXELS / (width * height)).sqrt());
+            if shrink >= 1.0 {
+                break;
+            }
+            rows = layout(sizes, columns, width * shrink * 0.999);
         }
-        width = (width * shrink).floor();
+        let scale = rows
+            .iter()
+            .flat_map(|(row, tall)| row.iter().map(move |&index| tall / sizes[index].1))
+            .fold(f64::INFINITY, f64::min);
+        if scale > best.0 {
+            best = (scale, rows);
+        }
     }
-    let rows = layout(aspects, width);
-    (width, rows)
+    best.1
 }
 
 fn chip(context: &cairo::Context, x: f64, y: f64, number: usize) -> Result<(), cairo::Error> {
@@ -206,15 +238,14 @@ pub fn contact_sheet(frames: &[Vec<u8>]) -> Result<Vec<u8>, String> {
         .iter()
         .map(|png| decode(png))
         .collect::<Result<Vec<_>, _>>()?;
-    let aspects: Vec<f64> = images
+    let sizes: Vec<(f64, f64)> = images
         .iter()
-        .map(|image| f64::from(image.width()) / f64::from(image.height().max(1)))
+        .map(|image| (f64::from(image.width()), f64::from(image.height())))
         .collect();
-    let (width, rows) = fit(&aspects);
-    let height = canvas_height(&rows);
-    let canvas =
-        cairo::ImageSurface::create(cairo::Format::ARgb32, width as i32, height.ceil() as i32)
-            .map_err(|error| error.to_string())?;
+    let rows = fit(&sizes);
+    let (width, height) = canvas_size(&sizes, &rows);
+    let canvas = cairo::ImageSurface::create(cairo::Format::ARgb32, width as i32, height as i32)
+        .map_err(|error| error.to_string())?;
     let context = cairo::Context::new(&canvas).map_err(|error| error.to_string())?;
     let drawn = (|| -> Result<(), cairo::Error> {
         context.set_source_rgb(0.09, 0.09, 0.1);
@@ -224,7 +255,7 @@ pub fn contact_sheet(frames: &[Vec<u8>]) -> Result<Vec<u8>, String> {
             let mut x = GUTTER;
             for index in row {
                 let image = &images[*index];
-                let tile_width = aspects[*index] * row_height;
+                let tile_width = sizes[*index].0 / sizes[*index].1 * row_height;
                 context.save()?;
                 context.rectangle(x, y, tile_width, *row_height);
                 context.clip();
@@ -283,21 +314,34 @@ mod tests {
     }
 
     #[test]
-    fn layout_respects_the_long_edge_and_pixel_caps() {
-        for count in [1, 2, 3, 5, 12] {
-            let aspects = vec![16.0 / 9.0; count];
-            let (width, rows) = fit(&aspects);
-            let height = canvas_height(&rows);
-            assert!(
-                width <= LONG_EDGE && height <= LONG_EDGE + 0.5,
-                "{count}: {width}x{height}"
-            );
-            assert!(
-                width * height <= MAX_PIXELS * 1.01,
-                "{count}: {width}x{height}"
-            );
-            assert_eq!(rows.iter().map(|(row, _)| row.len()).sum::<usize>(), count);
+    fn layout_respects_the_caps_and_native_size() {
+        for size in [(1152.0, 648.0), (2560.0, 1440.0), (900.0, 1600.0)] {
+            for count in [1, 2, 3, 5, 7, 13, 20] {
+                let sizes = vec![size; count];
+                let rows = fit(&sizes);
+                let (width, height) = canvas_size(&sizes, &rows);
+                let case = format!("{count} of {size:?}: {width}x{height}");
+                assert!(width.max(height).floor() <= LONG_EDGE, "{case}");
+                assert!(width * height <= MAX_PIXELS + 1.0, "{case}");
+                assert_eq!(rows.iter().map(|(row, _)| row.len()).sum::<usize>(), count);
+                for (_, tall) in &rows {
+                    assert!(*tall <= size.1 && (tall - rows[0].1).abs() < 1.0, "{case}");
+                }
+            }
         }
+    }
+
+    #[test]
+    fn mixed_shapes_stay_within_the_caps() {
+        let sizes = [
+            (2560.0, 1440.0),
+            (648.0, 1152.0),
+            (1152.0, 648.0),
+            (2000.0, 648.0),
+            (300.0, 200.0),
+        ];
+        let (width, height) = canvas_size(&sizes, &fit(&sizes));
+        assert!(width <= LONG_EDGE && height <= LONG_EDGE && width * height <= MAX_PIXELS);
     }
 
     #[test]
@@ -308,6 +352,6 @@ mod tests {
         assert_eq!(png_size(&cropped).unwrap(), (100, 50));
         let sheet = contact_sheet(&[frame.clone(), solid(180, 320, 0.2), frame]).unwrap();
         let (width, height) = png_size(&sheet).unwrap();
-        assert!(width > 0 && width <= 1600 && height > 0 && height <= 1600);
+        assert!(width > 0 && width <= 2000 && height > 0 && height <= 2000);
     }
 }

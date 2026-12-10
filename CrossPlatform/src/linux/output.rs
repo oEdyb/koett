@@ -13,9 +13,8 @@ pub const TEXT_READ_WAIT: std::time::Duration = std::time::Duration::from_millis
 /// before Koett switches the clipboard offer to text.
 pub const AFTER_IMAGE_READ: std::time::Duration = std::time::Duration::from_millis(150);
 /// Minimum gap from the target finishing its drawing read to posting the text paste key.
-/// Contact sheets are capped at 1600 px (below T3 Code's 2000 px re-encode threshold),
-/// where T3 Code finishes image prep in <= 12 ms (<= 40 ms with thumbnailing) under heavy
-/// CPU load; 250 ms leaves comfortable headroom without stalling delivery.
+/// Contact sheets are capped at 2000 px, T3 Code's re-encode threshold, so it only reads
+/// the file header and makes a thumbnail; 250 ms leaves headroom without stalling delivery.
 pub const DRAWING_SETTLE: std::time::Duration = std::time::Duration::from_millis(250);
 /// Keep the previous bounded fallback when the target never requests PNG.
 const UNKNOWN_IMAGE_READ_WAIT: std::time::Duration = std::time::Duration::from_millis(700);

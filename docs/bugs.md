@@ -374,7 +374,7 @@ dictations. His delivery log showed 1,190–1,246 ms between image `paste_post` 
 and X11 stacked 500 ms + 1,000 ms.
 
 The 1,000 ms settle in #195 padded 4× over a 2560 px lab image (231 ms under CPU load), whereas
-Koett caps contact sheets at 1600 px on all three platforms—below T3 Code's 2000 px re-encode
+Koett caps contact sheets at 2000 px on Linux and macOS and 1600 px on Windows—not over T3 Code's 2000 px re-encode
 threshold. Measuring T3 Code's actual `imageCompression` + `arrayBuffer`/hash path on a 2 MB
 1600×900 PNG took at most 11.4 ms (39 ms with thumbnail decode) under 12-worker CPU load.
 
