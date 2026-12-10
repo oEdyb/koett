@@ -13,6 +13,9 @@ use super::{
 use crate::annotation::{TimedText, TimedWord, estimate_words};
 use crate::audio::AudioRecording;
 
+#[cfg(target_os = "linux")]
+mod keep_awake;
+
 pub const COHERE_MODEL_FILE: &str = "model.gguf";
 /// transcribe.cpp rejects audio shorter than two frame hops (320 samples / 20 ms).
 const MIN_COHERE_SAMPLES: usize = 320;
@@ -642,15 +645,14 @@ impl CohereTranscriber {
         cancelled: &std::sync::atomic::AtomicBool,
     ) -> Result<Option<TimedText>, String> {
         use std::sync::atomic::Ordering;
-        use std::sync::mpsc;
 
+        let mut rest_until = Instant::now();
         if self.vad.is_none() {
-            while !cancelled.load(Ordering::Acquire) {
-                match audio_chunks.recv_timeout(Duration::from_millis(25)) {
-                    Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                }
-            }
+            while !cancelled.load(Ordering::Acquire)
+                && self
+                    .next_chunk(&audio_chunks, cancelled, &mut rest_until)
+                    .is_some()
+            {}
             return Ok(None);
         }
 
@@ -662,16 +664,7 @@ impl CohereTranscriber {
         let mut parts = TimedText::default();
         let mut is_long = false;
 
-        loop {
-            let chunk = match audio_chunks.recv_timeout(Duration::from_millis(25)) {
-                Ok(chunk) => chunk,
-                Err(mpsc::RecvTimeoutError::Timeout) if !cancelled.load(Ordering::Acquire) => {
-                    continue;
-                }
-                Err(mpsc::RecvTimeoutError::Timeout | mpsc::RecvTimeoutError::Disconnected) => {
-                    break;
-                }
-            };
+        while let Some(chunk) = self.next_chunk(&audio_chunks, cancelled, &mut rest_until) {
             if cancelled.load(Ordering::Acquire) {
                 return Err("background transcription was cancelled".to_string());
             }
