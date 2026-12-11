@@ -82,3 +82,35 @@ pub(super) struct TranscribeWord {
     pub(super) n_tokens: c_int,
     pub(super) text: *const c_char,
 }
+
+pub(super) fn initialize_backends(library: &libloading::Library) -> Result<(), String> {
+    // SAFETY: transcribe.h declares transcribe_status transcribe_init_backends_default(void).
+    let status = unsafe {
+        let init = library
+            .get::<unsafe extern "C" fn() -> c_int>(b"transcribe_init_backends_default\0")
+            .map_err(|error| error.to_string())?;
+        init()
+    };
+    if status != TRANSCRIBE_OK {
+        return Err(format!("Cohere backend initialization failed ({status})"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn portable_runtime_registers_a_device_before_model_load() {
+        let Some(path) = std::env::var_os("KOETT_TEST_TRANSCRIBE_LIB") else {
+            return;
+        };
+        let api = super::super::load_api_from(std::path::Path::new(&path)).unwrap();
+        // SAFETY: transcribe.h declares int transcribe_device_count(void).
+        let devices = unsafe {
+            api._library
+                .get::<unsafe extern "C" fn() -> std::ffi::c_int>(b"transcribe_device_count\0")
+                .unwrap()()
+        };
+        assert!(devices > 0, "Cohere found no compute device in the package");
+    }
+}

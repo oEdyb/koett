@@ -2,7 +2,6 @@
 mod ffi;
 #[cfg(target_os = "linux")]
 use ffi::*;
-
 #[cfg(target_os = "linux")]
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
@@ -271,6 +270,7 @@ fn load_api_from(path: &Path) -> Result<TranscribeApi, String> {
                 ));
             }
         }
+        initialize_backends(&api._library)?;
         Ok(api)
     }
 }

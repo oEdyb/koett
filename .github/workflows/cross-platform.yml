@@ -488,6 +488,8 @@ jobs:
           key: model-v1-${{ matrix.runner }}-${{ hashFiles('CrossPlatform/src/model.rs', 'CrossPlatform/src/paths.rs') }}
       - name: Test
         if: ${{ !inputs.packaging_only }}
+        env:
+          KOETT_TEST_TRANSCRIBE_LIB: ${{ github.workspace }}/CrossPlatform/native-build/transcribe-runtime/lib/libtranscribe.so
         run: cargo test --locked
       - name: Lint
         if: ${{ !inputs.packaging_only }}
