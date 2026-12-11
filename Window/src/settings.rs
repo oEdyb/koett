@@ -281,14 +281,32 @@ impl Draw<'_> {
     }
 }
 
-/// What went wrong with a model, in plain words when it is a usual thing.
-fn problem(error: &str) -> String {
-    if error.contains("No space left") {
-        "Your disk is full".into()
-    } else if error.starts_with("could not download") || error.starts_with("could not read the model download") {
-        "The download failed. Check your internet".into()
+/// What went wrong with a model, in a few plain words. The engine's own message
+/// can hold private paths and runs long, so it stays in the CLI and logs.
+fn problem(error: &str) -> &'static str {
+    let lower = error.to_lowercase();
+    let has = |all: &[&str]| all.iter().any(|x| lower.contains(x));
+    if has(&[
+        "no space left",
+        "not enough space",
+        "disk full",
+        "(os error 28)",
+    ]) {
+        "Your disk is full"
+    } else if has(&[
+        "permission denied",
+        "access is denied",
+        "read-only file system",
+        "(os error 13)",
+        "(os error 30)",
+    ]) {
+        "Koett can't save models here. Check folder permissions"
+    } else if error.starts_with("could not download")
+        || error.starts_with("could not read the model download")
+    {
+        "The download failed. Check your internet"
     } else {
-        error.into()
+        "The download failed. Try again"
     }
 }
 
@@ -296,4 +314,27 @@ fn problem(error: &str) -> String {
 fn size(bytes: f64) -> String {
     let mb = bytes / 1e6;
     if mb < 1000.0 { format!("{mb:.0} MB") } else { format!("{:.1} GB", mb / 1000.0) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::problem;
+
+    #[test]
+    fn model_errors_are_short_and_never_show_paths() {
+        let long = format!("could not create model install folder /home/someone/{}/models: Permission denied (os error 13)", "long-directory-for-a-model-download/".repeat(4));
+        let cases = [
+            (long.as_str(), "Koett can't save models here. Check folder permissions"),
+            ("could not create model install folder C:\\Users\\a\\Koett: Access is denied. (os error 5)", "Koett can't save models here. Check folder permissions"),
+            ("could not write /a/b: No space left on device (os error 28)", "Your disk is full"),
+            ("could not download the Koett speech model: io: dns", "The download failed. Check your internet"),
+            ("could not read the model download: connection reset", "The download failed. Check your internet"),
+            ("checksum mismatch for /home/someone/.local/share/koett/models/x.tar", "The download failed. Try again"),
+        ];
+        for (error, want) in cases {
+            let shown = problem(error);
+            assert_eq!(shown, want, "{error}");
+            assert!(!shown.contains('/') && !shown.contains('\\') && shown.len() <= 60, "{shown}");
+        }
+    }
 }
