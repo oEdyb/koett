@@ -21,6 +21,7 @@ from build_asr_native import (
     download_archive,
     native_options,
     prepare_context_header,
+    stamp_windows_context,
     remove_disabled_tts_stubs,
     shared_context_compiled,
     stage_libraries,
@@ -177,6 +178,33 @@ class AsrBuildTests(unittest.TestCase):
         self.assertNotIn('-A', command)
         self.assertIn(f'-DCMAKE_TOOLCHAIN_FILE={Path("private-toolchain.cmake").resolve()}', command)
         self.assertIn('-DSHERPA_ONNX_ENABLE_TTS=OFF', command)
+
+    def test_windows_context_stamp_proves_the_pinned_header_survived_optimization(self):
+        from shared_context_patch import PATCHED_SHA256, apply_shared_context
+        target = 'x86_64-pc-windows-msvc'
+        name = 'offline-recognizer-transducer-nemo-impl.h'
+        original = (Path(__file__).parent / 'fixtures' / name).read_text()
+        with tempfile.TemporaryDirectory() as directory:
+            header = Path(directory) / name
+            unit = header.with_name('offline-recognizer-impl.cc')
+            unit.write_text(f'#include "sherpa-onnx/csrc/{name}"\n')
+            header.write_text(original)
+            with self.assertRaisesRegex(ValueError, 'checksum'):
+                stamp_windows_context(header)
+            header.write_bytes(apply_shared_context(original).encode())
+            stamp_windows_context(header)
+            stamped = unit.read_bytes()
+            stamp_windows_context(header)
+            self.assertEqual(stamped, unit.read_bytes())
+            self.assertIn(f'#pragma detect_mismatch("KoettNeMoSHA256", "{PATCHED_SHA256}")'.encode(), stamped)
+            unit.write_text('// missing include')
+            with self.assertRaisesRegex(ValueError, 'include'):
+                stamp_windows_context(header)
+        directive = f' /FAILIFMISMATCH:"KoettNeMoSHA256={PATCHED_SHA256}"'.encode()
+        self.assertTrue(shared_context_compiled(directive, target))
+        self.assertFalse(shared_context_compiled(directive, 'x86_64-unknown-linux-gnu'))
+        self.assertFalse(shared_context_compiled(directive[:-8], target))
+        self.assertFalse(shared_context_compiled(directive.replace(PATCHED_SHA256.encode(), b'0' * 64), target))
 
     def test_context_proof_accepts_exact_clang_x64_constants_not_partial_markers(self):
         target = 'x86_64-pc-windows-msvc'

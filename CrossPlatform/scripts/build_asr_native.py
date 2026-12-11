@@ -157,7 +157,23 @@ def prepare_context_header(archive, context):
         context.write_bytes(patched)
 
 
-def prepare_source(root):
+def stamp_windows_context(header):
+    # MSVC can fold the decoder name into instructions. Bind a COFF linker
+    # directive to the translation unit that includes the verified header.
+    digest = sha256(header)
+    if digest != PATCHED_SHA256:
+        raise ValueError('unexpected NeMo header checksum')
+    unit = header.with_name('offline-recognizer-impl.cc')
+    source = unit.read_bytes()
+    include = f'#include "sherpa-onnx/csrc/{header.name}"'.encode()
+    if source.splitlines().count(include) != 1:
+        raise ValueError('expected one NeMo header include in the recognizer')
+    stamp = f'#pragma detect_mismatch("KoettNeMoSHA256", "{digest}")'.encode()
+    if stamp not in source.splitlines():
+        unit.write_bytes(source.replace(include, include + b'\n' + stamp, 1))
+
+
+def prepare_source(root, target):
     archive = root / "source.tar.gz"
     if not archive.exists():
         temporary = archive.with_suffix(".download")
@@ -184,6 +200,8 @@ def prepare_source(root):
     api.write_text(remove_disabled_tts_stubs(original.read_text()))
     context = source / 'sherpa-onnx/csrc/offline-recognizer-transducer-nemo-impl.h'
     prepare_context_header(archive, context)
+    if target == 'x86_64-pc-windows-msvc':
+        stamp_windows_context(context)
     return source
 
 
@@ -231,6 +249,8 @@ def shared_context_compiled(contents, target):
         return True
     if target != 'x86_64-pc-windows-msvc':
         return False
+    if f'KoettNeMoSHA256={PATCHED_SHA256}'.encode() in contents:
+        return True
     # clang-cl folds the exact 13-byte comparison into two overlapping x64
     # movabs constants instead of emitting a string. Keep requiring both halves
     # in the same short instruction sequence; the source checksum is separate.
@@ -261,7 +281,7 @@ def main():
         parser.error("a cross target requires --toolchain")
     root = args.root.resolve()
     root.mkdir(parents=True, exist_ok=True)
-    source = prepare_source(root)
+    source = prepare_source(root, target)
     build = root / "build"
     configure_with_download_retries(configure_command(source, build, target, args.generator, args.toolchain))
     subprocess.run(["cmake", "--build", str(build), "--target", "sherpa-onnx-c-api",
