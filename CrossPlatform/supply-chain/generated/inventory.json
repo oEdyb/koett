@@ -268,6 +268,46 @@
       "version": "3.12"
     },
     {
+      "assets": [
+        {
+          "bytes": 2790,
+          "path": "Sources/Koett/CohereTranscriber.swift",
+          "sha256": "b7d664684a9e6d9308b924dd22c555612a523b3e7ce9759e789c2383b250548b"
+        }
+      ],
+      "group": "model",
+      "license": {
+        "expression": "Apache-2.0"
+      },
+      "license_files": [],
+      "name": "FluidInference/cohere-transcribe-2.0-coreml",
+      "notice_state": "external-download",
+      "sbom_ref": "pkg:huggingface/FluidInference/cohere-transcribe-2.0-coreml@3e9a4f2e3a86282173b26554533434beae79d29e",
+      "source_url": "https://huggingface.co/FluidInference/cohere-transcribe-2.0-coreml/tree/3e9a4f2e3a86282173b26554533434beae79d29e",
+      "type": "machine-learning-model",
+      "version": "3e9a4f2e3a86282173b26554533434beae79d29e"
+    },
+    {
+      "assets": [
+        {
+          "bytes": 2790,
+          "path": "Sources/Koett/CohereTranscriber.swift",
+          "sha256": "b7d664684a9e6d9308b924dd22c555612a523b3e7ce9759e789c2383b250548b"
+        }
+      ],
+      "group": "model",
+      "license": {
+        "expression": "Apache-2.0"
+      },
+      "license_files": [],
+      "name": "FluidInference/cohere-transcribe-2.0-nano-coreml",
+      "notice_state": "external-download",
+      "sbom_ref": "pkg:huggingface/FluidInference/cohere-transcribe-2.0-nano-coreml@e662d2c9cf781c4a6303f023d99999e8acfcbe87",
+      "source_url": "https://huggingface.co/FluidInference/cohere-transcribe-2.0-nano-coreml/tree/e662d2c9cf781c4a6303f023d99999e8acfcbe87",
+      "type": "machine-learning-model",
+      "version": "e662d2c9cf781c4a6303f023d99999e8acfcbe87"
+    },
+    {
       "assets": [],
       "group": "model",
       "license": {
@@ -295,6 +335,52 @@
       "source_url": "https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v2-coreml/tree/ee09c569f73759e6d44c9bd16766f477b2b36d39",
       "type": "machine-learning-model",
       "version": "ee09c569f73759e6d44c9bd16766f477b2b36d39"
+    },
+    {
+      "assets": [
+        {
+          "bytes": 4926,
+          "path": "Sources/MeetingASRProtocol/Resources/Models.tsv",
+          "sha256": "9ec6dcf0f9d20ea6837567338acb2af889d871013ccea529f93d0041ab99871c"
+        }
+      ],
+      "group": "model",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "6d2863812d7410322bb7d8647a5c7260761300fa946714c9ed66d22bb30bcb19"
+        }
+      ],
+      "license": {
+        "expression": "Apache-2.0"
+      },
+      "license_files": [],
+      "name": "KB-Whisper large Q5_0",
+      "notice_state": "external-download",
+      "sbom_ref": "pkg:huggingface/KBLab/kb-whisper-large@d5d5984b4d8f7c4847a8ea203f1976285fb28300",
+      "source_url": "https://huggingface.co/KBLab/kb-whisper-large/tree/d5d5984b4d8f7c4847a8ea203f1976285fb28300",
+      "type": "machine-learning-model",
+      "version": "d5d5984b4d8f7c4847a8ea203f1976285fb28300"
+    },
+    {
+      "assets": [
+        {
+          "bytes": 4926,
+          "path": "Sources/MeetingASRProtocol/Resources/Models.tsv",
+          "sha256": "9ec6dcf0f9d20ea6837567338acb2af889d871013ccea529f93d0041ab99871c"
+        }
+      ],
+      "group": "model",
+      "license": {
+        "expression": "CC-BY-4.0"
+      },
+      "license_files": [],
+      "name": "Parakeet v3 INT8 Core ML",
+      "notice_state": "external-download",
+      "sbom_ref": "pkg:huggingface/FluidInference/parakeet-tdt-0.6b-v3-coreml@7dd20fe6b1797d35f5e3307e8b1732d9a178edfe",
+      "source_url": "https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v3-coreml/tree/7dd20fe6b1797d35f5e3307e8b1732d9a178edfe",
+      "type": "machine-learning-model",
+      "version": "7dd20fe6b1797d35f5e3307e8b1732d9a178edfe"
     },
     {
       "assets": [],
@@ -342,6 +428,58 @@
       "source_url": "https://github.com/snakers4/silero-vad",
       "type": "machine-learning-model",
       "version": "sha256-9e2449e10874"
+    },
+    {
+      "assets": [
+        {
+          "bytes": 4926,
+          "path": "Sources/MeetingASRProtocol/Resources/Models.tsv",
+          "sha256": "9ec6dcf0f9d20ea6837567338acb2af889d871013ccea529f93d0041ab99871c"
+        }
+      ],
+      "group": "model",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987"
+        }
+      ],
+      "license": {
+        "expression": "MIT"
+      },
+      "license_files": [],
+      "name": "Silero VAD 6.2.0",
+      "notice_state": "external-download",
+      "sbom_ref": "pkg:huggingface/ggml-org/whisper-vad@9ffd54a1e1ee413ddf265af9913beaf518d1639b",
+      "source_url": "https://huggingface.co/ggml-org/whisper-vad/tree/9ffd54a1e1ee413ddf265af9913beaf518d1639b",
+      "type": "machine-learning-model",
+      "version": "9ffd54a1e1ee413ddf265af9913beaf518d1639b"
+    },
+    {
+      "assets": [
+        {
+          "bytes": 4926,
+          "path": "Sources/MeetingASRProtocol/Resources/Models.tsv",
+          "sha256": "9ec6dcf0f9d20ea6837567338acb2af889d871013ccea529f93d0041ab99871c"
+        }
+      ],
+      "group": "model",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"
+        }
+      ],
+      "license": {
+        "expression": "MIT"
+      },
+      "license_files": [],
+      "name": "Whisper large-v3-turbo Q5_0",
+      "notice_state": "external-download",
+      "sbom_ref": "pkg:huggingface/ggerganov/whisper.cpp@5359861c739e955e79d9a303bcbc70fb988958b1",
+      "source_url": "https://huggingface.co/ggerganov/whisper.cpp/tree/5359861c739e955e79d9a303bcbc70fb988958b1",
+      "type": "machine-learning-model",
+      "version": "5359861c739e955e79d9a303bcbc70fb988958b1"
     },
     {
       "assets": [
@@ -526,7 +664,7 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "76d0ee9a32b1ee2193231299180ca9bc4fc7e98794e771b3d55d66498352d85f"
+          "content": "fdfebc5ce0938624435aa217d5425394f0b946cc0dd47bd01b66917e671be851"
         }
       ],
       "license": {
@@ -535,10 +673,10 @@
       "license_files": [],
       "name": "NemoTextProcessing.xcframework",
       "notice_state": "missing",
-      "sbom_ref": "pkg:github/FluidInference/text-processing-rs@v0.3.0",
-      "source_url": "https://github.com/FluidInference/text-processing-rs/releases/tag/v0.3.0",
+      "sbom_ref": "pkg:github/FluidInference/text-processing-rs@v0.3.4",
+      "source_url": "https://github.com/FluidInference/text-processing-rs/releases/tag/v0.3.4",
       "type": "library",
-      "version": "0.3.0"
+      "version": "0.3.4"
     },
     {
       "assets": [],
@@ -605,10 +743,10 @@
       "license_files": [],
       "name": "fastcluster",
       "notice_state": "missing",
-      "sbom_ref": "koett:native:fastcluster@FluidAudio-0.15.6",
-      "source_url": "https://github.com/FluidInference/FluidAudio/tree/4dbf4f9f9a5ff3a53ade848d7ba4e3df13db859b/Sources/FastClusterWrapper",
+      "sbom_ref": "koett:native:fastcluster@FluidAudio-0.18.6",
+      "source_url": "https://github.com/FluidInference/FluidAudio/tree/c95fd7a2b744a70d6c58631093d5b6f8eabc81cd/Sources/FastClusterWrapper",
       "type": "library",
-      "version": "FluidAudio-0.15.6"
+      "version": "FluidAudio-0.18.6"
     },
     {
       "assets": [],
@@ -629,7 +767,7 @@
       "source_url": "https://github.com/k2-fsa/kaldi-decoder/tree/v0.3.0",
       "status": "asr-only-source-build-candidate",
       "type": "library",
-      "version": "0.3.0"
+      "version": "0.3.4"
     },
     {
       "assets": [],
@@ -756,6 +894,48 @@
       "status": "linux-portable-cpu-runtime",
       "type": "library",
       "version": "0.6.0"
+    },
+    {
+      "assets": [
+        {
+          "bytes": 714,
+          "path": "Sources/MeetingASRWorker/Native/CMakeLists.txt",
+          "sha256": "1716f90b8a617f2a424cce4f830f622ef585e4aefc3385c912b5b418b39e791d"
+        },
+        {
+          "bytes": 4107,
+          "path": "Sources/MeetingASRWorker/Native/bridge.c",
+          "sha256": "e524a404dd565e39fd5a74be18ab8c980d65430fb253c8d337e2571e7f8a74d1"
+        },
+        {
+          "bytes": 1060,
+          "path": "scripts/build-meeting-whisper.sh",
+          "sha256": "7ed044f1e36ddc6487437ed5b79f4fedca5b0ff8b2907f9267d9d1dcf1e3ad5c"
+        }
+      ],
+      "group": "native-library",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "4d46e659151f31535b3947e322a58b0c604d3cbe93dfb284294e989a19d25ad7"
+        }
+      ],
+      "license": {
+        "expression": "MIT"
+      },
+      "license_files": [
+        {
+          "bytes": 1078,
+          "path": "Sources/MeetingASRWorker/Native/Notices/whisper.cpp-LICENSE.txt",
+          "sha256": "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d"
+        }
+      ],
+      "name": "whisper.cpp",
+      "notice_state": "bundled",
+      "sbom_ref": "pkg:github/ggml-org/whisper.cpp@96ec4d9823e9d0211944172da35f9f29134af990",
+      "source_url": "https://github.com/ggml-org/whisper.cpp/releases/tag/v1.9.6",
+      "type": "library",
+      "version": "1.9.6"
     },
     {
       "bundled_license_files": [
@@ -22091,10 +22271,10 @@
       "license_files": [],
       "name": "FluidAudio",
       "notice_state": "missing",
-      "sbom_ref": "pkg:github/FluidInference/FluidAudio@4dbf4f9f9a5ff3a53ade848d7ba4e3df13db859b",
-      "source_url": "https://github.com/FluidInference/FluidAudio/tree/4dbf4f9f9a5ff3a53ade848d7ba4e3df13db859b",
+      "sbom_ref": "pkg:github/FluidInference/FluidAudio@c95fd7a2b744a70d6c58631093d5b6f8eabc81cd",
+      "source_url": "https://github.com/FluidInference/FluidAudio/tree/c95fd7a2b744a70d6c58631093d5b6f8eabc81cd",
       "type": "library",
-      "version": "0.15.6"
+      "version": "0.18.6"
     },
     {
       "assets": [],
@@ -22115,6 +22295,26 @@
       "source_url": "https://github.com/sparkle-project/Sparkle/tree/ab7d71291238df6e0492143b120c9b696a35f603",
       "type": "library",
       "version": "2.10.1"
+    },
+    {
+      "assets": [],
+      "group": "swift-package",
+      "license": {
+        "expression": "MIT"
+      },
+      "license_files": [
+        {
+          "bytes": 1076,
+          "path": "Packaging/Notices/cohere-metal-LICENSE.txt",
+          "sha256": "d27edd79177b1a5886e4c99e7ff87225fd38931bc0a1336f79c0e47d6026dd26"
+        }
+      ],
+      "name": "cohere-metal",
+      "notice_state": "bundled",
+      "sbom_ref": "pkg:github/BradleyFarquharson/cohere-metal@03ee5b8c0597c8bd414875944ddacbac96985d58",
+      "source_url": "https://github.com/BradleyFarquharson/cohere-metal/tree/03ee5b8c0597c8bd414875944ddacbac96985d58",
+      "type": "library",
+      "version": "03ee5b8c0597c8bd414875944ddacbac96985d58"
     }
   ],
   "dependency_edges": [
@@ -22148,7 +22348,7 @@
     },
     {
       "dependsOn": [],
-      "ref": "koett:native:fastcluster@FluidAudio-0.15.6"
+      "ref": "koett:native:fastcluster@FluidAudio-0.18.6"
     },
     {
       "dependsOn": [
@@ -23867,7 +24067,7 @@
         "koett:model:sherpa-onnx-nemo-parakeet-tdt-ctc-110m-int8@17f945007b52ccd8b7200ffc7c5652e9e8e961dfdf479cefcabd06cf5703630b",
         "koett:model:sherpa-onnx-nemotron-speech-streaming-en-0.6b-560ms-int8-2026-04-25@78e2b79fcf7271553a74402a76b771b09ea40117a39566a79f52235b23db6358",
         "koett:model:silero-vad@9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",
-        "koett:native:fastcluster@FluidAudio-0.15.6",
+        "koett:native:fastcluster@FluidAudio-0.18.6",
         "pkg:cargo/arboard@3.6.1",
         "pkg:cargo/ashpd@0.13.13",
         "pkg:cargo/base64@0.23.1",
@@ -23907,10 +24107,12 @@
         "pkg:cargo/x11rb@0.13.2",
         "pkg:cargo/xkeysym@0.2.1",
         "pkg:generic/familjen-grotesk@2.002",
-        "pkg:github/FluidInference/FluidAudio@4dbf4f9f9a5ff3a53ade848d7ba4e3df13db859b",
-        "pkg:github/FluidInference/text-processing-rs@v0.3.0",
+        "pkg:github/BradleyFarquharson/cohere-metal@03ee5b8c0597c8bd414875944ddacbac96985d58",
+        "pkg:github/FluidInference/FluidAudio@c95fd7a2b744a70d6c58631093d5b6f8eabc81cd",
+        "pkg:github/FluidInference/text-processing-rs@v0.3.4",
         "pkg:github/NSIS-Dev/nsis@v312",
         "pkg:github/csukuangfj/kaldi-native-fbank@v1.22.3",
+        "pkg:github/ggml-org/whisper.cpp@96ec4d9823e9d0211944172da35f9f29134af990",
         "pkg:github/handy-computer/transcribe.cpp@fcdf11ce393741db1bf7a84c9d3b6d74c6684866",
         "pkg:github/k2-fsa/kaldi-decoder@v0.3.0",
         "pkg:github/k2-fsa/kaldifst@v1.8.0",
@@ -23919,8 +24121,14 @@
         "pkg:github/microsoft/onnxruntime@v1.27.1",
         "pkg:github/pkufool/simple-sentencepiece@v0.7",
         "pkg:github/sparkle-project/Sparkle@ab7d71291238df6e0492143b120c9b696a35f603",
+        "pkg:huggingface/FluidInference/cohere-transcribe-2.0-coreml@3e9a4f2e3a86282173b26554533434beae79d29e",
+        "pkg:huggingface/FluidInference/cohere-transcribe-2.0-nano-coreml@e662d2c9cf781c4a6303f023d99999e8acfcbe87",
         "pkg:huggingface/FluidInference/nemotron-speech-streaming-en-0.6b-coreml@e673531caa6d25ab7baf5a8c14c9b99ba1551838",
         "pkg:huggingface/FluidInference/parakeet-tdt-0.6b-v2-coreml@ee09c569f73759e6d44c9bd16766f477b2b36d39",
+        "pkg:huggingface/FluidInference/parakeet-tdt-0.6b-v3-coreml@7dd20fe6b1797d35f5e3307e8b1732d9a178edfe",
+        "pkg:huggingface/KBLab/kb-whisper-large@d5d5984b4d8f7c4847a8ea203f1976285fb28300",
+        "pkg:huggingface/ggerganov/whisper.cpp@5359861c739e955e79d9a303bcbc70fb988958b1",
+        "pkg:huggingface/ggml-org/whisper-vad@9ffd54a1e1ee413ddf265af9913beaf518d1639b",
         "pkg:huggingface/superwhisper/s1-mini-GGUF@ee2c0f56e56345f475749a44ff2893e21c3cb292",
         "pkg:npm/dompurify@3.4.14",
         "pkg:npm/highlight.js@11.12.0",
@@ -27312,11 +27520,15 @@
     },
     {
       "dependsOn": [],
-      "ref": "pkg:github/FluidInference/FluidAudio@4dbf4f9f9a5ff3a53ade848d7ba4e3df13db859b"
+      "ref": "pkg:github/BradleyFarquharson/cohere-metal@03ee5b8c0597c8bd414875944ddacbac96985d58"
     },
     {
       "dependsOn": [],
-      "ref": "pkg:github/FluidInference/text-processing-rs@v0.3.0"
+      "ref": "pkg:github/FluidInference/FluidAudio@c95fd7a2b744a70d6c58631093d5b6f8eabc81cd"
+    },
+    {
+      "dependsOn": [],
+      "ref": "pkg:github/FluidInference/text-processing-rs@v0.3.4"
     },
     {
       "dependsOn": [],
@@ -27325,6 +27537,10 @@
     {
       "dependsOn": [],
       "ref": "pkg:github/csukuangfj/kaldi-native-fbank@v1.22.3"
+    },
+    {
+      "dependsOn": [],
+      "ref": "pkg:github/ggml-org/whisper.cpp@96ec4d9823e9d0211944172da35f9f29134af990"
     },
     {
       "dependsOn": [],
@@ -27360,11 +27576,35 @@
     },
     {
       "dependsOn": [],
+      "ref": "pkg:huggingface/FluidInference/cohere-transcribe-2.0-coreml@3e9a4f2e3a86282173b26554533434beae79d29e"
+    },
+    {
+      "dependsOn": [],
+      "ref": "pkg:huggingface/FluidInference/cohere-transcribe-2.0-nano-coreml@e662d2c9cf781c4a6303f023d99999e8acfcbe87"
+    },
+    {
+      "dependsOn": [],
       "ref": "pkg:huggingface/FluidInference/nemotron-speech-streaming-en-0.6b-coreml@e673531caa6d25ab7baf5a8c14c9b99ba1551838"
     },
     {
       "dependsOn": [],
       "ref": "pkg:huggingface/FluidInference/parakeet-tdt-0.6b-v2-coreml@ee09c569f73759e6d44c9bd16766f477b2b36d39"
+    },
+    {
+      "dependsOn": [],
+      "ref": "pkg:huggingface/FluidInference/parakeet-tdt-0.6b-v3-coreml@7dd20fe6b1797d35f5e3307e8b1732d9a178edfe"
+    },
+    {
+      "dependsOn": [],
+      "ref": "pkg:huggingface/KBLab/kb-whisper-large@d5d5984b4d8f7c4847a8ea203f1976285fb28300"
+    },
+    {
+      "dependsOn": [],
+      "ref": "pkg:huggingface/ggerganov/whisper.cpp@5359861c739e955e79d9a303bcbc70fb988958b1"
+    },
+    {
+      "dependsOn": [],
+      "ref": "pkg:huggingface/ggml-org/whisper-vad@9ffd54a1e1ee413ddf265af9913beaf518d1639b"
     },
     {
       "dependsOn": [],
@@ -27424,9 +27664,9 @@
       "sha256": "c654032d61ae8b3370914ac8f3c4434961306823b9da808dc6a28bd658fd0fe3"
     },
     {
-      "bytes": 23414,
+      "bytes": 29622,
       "path": "CrossPlatform/supply-chain/inventory-policy.json",
-      "sha256": "4240494c3fa200e2d6e3dc0e002edd8309b6471ff803e17e3d0d2f246d303fb7"
+      "sha256": "4bb8cf7a9db507692b9f6408e3d735b62b09e8912690f51a712b641ac49144d4"
     },
     {
       "bytes": 2501,
@@ -27444,14 +27684,14 @@
       "sha256": "f028e12a0eeb0a1c79810acff539785849a8513c6c7c478eddbcb95401168fec"
     },
     {
-      "bytes": 663,
+      "bytes": 912,
       "path": "Package.resolved",
-      "sha256": "6c0254b77538372e8846c8f818da1aabb35e18f7aa7b6afecdcb4508f7ab8f02"
+      "sha256": "d1febe93b5cbaf9083829c309a5969fc7c6f48b9e4931bf8d63cd5b36a2d60d9"
     },
     {
-      "bytes": 2602,
+      "bytes": 3278,
       "path": "Package.swift",
-      "sha256": "7934377fa9e9539854f30cffb39a75e1a4053bf9c9080619daef1197af338be4"
+      "sha256": "01a26da8fa04d2d6acd7f29aea47f8f8068a0cfc6109e0a8a9dc9b4f9f211f6e"
     },
     {
       "bytes": 458,
@@ -29959,11 +30199,11 @@
   "summary": {
     "blocked_control_components": 0,
     "bundled_javascript": 4,
-    "components": 670,
-    "models": 10,
-    "native_libraries": 10,
-    "notice_gaps": 35,
+    "components": 678,
+    "models": 16,
+    "native_libraries": 11,
+    "notice_gaps": 41,
     "rust_packages": 642,
-    "swift_packages": 2
+    "swift_packages": 3
   }
 }

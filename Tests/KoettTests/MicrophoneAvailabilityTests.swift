@@ -245,7 +245,7 @@ private final class Fixture {
     private let suite: String
 
     init(uid: String?, devices: @escaping @MainActor () throws -> [MicrophoneDevice], defaultID: @escaping @MainActor () throws -> AudioDeviceID,
-         engine: SpeechEngine = .parakeet) throws {
+         engine: SpeechEngine = .cohereTranscribe2Nano) throws {
         suite = "koett-available-mic-\(UUID())"
         defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defaults.set(uid, forKey: MicrophoneSelection.defaultsKey)

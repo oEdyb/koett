@@ -1,5 +1,4 @@
 import AppKit
-import FluidAudio
 import Foundation
 import ScreenCaptureKit
 
@@ -52,7 +51,7 @@ extension KoettController {
                 try await ScreenContextCapture.captureJPEG(displayID: displayID)
             }
             state = .assistantRecording
-            recordingOverlay.start(recorder: newRecorder)
+            recordingOverlay.start(recorder: newRecorder, task: .ask)
             assistantPanel.showListening(on: displayID)
             play(startSound)
             rebuildMenu()
@@ -124,7 +123,8 @@ extension KoettController {
         do {
             try await AssistantQuestionPipeline.run(
                 transcribe: {
-                    return try await DictationTranscriber.transcribe(url, using: self.manager, detector: self.speechDetector).text
+                    let result = try await self.transcribeAudio(url, for: .ask)
+                    return self.applyCohereSpelling(to: result.text)
                 },
                 transcriptionFailed: {
                     shouldCleanup = false
@@ -133,7 +133,7 @@ extension KoettController {
                 preserveQuestion: { question in
                     let outcome = self.persistTranscript(
                         question,
-                        model: "\(self.speechEngine == .nemotron ? SpeechEngine.parakeet.displayName : self.speechEngine.displayName) (Koett Ask)"
+                        model: "\(self.speechEngine.offlineEngine.displayName) (Koett Ask)"
                     )
                     self.assistantPanel.showStorageWarning(outcome.warning)
                 },

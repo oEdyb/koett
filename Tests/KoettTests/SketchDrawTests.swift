@@ -285,17 +285,22 @@ final class SketchDrawTests: XCTestCase {
     }
 
     func testContactSheetRespectsTheCaps() throws {
-        for count in [1, 2, 3, 5, 12] {
-            let aspects = Array(repeating: 16.0 / 9.0, count: count)
-            let (width, rows) = SketchSheet.fit(aspects)
-            let height = SketchSheet.canvasHeight(rows)
-            XCTAssertLessThanOrEqual(width, SketchSheet.longEdge)
-            XCTAssertLessThanOrEqual(height, SketchSheet.longEdge + 0.5)
-            XCTAssertLessThanOrEqual(width * height, SketchSheet.maxPixels * 1.01)
-            XCTAssertEqual(rows.reduce(0) { $0 + $1.indices.count }, count)
+        for size in [CGSize(width: 1152, height: 648), CGSize(width: 2560, height: 1440), CGSize(width: 900, height: 1600)] {
+            for count in [1, 2, 3, 5, 7, 13, 20] {
+                let sizes = Array(repeating: size, count: count)
+                let rows = SketchSheet.fit(sizes)
+                let (width, height) = SketchSheet.canvasSize(sizes, rows)
+                XCTAssertLessThanOrEqual(max(width, height).rounded(.down), SketchSheet.longEdge)
+                XCTAssertLessThanOrEqual(width * height, SketchSheet.maxPixels + 1)
+                XCTAssertEqual(rows.reduce(0) { $0 + $1.indices.count }, count)
+                for row in rows {
+                    XCTAssertLessThanOrEqual(row.height, size.height)
+                    XCTAssertEqual(row.height, rows[0].height, accuracy: 1)
+                }
+            }
         }
         let sheet = try XCTUnwrap(SketchSheet.contactSheet([solid(320, 180, 0.8), solid(180, 320, 0.2), solid(320, 180, 0.8)]))
-        XCTAssertLessThanOrEqual(max(sheet.width, sheet.height), 1600)
+        XCTAssertLessThanOrEqual(max(sheet.width, sheet.height), 2000)
         XCTAssertNotNil(SketchSheet.png(sheet))
     }
 

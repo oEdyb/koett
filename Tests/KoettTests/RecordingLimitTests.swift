@@ -36,7 +36,7 @@ final class RecordingLimitTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
         defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: root) }
-        let controller = try KoettController(defaults: defaults, speechEngine: .parakeet,
+        let controller = try KoettController(defaults: defaults, speechEngine: .cohereTranscribe2Nano,
             transcriptPersistence: TranscriptPersistence(
                 history: TranscriptStore(fileURL: root.appendingPathComponent("history.md")),
                 recovery: FailedTranscriptStore(directoryURL: root.appendingPathComponent("recovery"))),

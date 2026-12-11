@@ -81,7 +81,7 @@ final class LocalControlTests: XCTestCase {
         let suite = "koett-control-\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let controller = try KoettController(defaults: defaults, speechEngine: .parakeet,
+        let controller = try KoettController(defaults: defaults, speechEngine: .cohereTranscribe2Nano,
             transcriptPersistence: TranscriptPersistence(
                 history: TranscriptStore(fileURL: root.appendingPathComponent("history.md")),
                 recovery: FailedTranscriptStore(directoryURL: root.appendingPathComponent("recovery"))))

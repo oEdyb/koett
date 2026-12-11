@@ -64,6 +64,26 @@ final class DictationTranscriberTests: XCTestCase {
         }
     }
 
+    func testCohereShortClipsUseEnglishAndLongerClipsDetectLanguage() {
+        XCTAssertEqual(CohereTranscriber.language(for: 1), .english)
+        XCTAssertEqual(CohereTranscriber.language(for: 3.999), .english)
+        XCTAssertNil(CohereTranscriber.language(for: 4))
+    }
+
+    @MainActor
+    func testCohereTranscribesLocalEnglishAudio() async throws {
+        guard let path = ProcessInfo.processInfo.environment["KOETT_COHERE_TEST_AUDIO"] else {
+            throw XCTSkip("Set KOETT_COHERE_TEST_AUDIO to the FluidAudio Quilter fixture.")
+        }
+        let url = URL(fileURLWithPath: path)
+        CohereTranscriber.configureModelRevisions()
+        let cohere = try await CohereTranscriber.load(.transcribe2Nano)
+        try await cohere.warmUp()
+        let result = try await cohere.transcribe(url, mode: .clean)
+        XCTAssertTrue(result.text.localizedCaseInsensitiveContains("we are glad to welcome his gospel"), result.text)
+        XCTAssertGreaterThan(result.duration, 4)
+    }
+
     private func temporaryURL() -> URL {
         FileManager.default.temporaryDirectory.appendingPathComponent("koett-buffer-test-\(UUID()).wav")
     }

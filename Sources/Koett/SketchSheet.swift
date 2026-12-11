@@ -7,8 +7,9 @@ import UniformTypeIdentifiers
 /// Core Graphics port of Linux `sketch/sheet.rs`: ink on a screen still, a
 /// crop around it, and one numbered contact sheet with the same constants.
 enum SketchSheet {
-    static let longEdge: Double = 1600
-    static let maxPixels: Double = 1_560_000
+    /// Most that Claude and Codex see without shrinking it; T3 Code re-encodes past 2000 px.
+    static let longEdge: Double = 2000
+    static let maxPixels: Double = 3_750_000
     static let gutter: Double = 6
     static let chip: Double = 24
     static let inset: Double = 5
@@ -93,40 +94,54 @@ enum SketchSheet {
 
     typealias Row = (indices: [Int], height: Double)
 
-    static func layout(_ aspects: [Double], width: Double) -> [Row] {
-        let columns = max(Int(Double(aspects.count).squareRoot().rounded(.up)), 1)
-        return stride(from: 0, to: aspects.count, by: columns).map { start in
-            let row = Array(start..<min(start + columns, aspects.count))
-            let sum = row.reduce(0) { $0 + aspects[$1] }
-            let free = width - gutter * (Double(row.count) + 1)
-            return (row, free / sum)
+    static func aspect(_ size: CGSize) -> Double { Double(size.width / size.height) }
+
+    /// Rows at most `width` wide. No tile passes its native size, and a short last
+    /// row stays as tall as the row above it.
+    static func layout(_ sizes: [CGSize], columns: Int, width: Double) -> [Row] {
+        var above = Double.infinity
+        return stride(from: 0, to: sizes.count, by: columns).map { start in
+            let row = Array(start..<min(start + columns, sizes.count))
+            let aspects = row.reduce(0) { $0 + aspect(sizes[$1]) }
+            let native = row.map { Double(sizes[$0].height) }.min() ?? 0
+            var height = min((width - gutter * Double(row.count + 1)) / aspects, native)
+            if row.count < columns { height = min(height, above) }
+            above = height
+            return (row, height)
         }
     }
 
-    static func canvasHeight(_ rows: [Row]) -> Double {
-        rows.reduce(0) { $0 + $1.height } + gutter * (Double(rows.count) + 1)
+    static func canvasSize(_ sizes: [CGSize], _ rows: [Row]) -> (width: Double, height: Double) {
+        rows.reduce((0, gutter)) { size, row in
+            let tiles = row.indices.reduce(0) { $0 + aspect(sizes[$1]) * row.height }
+            return (max(size.0, tiles + gutter * Double(row.indices.count + 1)), size.1 + row.height + gutter)
+        }
     }
 
-    /// Canvas width and rows fitting the long-edge and pixel caps.
-    static func fit(_ aspects: [Double]) -> (width: Double, rows: [Row]) {
-        var width = longEdge
-        for _ in 0..<4 {
-            let rows = layout(aspects, width: width)
-            let height = canvasHeight(rows)
-            let shrink = min(longEdge / height, (maxPixels / (width * height)).squareRoot())
-            if shrink >= 0.999 { return (width, rows) }
-            width = (width * shrink).rounded(.down)
+    /// The layout within the caps whose most shrunken tile is shrunk the least.
+    static func fit(_ sizes: [CGSize]) -> [Row] {
+        var best: (scale: Double, rows: [Row]) = (0, [])
+        for columns in 1...max(sizes.count, 1) {
+            var rows = layout(sizes, columns: columns, width: longEdge)
+            for _ in 0..<16 {
+                let (width, height) = canvasSize(sizes, rows)
+                let shrink = min(longEdge / height, (maxPixels / (width * height)).squareRoot())
+                if shrink >= 1 { break }
+                rows = layout(sizes, columns: columns, width: width * shrink * 0.999)
+            }
+            let scale = rows.flatMap { row in row.indices.map { row.height / Double(sizes[$0].height) } }.min() ?? 0
+            if scale > best.scale { best = (scale, rows) }
         }
-        return (width, layout(aspects, width: width))
+        return best.rows
     }
 
     /// One numbered contact sheet from frames in creation order.
     static func contactSheet(_ images: [CGImage]) -> CGImage? {
         guard !images.isEmpty else { return nil }
-        let aspects = images.map { Double($0.width) / Double(max($0.height, 1)) }
-        let (width, rows) = fit(aspects)
-        let height = canvasHeight(rows)
-        guard let context = canvas(width: Int(width), height: Int(height.rounded(.up))) else { return nil }
+        let sizes = images.map { CGSize(width: $0.width, height: $0.height) }
+        let rows = fit(sizes)
+        let size = canvasSize(sizes, rows)
+        guard let context = canvas(width: Int(size.width), height: Int(size.height)) else { return nil }
         let canvasHeight = Double(context.height)
         context.setFillColor(CGColor(srgbRed: 0.09, green: 0.09, blue: 0.1, alpha: 1))
         context.fill(CGRect(x: 0, y: 0, width: context.width, height: context.height))
@@ -135,7 +150,7 @@ enum SketchSheet {
         for row in rows {
             var x = gutter
             for index in row.indices {
-                let tileWidth = aspects[index] * row.height
+                let tileWidth = aspect(sizes[index]) * row.height
                 let flippedY = canvasHeight - y - row.height
                 context.draw(images[index], in: CGRect(x: x, y: flippedY, width: tileWidth, height: row.height))
                 drawChip(in: context, x: x + inset, top: y + inset, canvasHeight: canvasHeight, number: index + 1)

@@ -23,7 +23,23 @@ final class HistoryModel: ObservableObject {
     private var detailGeneration = 0
     private var cursors: [HistoryCursor?] = [nil]
 
-    init(store: TranscriptStore) { self.store = store }
+    /// Where meeting bundles live; a meeting row opens its note from there.
+    let meetingRoot: URL?
+
+    init(store: TranscriptStore, meetingRoot: URL? = nil) {
+        self.store = store
+        self.meetingRoot = meetingRoot
+    }
+
+    /// The meeting's exported note, else its transcript in the bundle.
+    func meetingNote(_ id: UUID) async throws -> URL {
+        guard let root = meetingRoot else { throw HistoryFailure(message: "Meeting files are unavailable.") }
+        let status = try await Task.detached(priority: .userInitiated) { try MeetingControl.inspect(id: id, root: root) }.value
+        guard let path = status.vaultPath ?? status.transcriptPath else {
+            throw HistoryFailure(message: "This meeting has no saved note.")
+        }
+        return URL(fileURLWithPath: path)
+    }
 
     var legacyDirectoryURL: URL { store.fileURL.deletingLastPathComponent() }
 

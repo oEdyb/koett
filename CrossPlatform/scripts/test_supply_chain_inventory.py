@@ -47,7 +47,9 @@ class SupplyChainInventoryTests(unittest.TestCase):
         recorded = {(item['name'].casefold(), item['version']) for item in policy['manual_components']
                     if item['group'] == 'swift-package'}
         for pin in pins:
-            self.assertIn((pin['identity'].casefold(), pin['state']['version']), recorded,
+            state = pin['state']
+            version = state.get('version') or state['revision']
+            self.assertIn((pin['identity'].casefold(), version), recorded,
                           'Add each SwiftPM dependency to the inventory policy before merging')
 
     def test_vendored_license_does_not_inherit_the_project_license(self) -> None:

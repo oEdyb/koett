@@ -18,6 +18,17 @@ final class SketchOverlay {
         let onUpdate: (SketchUpdate) -> Void
         var includeContext = true
         var onLockChange: (Bool) -> Void = { _ in }
+        /// Set for a meeting: each capture is saved as its own mark instead of
+        /// collected for one paste.
+        var onMark: ((SketchMark) -> Void)? = nil
+    }
+
+    /// A meeting mark's lifecycle, keyed by the sketch's group id.
+    enum SketchMark {
+        case began(UInt64)
+        case captured(UInt64, start: Float, image: CGImage)
+        case failed(UInt64, String)
+        case undone(UInt64)
     }
 
     private struct Surface {
@@ -46,6 +57,7 @@ final class SketchOverlay {
         guard var board, let session, let undone = board.undoLast() else { return }
         self.board = board
         session.frames.remove(session.id, order: undone.id)
+        session.onMark?(.undone(undone.id))
         publish(undone.updates)
         redraw()
     }
@@ -212,6 +224,7 @@ final class SketchOverlay {
         self.board = board
         let mainTop = NSScreen.screens.first?.frame.maxY ?? 0
         for group in ready where group.screen < surfaces.count {
+            session.onMark?(.began(group.id))
             let surface = surfaces[group.screen]
             let logical = surface.frame.size
             let includeSelection = session.includeSelection
@@ -248,11 +261,16 @@ final class SketchOverlay {
         switch result {
         case .success(let (image, context)):
             if let group = board.captured(id) {
-                session.frames.push(session.id, SketchFrame(
-                    order: group.id, start: group.audioStart, image: image, context: context
-                ))
+                if let onMark = session.onMark {
+                    onMark(.captured(group.id, start: group.audioStart, image: image))
+                } else {
+                    session.frames.push(session.id, SketchFrame(
+                        order: group.id, start: group.audioStart, image: image, context: context
+                    ))
+                }
             }
         case .failure(let error):
+            session.onMark?(.failed(id, error.localizedDescription))
             failedCaptures += 1
             session.frames.markCaptureFailed(session.id)
             fputs("Sketch capture failed: \(error.localizedDescription)\n", stderr)

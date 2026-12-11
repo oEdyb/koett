@@ -14,7 +14,7 @@ final class MicrophonePreviewRecoveryTests: XCTestCase {
         }
         let controller = try KoettController(
             defaults: defaults,
-            speechEngine: .parakeet,
+            speechEngine: .cohereTranscribe2Nano,
             transcriptPersistence: TranscriptPersistence(
                 history: TranscriptStore(fileURL: root.appendingPathComponent("History.md")),
                 recovery: FailedTranscriptStore(directoryURL: root.appendingPathComponent("Failed Transcripts"))),

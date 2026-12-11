@@ -37,7 +37,7 @@ final class MicrophoneTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
         defaults.set("missing-\(UUID().uuidString)", forKey: MicrophoneSelection.defaultsKey)
-        let controller = try KoettController(defaults: defaults, speechEngine: .parakeet,
+        let controller = try KoettController(defaults: defaults, speechEngine: .cohereTranscribe2Nano,
                                              availableMicrophones: { [] }, defaultMicrophoneID: { 0 })
         controller.state = .ready
         controller.startRecordingIfReady()

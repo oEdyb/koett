@@ -35,6 +35,7 @@ final class PermissionsTests: XCTestCase {
                 "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
                 "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
                 "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture",
             ]
         )
         XCTAssertEqual(PermissionKind.allCases.filter(\.isRequired), [.microphone, .accessibility])

@@ -270,7 +270,7 @@ final class MicrophoneLifecycleTests: XCTestCase {
         roots.append(root)
         let controller = try KoettController(
             defaults: defaults,
-            speechEngine: .parakeet,
+            speechEngine: .cohereTranscribe2Nano,
             transcriptPersistence: TranscriptPersistence(
                 history: TranscriptStore(fileURL: root.appendingPathComponent("Transcripts.md")),
                 recovery: FailedTranscriptStore(directoryURL: root.appendingPathComponent("Failed Transcripts"))
@@ -285,7 +285,7 @@ final class MicrophoneLifecycleTests: XCTestCase {
     }
 
     private func recording(
-        engine: SpeechEngine = .parakeet,
+        engine: SpeechEngine = .cohereTranscribe2Nano,
         frames: AVAudioFrameCount = 16_000,
         failedStoreIsBroken: Bool = false
     ) throws -> (controller: KoettController, input: FakeCapture, recorder: MicrophoneRecorder, clock: TestClock) {

@@ -99,9 +99,13 @@ final class DictationLifecycleTests: XCTestCase {
             controller.recordingOverlay.start(recorder: try XCTUnwrap(controller.recorder),
                 onCancel: { controller.cancelDictation() })
             if afterStop { controller.stopRecording(releaseEventTimestamp: ProcessInfo.processInfo.systemUptime) }
-            controller.recordingOverlay.pillView.setHovered(true)
-            XCTAssertFalse(controller.recordingOverlay.pillView.cancelButton.isHidden)
-            XCTAssertTrue(controller.recordingOverlay.pillView.cancelButton.accessibilityPerformPress())
+            let overlay = controller.recordingOverlay
+            let pill = NSPoint(x: overlay.stage.pillFrame.midX, y: overlay.stage.pillFrame.midY)
+            let screen = overlay.stage.window?.convertPoint(toScreen: pill) ?? pill
+            overlay.pointerLocation = { screen }
+            overlay.stage.pointer(at: pill)
+            XCTAssertFalse(controller.recordingOverlay.stage.cancelChip.isHidden)
+            XCTAssertTrue(controller.recordingOverlay.stage.cancelChip.accessibilityPerformPress())
             XCTAssertNil(controller.activeDictationID)
             XCTAssertEqual(controller.recordingOverlay.pillView.content, .cancelled)
             for _ in 0..<300 where controller.state != .ready { try await Task.sleep(for: .milliseconds(10)) }
@@ -176,10 +180,10 @@ final class DictationLifecycleTests: XCTestCase {
         XCTAssertEqual(controller.activeDictationID, second, "a stale Cancel does not touch the next dictation")
         XCTAssertTrue(controller.escapeMonitor.isActive)
         controller.recordingOverlay.pillView.hasRecordingControls = true
-        controller.recordingOverlay.pillView.cancelButton.action = { XCTFail("Delivery has already begun") }
+        controller.recordingOverlay.stage.cancelChip.action = { XCTFail("Delivery has already begun") }
         XCTAssertTrue(controller.claimDelivery(second))
         XCTAssertFalse(controller.recordingOverlay.pillView.hasRecordingControls)
-        XCTAssertNil(controller.recordingOverlay.pillView.cancelButton.action)
+        XCTAssertNil(controller.recordingOverlay.stage.cancelChip.action)
         XCTAssertFalse(controller.escapeMonitor.isActive, "Esc stops applying once delivery starts")
         controller.cancelDictation()
         XCTAssertFalse(controller.claimDelivery(second))
@@ -194,7 +198,7 @@ final class DictationLifecycleTests: XCTestCase {
         let failed = FileManager.default.temporaryDirectory.appendingPathComponent("koett-failed-\(UUID())")
         let controller = try KoettController(
             defaults: defaults,
-            speechEngine: .parakeet,
+            speechEngine: .cohereTranscribe2Nano,
             failedRecordingStore: FailedRecordingStore(directoryURL: failed)
         )
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("koett-parakeet-test-\(UUID()).wav")
@@ -247,7 +251,7 @@ final class DictationLifecycleTests: XCTestCase {
         controller.persistTranscript("Keep this completed transcript.", model: "Parakeet v2", keepAsLast: true)
         XCTAssertEqual(controller.lastTranscript, "Keep this completed transcript.")
         XCTAssertEqual(controller.prepareTermination(), .terminateCancel)
-        XCTAssertFalse(controller.beginRelaunch(to: .parakeet))
+        XCTAssertFalse(controller.beginRelaunch(to: .cohereTranscribe2Nano))
         XCTAssertFalse(controller.isRelaunching)
         XCTAssertEqual(controller.recordingOverlay.latestOutcome, .failure("Text in memory · Save failed · Copy Unsaved Transcripts"))
         let failedSave = expectation(description: "Initial queued save and recovery finished")
@@ -273,7 +277,7 @@ final class DictationLifecycleTests: XCTestCase {
     func testRelaunchPreflightBlocksAllSessionAdmissionBeforeStartingReplacement() throws {
         let controller = try makeController()
         controller.state = .ready
-        XCTAssertTrue(controller.beginRelaunch(to: .parakeet))
+        XCTAssertTrue(controller.beginRelaunch(to: .cohereTranscribe2Nano))
         XCTAssertTrue(controller.isRelaunching)
         XCTAssertFalse(controller.canStartSession)
         controller.startRecordingIfReady()
@@ -282,7 +286,7 @@ final class DictationLifecycleTests: XCTestCase {
         XCTAssertEqual(controller.state, .ready)
         XCTAssertNil(controller.recorder)
         XCTAssertNil(controller.recordingURL)
-        XCTAssertFalse(controller.beginRelaunch(to: .parakeet))
+        XCTAssertFalse(controller.beginRelaunch(to: .cohereTranscribe2Nano))
     }
 
     func testDeniedQuitKeepsRecordingTimerAndMeterTracking() throws {

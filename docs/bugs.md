@@ -407,3 +407,10 @@ dictation shortcut bound to a modified Esc (e.g. Ctrl+Esc) can still stop record
 (ShortcutBinding.swift ~379, Koett.swift ~619). A History write that falls back to Failed
 Transcripts still deletes the WAV (the text is kept on disk). Verified live on Linux 2026-12-06:
 `koett start` + `koett cancel` kept recording-<pid>-0.wav (2.1 s) with the two log lines.
+
+## 2026-12-03: drawing paste waited 1 s before the spoken text on macOS
+
+The Mac still waited `SketchPaste.drawingSettle` (1 s) between the target reading the drawing and
+the text key, so the gap was noticeable. That was its only stacked wait: `PasteCoordinator.prepare`
+pauses only while a modifier is held. The 1600 px contact-sheet cap and the T3 Code timing above
+apply to the Mac too, so `drawingSettle` is now 250 ms, the same as Linux. Windows keeps 1 s.

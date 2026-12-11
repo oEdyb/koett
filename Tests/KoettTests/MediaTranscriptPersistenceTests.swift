@@ -21,6 +21,7 @@ final class MediaTranscriptPersistenceTests: XCTestCase {
             "Complete media text.",
             title: "A\nvideo",
             source: source,
+            model: SpeechEngine.cohereTranscribe2Nano.displayName,
             mediaStore: MediaTranscriptStore(directoryURL: blocked.appendingPathComponent("Media")),
             recovery: persistence
         )
@@ -49,6 +50,7 @@ final class MediaTranscriptPersistenceTests: XCTestCase {
             "A media result.",
             title: "A video",
             source: source,
+            model: SpeechEngine.cohereTranscribe2Nano.displayName,
             mediaStore: MediaTranscriptStore(directoryURL: root.appendingPathComponent("Media")),
             recovery: persistence
         )

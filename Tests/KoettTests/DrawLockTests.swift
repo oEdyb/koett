@@ -145,7 +145,7 @@ final class DrawLockTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(name)
         defer { defaults.removePersistentDomain(forName: name); try? FileManager.default.removeItem(at: root) }
-        let controller = try KoettController(defaults: defaults, speechEngine: .parakeet,
+        let controller = try KoettController(defaults: defaults, speechEngine: .cohereTranscribe2Nano,
             transcriptPersistence: TranscriptPersistence(history: TranscriptStore(fileURL: root.appendingPathComponent("history.md")),
                 recovery: FailedTranscriptStore(directoryURL: root.appendingPathComponent("recovery"))),
             availableMicrophones: { [] }, defaultMicrophoneID: { 0 })

@@ -10,6 +10,23 @@ final class RecordingOverlayTests: XCTestCase {
         XCTAssertEqual(RecordingOverlayFormat.elapsedTime(9.9), "0:09")
         XCTAssertEqual(RecordingOverlayFormat.elapsedTime(65.2), "1:05")
         XCTAssertEqual(RecordingOverlayFormat.elapsedTime(601), "10:01")
+        XCTAssertEqual(RecordingOverlayFormat.elapsedTime(3_599.9), "59:59")
+        XCTAssertEqual(RecordingOverlayFormat.elapsedTime(3_600), "1:00:00")
+        XCTAssertEqual(RecordingOverlayFormat.elapsedTime(36_005), "10:00:05")
+    }
+
+    func testALongClockWidensThePillAroundItsCentreOnly() {
+        XCTAssertEqual(PillView.width(forClock: nil), PillView.width)
+        XCTAssertEqual(PillView.width(forClock: "0:12"), PillView.width)
+        let hour = PillView.width(forClock: "1:00:00")
+        XCTAssertGreaterThan(hour, PillView.width(forClock: "59:59"))
+        XCTAssertLessThanOrEqual(PillView.width(forClock: "10:00:05"), PillView.width + 64)
+        let view = PillView(frame: NSRect(x: 0, y: 0, width: hour, height: 48))
+        view.content = .meeting
+        view.elapsed = 3_600
+        XCTAssertEqual(view.clockText, "1:00:00")
+        view.content = .done(preview: "Hi")
+        XCTAssertNil(view.clockText, "only clocked rows widen")
     }
 
     func testNormalizesRecorderPower() {
@@ -95,10 +112,15 @@ final class RecordingOverlayTests: XCTestCase {
 
         controller.showTranscribing()
         controller.showDone(text: "Hello")
-        controller.pillView.setHovered(true)
+        let pill = controller.stage.pillFrame
+        let over = controller.stage.window?.convertPoint(toScreen: NSPoint(x: pill.midX, y: pill.midY)) ?? .zero
+        var location = over
+        controller.pointerLocation = { location }
+        controller.stage.pointer(at: NSPoint(x: pill.midX, y: pill.midY))
         try await Task.sleep(for: .seconds(RecordingOverlayController.doneDisplayDuration + 0.4))
         XCTAssertTrue(controller.isPresented, "hovering keeps Done up")
-        controller.pillView.setHovered(false)
+        location = NSPoint(x: -10_000, y: -10_000)
+        controller.stage.pointer(at: nil)
         try await Task.sleep(for: .seconds(1.2))
         XCTAssertFalse(controller.isPresented)
     }
@@ -150,8 +172,7 @@ final class RecordingOverlayTests: XCTestCase {
                 }
             }
             if case .recording = state {
-                XCTAssertEqual(shown.map(\.title), ["Cancel"])
-                XCTAssertGreaterThanOrEqual(view.cancelButton.frame.minX, 238, "Cancel takes the clock slot")
+                XCTAssertTrue(shown.isEmpty, "Cancel is a chip above the pill, not in the row")
             }
         }
         XCTAssertEqual(RecordingOverlayController.easeOut(0), 0)
@@ -172,26 +193,32 @@ final class RecordingOverlayTests: XCTestCase {
         controller.stop()
     }
 
-    func testCancelIconIsTheOnlyHoverActionAndWaveformClicksAreInert() throws {
-        let view = PillView(frame: NSRect(x: 0, y: 0, width: 300, height: 48))
+    func testCancelChipIsTheOnlyHoverActionAndWaveformClicksAreInert() throws {
+        let controller = RecordingOverlayController()
+        defer { controller.stop() }
+        let view = controller.pillView
         view.content = .recording
         view.hasRecordingControls = true
         view.timeline.push(elapsedMs: 1_000, level: 0.5)
         view.elapsed = 42
         var cancels = 0
         var dismissals = 0
-        view.cancelButton.action = { cancels += 1 }
+        controller.stage.cancelChip.action = { cancels += 1 }
         view.onDismiss = { dismissals += 1 }
         let event = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseUp, location: NSPoint(x: 100, y: 24),
             modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 0))
         view.mouseUp(with: event)
         XCTAssertEqual(cancels, 0)
         XCTAssertEqual(dismissals, 0)
-        view.setHovered(true)
-        XCTAssertEqual(view.subviews.compactMap { $0 as? PillButton }.filter { !$0.isHidden }.map(\.title), ["Cancel"])
-        XCTAssertEqual(view.cancelButton.style, .cancel)
-        XCTAssertEqual(view.cancelButton.accessibilityLabel(), "Cancel")
-        XCTAssertTrue(view.cancelButton.accessibilityPerformPress())
+        let pill = controller.stage.pillFrame
+        controller.stage.pointer(at: NSPoint(x: pill.midX, y: pill.midY))
+        controller.updateLane(animated: false)
+        XCTAssertEqual(controller.stage.shownChips.map(\.title), ["Cancel"])
+        let chip = controller.stage.cancelChip
+        XCTAssertEqual(chip.style, .icon)
+        XCTAssertEqual(chip.accessibilityLabel(), "Cancel")
+        XCTAssertGreaterThan(chip.convert(chip.bounds, to: controller.stage).minY, pill.maxY, "the chip sits above the pill")
+        XCTAssertTrue(chip.accessibilityPerformPress())
         XCTAssertEqual(cancels, 1)
         XCTAssertEqual(view.elapsed, 42)
         XCTAssertFalse(view.timeline.isEmpty)
@@ -204,10 +231,11 @@ final class RecordingOverlayTests: XCTestCase {
         overlay.pillView.hasRecordingControls = true
         overlay.pillView.setHovered(true)
         overlay.showCancelled()
+        overlay.updateLane(animated: false)
         XCTAssertEqual(overlay.pillView.content, .cancelled)
         XCTAssertEqual(overlay.pillView.preferredHeight, 48)
         XCTAssertEqual(overlay.pillView.statusElement.accessibilityValue() as? String, "Cancelled")
-        XCTAssertTrue(overlay.pillView.cancelButton.isHidden)
+        XCTAssertTrue(overlay.stage.shownChips.isEmpty)
         try await Task.sleep(for: .seconds(RecordingOverlayController.doneDisplayDuration + 0.4))
         XCTAssertFalse(overlay.isPresented)
     }
@@ -228,16 +256,13 @@ final class RecordingOverlayTests: XCTestCase {
         XCTAssertTrue(view.showsActions)
         XCTAssertTrue(view.acceptsMouse)
         view.frame.size.height = view.preferredHeight
-        XCTAssertFalse(view.cancelButton.isHidden)
         XCTAssertTrue(view.copyButton.isHidden)
-        XCTAssertEqual(view.cancelButton.accessibilityRole(), .button)
         view.setHovered(false)
         XCTAssertFalse(view.showsActions)
         view.content = .transcribing(fraction: nil)
         XCTAssertTrue(view.acceptsMouse, "Cancel stays reachable while transcribing")
         view.setHovered(true)
-        view.frame.size.height = view.preferredHeight
-        XCTAssertFalse(view.cancelButton.isHidden)
+        XCTAssertTrue(view.showsActions)
         view.hasRecordingControls = false
         XCTAssertFalse(view.acceptsMouse)
         view.content = .status("Finding media…")

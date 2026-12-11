@@ -18,7 +18,8 @@ struct SketchEvent: Equatable, Sendable {
 /// Live level strip with a fixed width: the newest audio enters at the right
 /// edge and older columns slide left and out. The width never changes and no
 /// column is ever re-binned, so the strip looks the same at 5 s and at 20 min.
-/// Every column comes from measured microphone input.
+/// Every column comes from measured input: the microphone, and in a meeting
+/// also the system audio, each in its own lane.
 struct PillTimeline {
     static let columnCount = 64
     static let columnMs: UInt64 = 150
@@ -26,21 +27,32 @@ struct PillTimeline {
     /// Distinct sketches kept per dictation. Updates to a kept index always apply.
     static let sketchLimit = 256
 
-    /// One drawn column. `x` is in column units from the strip's left edge
-    /// (0..<columnCount, fractional while sliding); `level` is nil before the
-    /// dictation started.
-    struct Bar: Equatable {
-        let x: Double
-        let level: Double?
+    /// How loud each side was in one column, and whether a side was reconnecting
+    /// during it. Dictation only uses `you`.
+    struct Column: Equatable {
+        var you = 0.0
+        var other = 0.0
+        var lostYou = false
+        var lostOther = false
     }
 
-    private(set) var levels: [Double] = []
+    /// One drawn column. `x` is in column units from the strip's left edge
+    /// (0..<columnCount, fractional while sliding); `column` is nil before the
+    /// recording started.
+    struct Bar: Equatable {
+        let x: Double
+        let column: Column?
+        var level: Double? { column?.you }
+    }
+
+    private(set) var columns: [Column] = []
     private(set) var firstColumn = 0
     private(set) var latestMs: UInt64 = 0
     private(set) var sketches: [SketchEvent] = []
-    private var smoothed = 0.0
+    private var smoothed = Column()
     private var started = false
 
+    var levels: [Double] { columns.map(\.you) }
     var isEmpty: Bool { !started }
     var isDrawing: Bool { sketches.contains(where: \.live) }
 
@@ -48,24 +60,43 @@ struct PillTimeline {
         self = PillTimeline()
     }
 
-    /// Adds one meter sample. `level` is 0...1 from the dB mapping.
+    /// Adds one microphone sample. `level` is 0...1 from the dB mapping.
     mutating func push(elapsedMs: UInt64, level: Double) {
-        let level = level.isFinite ? min(1, max(0, level)) : 0
-        smoothed = smoothed * 0.55 + level * 0.45
+        push(elapsedMs: elapsedMs, you: level, other: 0)
+    }
+
+    /// Adds one sample per side; nil is a side that is reconnecting and draws flat.
+    mutating func push(elapsedMs: UInt64, you: Double?, other: Double?) {
+        func clamp(_ level: Double?) -> Double {
+            guard let level, level.isFinite else { return 0 }
+            return min(1, max(0, level))
+        }
+        smoothed.you = smoothed.you * 0.55 + clamp(you) * 0.45
+        smoothed.other = smoothed.other * 0.55 + clamp(other) * 0.45
         started = true
         latestMs = max(latestMs, elapsedMs)
         let column = Int(elapsedMs / Self.columnMs)
-        let lastColumn = firstColumn + levels.count - 1
+        let lastColumn = firstColumn + columns.count - 1
         if column > lastColumn {
-            levels.append(contentsOf: repeatElement(0, count: column - lastColumn))
+            let missing = column - lastColumn
+            if missing > Self.columnCount + 2 {
+                columns.removeAll()
+                firstColumn = column - Self.columnCount - 1
+                columns = Array(repeating: Column(), count: Self.columnCount + 2)
+            } else {
+                columns.append(contentsOf: repeatElement(Column(), count: missing))
+            }
         }
         let position = column - firstColumn
-        if levels.indices.contains(position) {
-            levels[position] = max(levels[position], smoothed)
+        if columns.indices.contains(position) {
+            columns[position].you = max(columns[position].you, smoothed.you)
+            columns[position].other = max(columns[position].other, smoothed.other)
+            columns[position].lostYou = columns[position].lostYou || you == nil
+            columns[position].lostOther = columns[position].lostOther || other == nil
         }
-        let overflow = levels.count - (Self.columnCount + 2)
+        let overflow = columns.count - (Self.columnCount + 2)
         if overflow > 0 {
-            levels.removeFirst(overflow)
+            columns.removeFirst(overflow)
             firstColumn += overflow
         }
     }
@@ -83,9 +114,9 @@ struct PillTimeline {
         return (newest - Self.columnCount...newest).compactMap { column in
             let x = Double(column) - head + Double(Self.columnCount - 1)
             guard x > -1 else { return nil }
-            guard column >= 0 else { return Bar(x: x, level: nil) }
+            guard column >= 0 else { return Bar(x: x, column: nil) }
             let position = column - firstColumn
-            return Bar(x: x, level: levels.indices.contains(position) ? levels[position] : 0)
+            return Bar(x: x, column: columns.indices.contains(position) ? columns[position] : Column())
         }
     }
 

@@ -69,7 +69,7 @@ final class RecordingSoundsTests: XCTestCase {
         try withDefaults { defaults in
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
-            let controller = try KoettController(defaults: defaults, speechEngine: .parakeet,
+            let controller = try KoettController(defaults: defaults, speechEngine: .cohereTranscribe2Nano,
                 transcriptPersistence: TranscriptPersistence(
                     history: TranscriptStore(fileURL: root.appendingPathComponent("History.md")),
                     recovery: FailedTranscriptStore(directoryURL: root.appendingPathComponent("Failed"))))

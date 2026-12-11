@@ -56,10 +56,15 @@ final class ClipboardRecoveryTests: XCTestCase {
         overlay.showTranscribing()
         overlay.showNotPasted(text: "Recovery fixture", pasteboard: board)
         XCTAssertEqual(board.changeCount, generation)
-        overlay.pillView.setHovered(true)
+        let frame = overlay.stage.pillFrame
+        let over = NSPoint(x: frame.midX, y: frame.midY)
+        var location = try XCTUnwrap(overlay.stage.window).convertPoint(toScreen: over)
+        overlay.pointerLocation = { location }
+        XCTAssertTrue(overlay.stage.pointer(at: over))
         try await Task.sleep(for: .seconds(RecordingOverlayController.doneDisplayDuration + 0.4))
         XCTAssertTrue(overlay.isPresented)
-        overlay.pillView.setHovered(false)
+        location = NSPoint(x: -10_000, y: -10_000)
+        XCTAssertFalse(overlay.stage.pointer(at: nil))
         try await Task.sleep(for: .seconds(1.2))
         XCTAssertFalse(overlay.isPresented)
     }
