@@ -164,6 +164,9 @@ impl Pill {
             (self.amp, self.level, self.step_due) = (0.0, (0.0, 0.0), t);
             self.words.begin(self.face.size().0, self.face.size().0 - CLOCK_ROOM);
         }
+        if was == Phase::Live && now == Phase::Live && wiped(&before.told.said, &self.face.told.said) {
+            self.words.begin(self.face.size().0, self.face.size().0 - CLOCK_ROOM);
+        }
         if now == Phase::Live && self.wordy && before.told.said != self.face.told.said {
             self.words.say(&self.face.told.said);
         }
@@ -696,4 +699,27 @@ pub fn run(args: Vec<String>) {
         handle.update(move |s, _| (s.handle, s.copy) = (Some(own), Some(copy)));
         vec![WindowSpec::from_app("host", app)]
     });
+}
+
+/// What was said went blank mid-talk, so the words on show are stale.
+fn wiped(before: &str, now: &str) -> bool {
+    !before.trim().is_empty() && now.trim().is_empty()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blank_after_words_clears_them() {
+        assert!(wiped("Remind me to buy candles", ""));
+        assert!(!wiped("", ""));
+        assert!(!wiped("Remind me", "Remind me to buy"));
+        let mut words = Words::new(7);
+        words.begin(300.0, 240.0);
+        words.say("Remind me to buy candles before the shops close and then call home");
+        assert!(words.busy());
+        words.begin(300.0, 240.0);
+        assert!(!words.busy());
+    }
 }

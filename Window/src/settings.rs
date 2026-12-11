@@ -227,7 +227,10 @@ impl Draw<'_> {
                 (None, false, _) if busy => row(),
                 (None, true, _) => row().child(text("In use").font(LABEL).color(self.look.ink)),
                 (None, false, true) => ask("Use", Ask::UseModel(id.into())),
-                (None, false, false) => ask("Download", Ask::DownloadModel(id.into())),
+                (None, false, false) => {
+                    let id = id.to_string();
+                    pill_button(self.look, "Download", false).on_press(move |s: &mut State| s.engine.ask(s.setup.download(id.clone())))
+                }
             };
             let words = col().grow(1.0).min_w(0.0)
                 .child(row().gap(8.0).center_y()

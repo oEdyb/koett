@@ -225,6 +225,10 @@ fn live_operation(
                 return crate::model::downloads::start(model)
                     .map(|()| json!({"ok":true,"status":"download_requested"}));
             }
+            if crate::runtime::first_model::waiting() {
+                crate::runtime::first_model::choose(model);
+                return Ok(json!({"ok":true,"status":"change_requested"}));
+            }
             let value = menu_preferences::request(sender, format!("menu-model {}", model.id()));
             if value["ok"] == false {
                 return Err(value["error"]["message"]
@@ -267,6 +271,24 @@ pub(super) fn reload(saved: &dyn Fn(&Settings)) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn model_use_answers_setup_without_sending_a_tray_switch() {
+        let (tray, requests) = std::sync::mpsc::channel();
+        let (ui, _) = std::sync::mpsc::channel();
+        let model = LocalModel::CohereTranscribe2Nano;
+        let mut reply = None;
+        let choice = crate::runtime::first_model::test_choice(|| {
+            reply = Some(live_operation(
+                &["model-use".into(), model.id().into()],
+                &tray,
+                &ui,
+            ));
+        });
+        assert_eq!(choice, Some(model));
+        assert_eq!(reply.unwrap().unwrap()["status"], "change_requested");
+        assert!(requests.try_recv().is_err());
+    }
+
     #[test]
     fn replacements_respect_word_boundaries_and_keep_punctuation() {
         assert_eq!(

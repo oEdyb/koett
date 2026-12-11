@@ -1,44 +1,34 @@
+#[cfg(target_os = "linux")]
+mod ffi;
+#[cfg(target_os = "linux")]
+use ffi::*;
+
+#[cfg(target_os = "linux")]
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
 use std::sync::{Arc, OnceLock};
+#[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "linux")]
 use sherpa_onnx::{LinearResampler, VoiceActivityDetector};
 
+#[cfg(target_os = "linux")]
 use super::{
-    DIRECT_DECODE_LIMIT, MODEL_SAMPLE_RATE, Transcriber, Transcript, VAD_WINDOW_SIZE,
-    bounded_decode_ranges, load_vad, merge_overlapping_text, needs_segmentation, progress_plan,
-    progress_reset, progress_step,
+    DIRECT_DECODE_LIMIT, MODEL_SAMPLE_RATE, VAD_WINDOW_SIZE, bounded_decode_ranges, load_vad,
+    merge_overlapping_text, needs_segmentation, progress_plan, progress_reset, progress_step,
 };
-use crate::annotation::{TimedText, TimedWord, estimate_words};
+use super::{Transcriber, Transcript};
+use crate::annotation::TimedText;
+#[cfg(target_os = "linux")]
+use crate::annotation::{TimedWord, estimate_words};
 use crate::audio::AudioRecording;
 
 #[cfg(target_os = "linux")]
 mod keep_awake;
 #[cfg(target_os = "linux")]
 mod log;
-
-pub const COHERE_MODEL_FILE: &str = "model.gguf";
-/// transcribe.cpp rejects audio shorter than two frame hops (320 samples / 20 ms).
-const MIN_COHERE_SAMPLES: usize = 320;
-
-const TRANSCRIBE_OK: c_int = 0;
-const TRANSCRIBE_ERR_BACKEND: c_int = 8;
-const TRANSCRIBE_ERR_OUTPUT_TRUNCATED: c_int = 18;
-const TRANSCRIBE_ERR_OUTPUT_REPETITION: c_int = 19;
-
-const TRANSCRIBE_ABI_MODEL_LOAD_PARAMS: c_int = 0;
-const TRANSCRIBE_ABI_SESSION_PARAMS: c_int = 1;
-const TRANSCRIBE_ABI_RUN_PARAMS: c_int = 2;
-const TRANSCRIBE_ABI_SEGMENT: c_int = 6;
-const TRANSCRIBE_ABI_WORD: c_int = 7;
-
-const TRANSCRIBE_BACKEND_AUTO: c_int = 0;
-const TRANSCRIBE_BACKEND_CPU: c_int = 1;
-const TRANSCRIBE_TIMESTAMPS_NONE: c_int = 0;
-const TRANSCRIBE_TIMESTAMPS_WORD: c_int = 3;
-const TRANSCRIBE_TRANSCRIPT_STYLE_VERBATIM: c_int = 1;
-const TRANSCRIBE_TRANSCRIPT_STYLE_CLEAN: c_int = 2;
 
 /// Output style for Cohere Transcribe 2.0 models.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -58,67 +48,6 @@ impl TranscriptStyle {
             Self::Verbatim => TRANSCRIBE_TRANSCRIPT_STYLE_VERBATIM,
         }
     }
-}
-
-#[repr(C)]
-struct TranscribeModelLoadParams {
-    struct_size: u64,
-    backend: c_int,
-    device: *mut c_void,
-    no_mmap: bool,
-    metadata_only: bool,
-}
-
-#[repr(C)]
-struct TranscribeSessionParams {
-    struct_size: u64,
-    n_threads: c_int,
-    kv_type: c_int,
-    n_ctx: i32,
-}
-
-#[repr(C)]
-struct TranscribeRunParams {
-    struct_size: u64,
-    task: c_int,
-    timestamps: c_int,
-    pnc: c_int,
-    itn: c_int,
-    diarize: c_int,
-    language: *const c_char,
-    target_language: *const c_char,
-    keep_special_tags: bool,
-    family: *const c_void,
-    spec_k_drafts: i32,
-    vocabulary: *const *const c_char,
-    n_vocabulary: i32,
-    prompt: *const c_char,
-    prefix: *const c_char,
-    transcript_style: c_int,
-}
-
-#[repr(C)]
-struct TranscribeSegment {
-    struct_size: u64,
-    t0_ms: i64,
-    t1_ms: i64,
-    first_word: c_int,
-    n_words: c_int,
-    first_token: c_int,
-    n_tokens: c_int,
-    text: *const c_char,
-    speaker_id: i32,
-}
-
-#[repr(C)]
-struct TranscribeWord {
-    struct_size: u64,
-    t0_ms: i64,
-    t1_ms: i64,
-    seg_index: c_int,
-    first_token: c_int,
-    n_tokens: c_int,
-    text: *const c_char,
 }
 
 #[cfg(target_os = "linux")]

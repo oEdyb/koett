@@ -424,11 +424,8 @@ impl Settings {
             .ok()?;
         ShortcutAction::ALL
             .into_iter()
-            .filter(|action| match action {
-                ShortcutAction::Ask => cfg!(feature = "ask"),
-                ShortcutAction::Meeting => cfg!(target_os = "linux"),
-                _ => true,
-            })
+            .filter(|action| cfg!(feature = "ask") || *action != ShortcutAction::Ask)
+            .filter(|action| cfg!(target_os = "linux") || *action != ShortcutAction::Meeting)
             .all(|action| {
                 action
                     .setting(self)

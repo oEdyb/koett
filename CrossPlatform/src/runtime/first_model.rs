@@ -69,7 +69,7 @@ pub(super) fn prepare(
             updates,
         ) {
             Ok(prepared) => return Some(Ok(prepared)),
-            Err(error) => error,
+            Err(error) => model::downloads::failed(settings.selected_model, error),
         };
         if shutdown.load(Ordering::Acquire) {
             return None;
@@ -94,4 +94,27 @@ pub(super) fn prepare(
             let _ = updates.send(EngineUpdate::Notice(notice));
         }
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn test_choice(submit: impl FnOnce()) -> Option<LocalModel> {
+    let shutdown = AtomicBool::new(false);
+    let (updates, events) = mpsc::channel();
+    thread::scope(|scope| {
+        let picker = scope.spawn(|| wait(&updates, &shutdown));
+        let timeout = Duration::from_secs(3);
+        let starting = events.recv_timeout(timeout);
+        let prompt = events.recv_timeout(timeout);
+        submit();
+        if events.recv_timeout(timeout).is_err() {
+            shutdown.store(true, Ordering::Release);
+        }
+        let choice = picker.join().unwrap();
+        assert!(matches!(
+            starting,
+            Ok(EngineUpdate::Status(AppStatus::Starting))
+        ));
+        assert!(matches!(prompt, Ok(EngineUpdate::Notice(prompt)) if prompt == CHOOSE));
+        choice
+    })
 }

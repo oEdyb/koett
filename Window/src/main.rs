@@ -539,7 +539,12 @@ impl State {
                 self.switching = Some((id, self.clock + SWITCH));
                 self.engine.ask(Ask::Models);
             }
-            Ask::DownloadModel(_) | Ask::CancelModel(_) if ok => self.engine.ask(Ask::Models),
+            Ask::CancelModel(id) if ok => {
+                // A setup download is a switch too; cancelled, its row must offer Download again at once.
+                self.switching.take_if(|(to, _)| *to == id);
+                self.engine.ask(Ask::Models);
+            }
+            Ask::DownloadModel(_) if ok => self.engine.ask(Ask::Models),
             Ask::Fix { .. } if ok => {
                 self.close_panel(tx);
                 self.load_settings();
@@ -653,7 +658,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Setup {
     Unknown,
-    /// No model yet: the model list stays open.
+    /// No model yet: the model list stays open, and Download uses the model it fetches.
     Needed,
     /// A model came into use during this setup.
     Ready,
@@ -661,6 +666,14 @@ pub enum Setup {
 }
 
 impl Setup {
+    /// During setup the engine itself downloads, starts and remembers the chosen model.
+    pub fn download(self, id: String) -> Ask {
+        match self {
+            Setup::Needed => Ask::UseModel(id),
+            _ => Ask::DownloadModel(id),
+        }
+    }
+
     fn next(self, any: bool, in_use: bool) -> Setup {
         match self {
             Setup::Unknown if !any => Setup::Needed,
@@ -786,4 +799,20 @@ fn main() {
         .on_quit(State::closing)
         .window_options(WindowOptions::default().borderless(true).resizable(true))
         .run();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setup_download_uses_the_model_and_later_downloads_only() {
+        assert_eq!(Setup::Needed.download("parakeet_v3".into()), Ask::UseModel("parakeet_v3".into()));
+        for setup in [Setup::Unknown, Setup::Ready, Setup::Done] {
+            assert_eq!(setup.download("parakeet_v3".into()), Ask::DownloadModel("parakeet_v3".into()));
+        }
+        // A model that shows up downloaded (say from the command line) does not end setup by itself.
+        assert_eq!(Setup::Needed.next(true, false), Setup::Needed);
+        assert_eq!(Setup::Needed.next(true, true), Setup::Ready);
+    }
 }

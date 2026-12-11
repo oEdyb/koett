@@ -37,6 +37,7 @@ fn update(model: LocalModel, progress: ModelProgress) {
     }
 }
 
+#[cfg(any(test, target_os = "linux"))]
 pub(crate) fn progress(model: LocalModel) -> Option<f64> {
     ACTIVE.lock().ok().and_then(|active| {
         active
@@ -65,12 +66,14 @@ pub(crate) fn failed(model: LocalModel, error: String) -> String {
     error
 }
 
+#[cfg(any(test, target_os = "linux"))]
 pub(crate) fn forget_failure() {
     if let Ok(mut failed) = FAILED.lock() {
         *failed = None;
     }
 }
 
+#[cfg(any(test, target_os = "linux"))]
 pub(crate) fn failure(model: LocalModel) -> Option<String> {
     FAILED.lock().ok().and_then(|failed| {
         failed
@@ -80,6 +83,7 @@ pub(crate) fn failure(model: LocalModel) -> Option<String> {
     })
 }
 
+#[cfg(target_os = "linux")]
 pub(crate) fn start(model: LocalModel) -> Result<(), String> {
     let guard = reserve(model)?;
     std::thread::Builder::new()
@@ -103,6 +107,7 @@ pub(super) fn check(cancelled: &AtomicBool) -> Result<(), String> {
     super::check_cancelled(cancelled)
 }
 
+#[cfg(any(test, target_os = "linux"))]
 pub(crate) fn cancel(model: LocalModel) -> Result<(), String> {
     let active = ACTIVE.lock().map_err(|e| e.to_string())?;
     if active.as_ref().is_none_or(|(id, _)| *id != model) {
@@ -112,6 +117,7 @@ pub(crate) fn cancel(model: LocalModel) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 pub(crate) fn details(model: LocalModel) -> Result<(u64, bool), String> {
     let manifest = model.manifest()?;
     let bytes = manifest

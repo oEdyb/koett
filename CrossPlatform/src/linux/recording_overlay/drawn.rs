@@ -143,8 +143,7 @@ pub(super) struct Drawn {
     failures: std::cell::Cell<u32>,
     retry_at: std::cell::Cell<Option<Instant>>,
     copying: RefCell<Option<Receiver<Result<(), String>>>>,
-    /// The last phrase heard, and whether the screen was private when it came.
-    heard: RefCell<(String, bool)>,
+    heard: RefCell<privacy::LivePhrase>,
 }
 
 impl Drawn {
@@ -176,21 +175,6 @@ impl Drawn {
         self.retry_at.set(None);
         if let Some(running) = self.running.take() {
             end(running);
-        }
-    }
-
-    /// The last phrase heard, kept off the pill while the screen is being shared.
-    fn said(&self) -> String {
-        let phrase = crate::transcription::heard();
-        let mut heard = self.heard.borrow_mut();
-        if heard.0 != phrase {
-            let private = phrase.is_empty() || !privacy::screen_shared();
-            *heard = (phrase, private);
-        }
-        if heard.1 {
-            heard.0.clone()
-        } else {
-            String::new()
         }
     }
 
@@ -414,7 +398,10 @@ impl RecordingOverlay {
         let look = look(phase, noted, self.copy_failed.get(), text);
         let live = look == Look::Live;
         let said = if live {
-            self.drawn.said()
+            self.drawn
+                .heard
+                .borrow_mut()
+                .visible(crate::transcription::heard(), now)
         } else {
             String::new()
         };

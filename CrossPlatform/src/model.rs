@@ -200,7 +200,7 @@ fn ensure_selected_model_inner(
         progress(ModelProgress::Ready);
         return Ok(destination);
     }
-    let _download = reserved.or_else(|| downloads::reserve(selection).ok());
+    let _download = reserved.map_or_else(|| downloads::reserve(selection), Ok)?;
     let mut progress = downloads::tracked(selection, progress);
     let asr = manifest_artifact(&manifest, ASR_ARTIFACT)?;
     let vad = manifest_artifact(&manifest, VAD_ARTIFACT)?;
