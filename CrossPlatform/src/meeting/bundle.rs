@@ -38,7 +38,15 @@ pub(crate) struct Bundle {
     directory: PathBuf,
     manifest: Manifest,
     writer: AtomicWriter,
-    _lock: File,
+    lock: File,
+}
+
+impl Drop for Bundle {
+    fn drop(&mut self) {
+        // A forked child can still hold the descriptor until exec. Release
+        // ownership now so a recovery scan sees the last committed state.
+        let _ = self.lock.unlock();
+    }
 }
 
 #[cfg(test)]
@@ -96,7 +104,7 @@ impl Bundle {
             directory,
             manifest,
             writer,
-            _lock: lock,
+            lock,
         })
     }
 
@@ -109,7 +117,7 @@ impl Bundle {
             directory,
             manifest,
             writer: AtomicWriter::default(),
-            _lock: lock,
+            lock,
         })
     }
 

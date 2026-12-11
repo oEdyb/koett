@@ -172,10 +172,10 @@ fn another_handle_holding_the_lock_is_active() {
     let manifest = manifest();
     let id = manifest.info.id;
     let created = Bundle::create(&root.0, manifest.clone()).unwrap();
-    let locked_path = created.directory().join(LOCK);
+    let other_handle = File::open(created.directory().join(LOCK)).unwrap();
+    // A concurrent fork can leave a copy open until exec.
+    let _inherited = created.lock.try_clone().unwrap();
     drop(created);
-
-    let other_handle = File::open(locked_path).unwrap();
     other_handle.try_lock().unwrap();
     assert_eq!(
         scan(&root.0, id).unwrap(),

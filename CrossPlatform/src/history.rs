@@ -413,6 +413,7 @@ mod stats_tests {
                 .unwrap()
                 .is_none()
         );
+        drop(store);
         fs::remove_dir_all(directory).unwrap();
     }
 }
