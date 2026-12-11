@@ -248,15 +248,14 @@ fn dispatch_socket(sender: &Sender<TrayAction>, request: MeetingRequest) -> Valu
             Err(state)
         }
     });
-    match result {
-        Ok(Reply::View(view)) => success(view_data(view)),
-        Ok(Reply::Error(ReplyError::EngineBusy)) | Err(ReplyError::EngineBusy)
-            if let MeetingRequest::Status(id) = request =>
-        {
-            with_daemon(with_root(|root| disk_status(root, id)), Ok(true))
-        }
-        Ok(Reply::Error(error)) | Err(error) => failure(&error),
-        Ok(Reply::None) => failure(&ReplyError::OutcomeUnknown),
+    match (result, request) {
+        (Ok(Reply::View(view)), _) => success(view_data(view)),
+        (
+            Ok(Reply::Error(ReplyError::EngineBusy)) | Err(ReplyError::EngineBusy),
+            MeetingRequest::Status(id),
+        ) => with_daemon(with_root(|root| disk_status(root, id)), Ok(true)),
+        (Ok(Reply::Error(error)) | Err(error), _) => failure(&error),
+        (Ok(Reply::None), _) => failure(&ReplyError::OutcomeUnknown),
     }
 }
 

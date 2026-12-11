@@ -23,7 +23,7 @@ LEGACY_LINES = {
     "src/linux/clipboard_owner.rs": 1280,
     "src/linux/control.rs": 489,
     "src/linux/history_view.rs": 574,
-    "src/linux/meeting_control.rs": 500,
+    "src/linux/meeting_control.rs": 499,
     "src/linux/meeting_control/tests.rs": 560,
     "src/linux/output.rs": 985,
     "src/linux/recording_overlay.rs": 1705,
