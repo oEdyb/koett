@@ -2780,19 +2780,19 @@
     },
     {
       "name": "form_urlencoded",
-      "version": "1.2.2",
+      "version": "1.2.3",
       "scope": "cargo-source-all-targets-superset",
       "license": "MIT OR Apache-2.0",
       "files": [
         {
-          "path": "packaging/notices/rust/form_urlencoded-1.2.2/LICENSE-APACHE",
+          "path": "packaging/notices/rust/form_urlencoded-1.2.3/LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
-          "source_url": "https://static.crates.io/crates/form_urlencoded/form_urlencoded-1.2.2.crate"
+          "source_url": "https://static.crates.io/crates/form_urlencoded/form_urlencoded-1.2.3.crate"
         },
         {
-          "path": "packaging/notices/rust/form_urlencoded-1.2.2/LICENSE-MIT",
+          "path": "packaging/notices/rust/form_urlencoded-1.2.3/LICENSE-MIT",
           "sha256": "20c7855c364d57ea4c97889a5e8d98470a9952dade37bd9248b9a54431670e5e",
-          "source_url": "https://static.crates.io/crates/form_urlencoded/form_urlencoded-1.2.2.crate"
+          "source_url": "https://static.crates.io/crates/form_urlencoded/form_urlencoded-1.2.3.crate"
         }
       ],
       "gaps": []
@@ -7982,19 +7982,19 @@
     },
     {
       "name": "serde_json",
-      "version": "1.0.151",
+      "version": "1.0.157",
       "scope": "cargo-source-all-targets-superset",
       "license": "MIT OR Apache-2.0",
       "files": [
         {
-          "path": "packaging/notices/rust/serde_json-1.0.151/LICENSE-APACHE",
+          "path": "packaging/notices/rust/serde_json-1.0.157/LICENSE-APACHE",
           "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
-          "source_url": "https://static.crates.io/crates/serde_json/serde_json-1.0.151.crate"
+          "source_url": "https://static.crates.io/crates/serde_json/serde_json-1.0.157.crate"
         },
         {
-          "path": "packaging/notices/rust/serde_json-1.0.151/LICENSE-MIT",
+          "path": "packaging/notices/rust/serde_json-1.0.157/LICENSE-MIT",
           "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
-          "source_url": "https://static.crates.io/crates/serde_json/serde_json-1.0.151.crate"
+          "source_url": "https://static.crates.io/crates/serde_json/serde_json-1.0.157.crate"
         }
       ],
       "gaps": []
@@ -9530,19 +9530,19 @@
     },
     {
       "name": "url",
-      "version": "2.5.8",
+      "version": "2.5.9",
       "scope": "cargo-source-all-targets-superset",
       "license": "MIT OR Apache-2.0",
       "files": [
         {
-          "path": "packaging/notices/rust/url-2.5.8/LICENSE-APACHE",
+          "path": "packaging/notices/rust/url-2.5.9/LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
-          "source_url": "https://static.crates.io/crates/url/url-2.5.8.crate"
+          "source_url": "https://static.crates.io/crates/url/url-2.5.9.crate"
         },
         {
-          "path": "packaging/notices/rust/url-2.5.8/LICENSE-MIT",
+          "path": "packaging/notices/rust/url-2.5.9/LICENSE-MIT",
           "sha256": "b38f11f6096706e6de553dabe2a7ed142d59b6fa8c97e290c67496154745cdd5",
-          "source_url": "https://static.crates.io/crates/url/url-2.5.8.crate"
+          "source_url": "https://static.crates.io/crates/url/url-2.5.9.crate"
         }
       ],
       "gaps": []

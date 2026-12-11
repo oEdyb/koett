@@ -10,7 +10,7 @@ license = "Apache-2.0"
 [dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "b55f8d8cf0f0554813b9de450c5f90143bf7f4be", default-features = false, features = ["accessibility", "dbus", "native-file-dialog", "png", "svg", "wayland-csd-frame", "x11", "tooling"] }
 rusqlite = { version = "=0.41.0", features = ["bundled"] }
-serde_json = "=1.0.151"
+serde_json = "=1.0.157"
 skrifa = "=0.44.0"
 zeno = "=0.3.3"
 serde = { version = "=1.0.228", features = ["derive"] }

@@ -3,7 +3,7 @@
   "files": [
     {
       "path": "components.json",
-      "sha256": "35222c8376923574928e82e7f78405d1579efe41c0f0f5deb35edd3f0c38ef11",
+      "sha256": "9918e109d59a5dd9564e740dcf28eb9f7073381058610e251200cc0fa826c4b1",
       "bytes": 467723
     },
     {
@@ -1822,12 +1822,12 @@
       "bytes": 1072
     },
     {
-      "path": "rust/form_urlencoded-1.2.2/LICENSE-APACHE",
+      "path": "rust/form_urlencoded-1.2.3/LICENSE-APACHE",
       "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
       "bytes": 10847
     },
     {
-      "path": "rust/form_urlencoded-1.2.2/LICENSE-MIT",
+      "path": "rust/form_urlencoded-1.2.3/LICENSE-MIT",
       "sha256": "20c7855c364d57ea4c97889a5e8d98470a9952dade37bd9248b9a54431670e5e",
       "bytes": 1072
     },
@@ -4137,12 +4137,12 @@
       "bytes": 1023
     },
     {
-      "path": "rust/serde_json-1.0.151/LICENSE-APACHE",
+      "path": "rust/serde_json-1.0.157/LICENSE-APACHE",
       "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
       "bytes": 9723
     },
     {
-      "path": "rust/serde_json-1.0.151/LICENSE-MIT",
+      "path": "rust/serde_json-1.0.157/LICENSE-MIT",
       "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
       "bytes": 1023
     },
@@ -4877,12 +4877,12 @@
       "bytes": 1055
     },
     {
-      "path": "rust/url-2.5.8/LICENSE-APACHE",
+      "path": "rust/url-2.5.9/LICENSE-APACHE",
       "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
       "bytes": 10847
     },
     {
-      "path": "rust/url-2.5.8/LICENSE-MIT",
+      "path": "rust/url-2.5.9/LICENSE-MIT",
       "sha256": "b38f11f6096706e6de553dabe2a7ed142d59b6fa8c97e290c67496154745cdd5",
       "bytes": 1072
     },

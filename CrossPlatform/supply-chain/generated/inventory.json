@@ -5922,16 +5922,16 @@
       "bundled_license_files": [
         {
           "bytes": 10847,
-          "path": "CrossPlatform/packaging/notices/rust/form_urlencoded-1.2.2/LICENSE-APACHE",
+          "path": "CrossPlatform/packaging/notices/rust/form_urlencoded-1.2.3/LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
         },
         {
           "bytes": 1072,
-          "path": "CrossPlatform/packaging/notices/rust/form_urlencoded-1.2.2/LICENSE-MIT",
+          "path": "CrossPlatform/packaging/notices/rust/form_urlencoded-1.2.3/LICENSE-MIT",
           "sha256": "20c7855c364d57ea4c97889a5e8d98470a9952dade37bd9248b9a54431670e5e"
         }
       ],
-      "cargo_checksum_sha256": "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf",
+      "cargo_checksum_sha256": "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e",
       "declared_license": "MIT OR Apache-2.0",
       "group": "rust-package",
       "license_files": [
@@ -5950,10 +5950,10 @@
       "normalized_declared_license": "MIT OR Apache-2.0",
       "notice_state": "bundled",
       "repository": "https://github.com/servo/rust-url",
-      "sbom_ref": "pkg:cargo/form_urlencoded@1.2.2",
+      "sbom_ref": "pkg:cargo/form_urlencoded@1.2.3",
       "selected_license": "MIT",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "version": "1.2.2"
+      "version": "1.2.3"
     },
     {
       "bundled_license_files": [
@@ -14832,16 +14832,16 @@
       "bundled_license_files": [
         {
           "bytes": 9723,
-          "path": "CrossPlatform/packaging/notices/rust/serde_json-1.0.151/LICENSE-APACHE",
+          "path": "CrossPlatform/packaging/notices/rust/serde_json-1.0.157/LICENSE-APACHE",
           "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
         },
         {
           "bytes": 1023,
-          "path": "CrossPlatform/packaging/notices/rust/serde_json-1.0.151/LICENSE-MIT",
+          "path": "CrossPlatform/packaging/notices/rust/serde_json-1.0.157/LICENSE-MIT",
           "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
         }
       ],
-      "cargo_checksum_sha256": "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14",
+      "cargo_checksum_sha256": "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc",
       "declared_license": "MIT OR Apache-2.0",
       "group": "rust-package",
       "license_files": [
@@ -14860,10 +14860,10 @@
       "normalized_declared_license": "MIT OR Apache-2.0",
       "notice_state": "bundled",
       "repository": "https://github.com/serde-rs/json",
-      "sbom_ref": "pkg:cargo/serde_json@1.0.151",
+      "sbom_ref": "pkg:cargo/serde_json@1.0.157",
       "selected_license": "MIT",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "version": "1.0.151"
+      "version": "1.0.157"
     },
     {
       "bundled_license_files": [
@@ -17540,16 +17540,16 @@
       "bundled_license_files": [
         {
           "bytes": 10847,
-          "path": "CrossPlatform/packaging/notices/rust/url-2.5.8/LICENSE-APACHE",
+          "path": "CrossPlatform/packaging/notices/rust/url-2.5.9/LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
         },
         {
           "bytes": 1072,
-          "path": "CrossPlatform/packaging/notices/rust/url-2.5.8/LICENSE-MIT",
+          "path": "CrossPlatform/packaging/notices/rust/url-2.5.9/LICENSE-MIT",
           "sha256": "b38f11f6096706e6de553dabe2a7ed142d59b6fa8c97e290c67496154745cdd5"
         }
       ],
-      "cargo_checksum_sha256": "ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed",
+      "cargo_checksum_sha256": "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a",
       "declared_license": "MIT OR Apache-2.0",
       "group": "rust-package",
       "license_files": [
@@ -17568,10 +17568,10 @@
       "normalized_declared_license": "MIT OR Apache-2.0",
       "notice_state": "bundled",
       "repository": "https://github.com/servo/rust-url",
-      "sbom_ref": "pkg:cargo/url@2.5.8",
+      "sbom_ref": "pkg:cargo/url@2.5.9",
       "selected_license": "MIT",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "version": "2.5.8"
+      "version": "2.5.9"
     },
     {
       "bundled_license_files": [
@@ -23325,7 +23325,7 @@
       "dependsOn": [
         "pkg:cargo/percent-encoding@2.3.2"
       ],
-      "ref": "pkg:cargo/form_urlencoded@1.2.2"
+      "ref": "pkg:cargo/form_urlencoded@1.2.3"
     },
     {
       "dependsOn": [
@@ -24089,14 +24089,14 @@
         "pkg:cargo/ringbuf@0.5.2",
         "pkg:cargo/rusqlite@0.41.0",
         "pkg:cargo/serde@1.0.229",
-        "pkg:cargo/serde_json@1.0.151",
+        "pkg:cargo/serde_json@1.0.157",
         "pkg:cargo/sha2@0.11.0",
         "pkg:cargo/sherpa-onnx@1.13.5",
         "pkg:cargo/tar@0.4.46",
         "pkg:cargo/time@0.3.55",
         "pkg:cargo/tokio@1.53.3",
         "pkg:cargo/ureq@3.4.0",
-        "pkg:cargo/url@2.5.8",
+        "pkg:cargo/url@2.5.9",
         "pkg:cargo/uuid@1.29.0",
         "pkg:cargo/wayland-client@0.31.15",
         "pkg:cargo/wayland-protocols-misc@0.3.12",
@@ -24142,7 +24142,7 @@
         "pkg:cargo/rune@0.0.1",
         "pkg:cargo/rusqlite@0.41.0",
         "pkg:cargo/serde@1.0.228",
-        "pkg:cargo/serde_json@1.0.151",
+        "pkg:cargo/serde_json@1.0.157",
         "pkg:cargo/skrifa@0.44.0",
         "pkg:cargo/zeno@0.3.3"
       ],
@@ -25268,7 +25268,7 @@
         "pkg:cargo/rune-motion@0.1.0",
         "pkg:cargo/rustc-hash@2.1.3",
         "pkg:cargo/serde@1.0.228",
-        "pkg:cargo/serde_json@1.0.151",
+        "pkg:cargo/serde_json@1.0.157",
         "pkg:cargo/wasm-bindgen-futures@0.4.79",
         "pkg:cargo/wasm-bindgen@0.2.129",
         "pkg:cargo/web-sys@0.3.106",
@@ -25283,7 +25283,7 @@
         "pkg:cargo/parley@0.12.0",
         "pkg:cargo/rune-core@0.0.1",
         "pkg:cargo/rune-text@0.0.1",
-        "pkg:cargo/serde_json@1.0.151",
+        "pkg:cargo/serde_json@1.0.157",
         "pkg:cargo/unicode-segmentation@1.13.3",
         "pkg:cargo/zeroize@1.9.1"
       ],
@@ -25355,7 +25355,7 @@
       "dependsOn": [
         "pkg:cargo/blake3@1.8.7",
         "pkg:cargo/libc@0.2.191",
-        "pkg:cargo/serde_json@1.0.151"
+        "pkg:cargo/serde_json@1.0.157"
       ],
       "ref": "pkg:cargo/rune-preview@0.0.1"
     },
@@ -25465,7 +25465,7 @@
         "pkg:cargo/rune-edit@0.0.1",
         "pkg:cargo/rune-image@0.0.1",
         "pkg:cargo/rustc-hash@2.1.3",
-        "pkg:cargo/serde_json@1.0.151",
+        "pkg:cargo/serde_json@1.0.157",
         "pkg:cargo/wasm-bindgen-futures@0.4.79",
         "pkg:cargo/wasm-bindgen@0.2.129",
         "pkg:cargo/wayland-client@0.31.15",
@@ -25531,7 +25531,7 @@
         "pkg:cargo/rustc-demangle@0.1.28",
         "pkg:cargo/rustc-hash@2.1.3",
         "pkg:cargo/serde@1.0.228",
-        "pkg:cargo/serde_json@1.0.151",
+        "pkg:cargo/serde_json@1.0.157",
         "pkg:cargo/taffy@0.15.0",
         "pkg:cargo/unicode-segmentation@1.13.3",
         "pkg:cargo/wasm-bindgen-futures@0.4.79",
@@ -25781,7 +25781,7 @@
         "pkg:cargo/serde_core@1.0.229",
         "pkg:cargo/zmij@1.0.23"
       ],
-      "ref": "pkg:cargo/serde_json@1.0.151"
+      "ref": "pkg:cargo/serde_json@1.0.157"
     },
     {
       "dependsOn": [
@@ -25818,7 +25818,7 @@
     {
       "dependsOn": [
         "pkg:cargo/serde@1.0.229",
-        "pkg:cargo/serde_json@1.0.151",
+        "pkg:cargo/serde_json@1.0.157",
         "pkg:cargo/sherpa-onnx-sys@1.13.5"
       ],
       "ref": "pkg:cargo/sherpa-onnx@1.13.5"
@@ -26348,7 +26348,7 @@
         "pkg:cargo/once_cell@1.21.4",
         "pkg:cargo/rustls-pki-types@1.15.1",
         "pkg:cargo/rustls@0.23.46",
-        "pkg:cargo/url@2.5.8",
+        "pkg:cargo/url@2.5.9",
         "pkg:cargo/webpki-roots@0.26.11"
       ],
       "ref": "pkg:cargo/ureq@2.12.1"
@@ -26372,12 +26372,12 @@
     },
     {
       "dependsOn": [
-        "pkg:cargo/form_urlencoded@1.2.2",
+        "pkg:cargo/form_urlencoded@1.2.3",
         "pkg:cargo/idna@1.1.0",
         "pkg:cargo/percent-encoding@2.3.2",
         "pkg:cargo/serde@1.0.229"
       ],
-      "ref": "pkg:cargo/url@2.5.8"
+      "ref": "pkg:cargo/url@2.5.9"
     },
     {
       "dependsOn": [
@@ -27631,12 +27631,12 @@
     {
       "bytes": 85855,
       "path": "CrossPlatform/Cargo.lock",
-      "sha256": "45359bc23e4f54f24ca7de8d70cad8bee7bb08fb7bad6bf32bda651210b52f65"
+      "sha256": "b5ed1fb17996d4d5b5c1c28285a79946e6fcb1aa7156edbd1b449bc530c48054"
     },
     {
       "bytes": 3841,
       "path": "CrossPlatform/Cargo.toml",
-      "sha256": "0057647ee3acbc39692c5f431b9eaf2f2be78b0794e484060fec301ff413c524"
+      "sha256": "9a2fdc9553f210a0a9199837b7d5dcc9db64d61e2d7d3e5b3e0ae0a2c3207a7a"
     },
     {
       "bytes": 8178,
@@ -27701,12 +27701,12 @@
     {
       "bytes": 118537,
       "path": "Window/Cargo.lock",
-      "sha256": "bdf5bd4d31e60b01bc8fad4bef12fe367b85e4759b20491d775476be888e6d47"
+      "sha256": "29825615a8aa02062627c7e925a168efaf4ed6c4cd8b958b88422d8f560d8baf"
     },
     {
       "bytes": 1224,
       "path": "Window/Cargo.toml",
-      "sha256": "ca18238a3ef86b468365a955e54145a7a70ebab6e11864862b97cf8fe2e2be27"
+      "sha256": "dd6f9771c84a681e911be637499a9f07dc4470b24ba0c4b6fc77e27f19874351"
     },
     {
       "bytes": 66,
@@ -28382,7 +28382,7 @@
       "selected": "MIT"
     },
     {
-      "component": "pkg:cargo/form_urlencoded@1.2.2",
+      "component": "pkg:cargo/form_urlencoded@1.2.3",
       "declared": "MIT OR Apache-2.0",
       "normalized_declared": "MIT OR Apache-2.0",
       "selected": "MIT"
@@ -29360,7 +29360,7 @@
       "selected": "MIT"
     },
     {
-      "component": "pkg:cargo/serde_json@1.0.151",
+      "component": "pkg:cargo/serde_json@1.0.157",
       "declared": "MIT OR Apache-2.0",
       "normalized_declared": "MIT OR Apache-2.0",
       "selected": "MIT"
@@ -29654,7 +29654,7 @@
       "selected": "MIT"
     },
     {
-      "component": "pkg:cargo/url@2.5.8",
+      "component": "pkg:cargo/url@2.5.9",
       "declared": "MIT OR Apache-2.0",
       "normalized_declared": "MIT OR Apache-2.0",
       "selected": "MIT"
