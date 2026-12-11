@@ -61,7 +61,7 @@ class PackageTests(unittest.TestCase):
             runtime = runtime_fixture(Path(directory))
             receipt = Path(directory) / 'native.json'
             receipt.write_text(json.dumps({'source_commit': SOURCE_COMMIT, 'shared_context_sha256': PATCHED_SHA256}))
-            result = subprocess.run(['python3', str(ROOT / 'scripts/package_linux.py'), '--flavor', 'system-runtime', '--binary', '/bin/true', '--native-build-receipt', str(receipt), '--output', directory, '--transcribe-runtime', str(runtime)], check=True, capture_output=True, text=True)
+            result = subprocess.run(['python3', str(ROOT / 'scripts/package_linux.py'), '--flavor', 'system-runtime', '--binary', '/bin/true', '--window-binary', '/bin/true', '--native-build-receipt', str(receipt), '--output', directory, '--transcribe-runtime', str(runtime)], check=True, capture_output=True, text=True)
             import tarfile
             with tarfile.open(json.loads(result.stdout)['archive']) as archive:
                 members = list(archive)
@@ -69,9 +69,9 @@ class PackageTests(unittest.TestCase):
                 self.assertEqual(json.load(archive.extractfile(candidate))['kind'], 'linux-preview-candidate')
                 names = {Path(item.name).name for item in members}
                 for item in members:
-                    if Path(item.name).name in ['install.sh', 'koett'] and item.isfile():
+                    if Path(item.name).name in ['install.sh', 'koett', 'koett-window'] and item.isfile():
                         self.assertTrue(item.mode & 0o111, item.name)
-            self.assertTrue({'install.py', 'install.sh', 'preflight.py', 'files.json', 'SYSTEM-RUNTIME.md', 'koett', 'libtranscribe.so', 'libggml-cpu-x64.so', 'transcribe-build-receipt.json'}.issubset(names))
+            self.assertTrue({'install.py', 'install.sh', 'preflight.py', 'files.json', 'SYSTEM-RUNTIME.md', 'koett', 'koett-window', 'libtranscribe.so', 'libggml-cpu-x64.so', 'transcribe-build-receipt.json'}.issubset(names))
             self.assertFalse(any(name.endswith('.a') for name in names))
             payload = Path(directory) / Path(candidate.name).parent
             checked = subprocess.run(['python3', str(payload / 'preflight.py')], capture_output=True, text=True)
@@ -92,6 +92,24 @@ class PackageTests(unittest.TestCase):
             result = subprocess.run([str(root / 'koett')], capture_output=True, text=True, check=True)
             self.assertIn('LD_LIBRARY_PATH=' + str(root / 'runtime/transcribe/lib') + ':', result.stdout)
 
+    def test_preflight_checks_helper_without_launching_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'libexec').mkdir()
+            shutil.copy2(ROOT / 'packaging/linux/preflight.py', root / 'preflight.py')
+            helper = root / 'libexec/koett-window'
+            marker = root / 'launched'
+            helper.write_text('#!/bin/sh\ntouch "' + str(marker) + '"\nexit 99\n')
+            command = ['python3', str(root / 'preflight.py')]
+            for mode, available in [(0o644, False), (0o755, True)]:
+                helper.chmod(mode)
+                result = subprocess.run(command, capture_output=True, text=True)
+                self.assertEqual(json.loads(result.stdout)['required']['libexec/koett-window']['available'], available)
+                self.assertFalse(marker.exists())
+            helper.unlink()
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertFalse(json.loads(result.stdout)['required']['libexec/koett-window']['available'])
+
     def test_system_runtime_requires_cohere_instead_of_silently_shipping_without_it(self):
         result = subprocess.run(['python3', str(ROOT / 'scripts/package_linux.py'),
                                  '--flavor', 'system-runtime', '--output', '/unused'],
@@ -104,7 +122,7 @@ class PackageTests(unittest.TestCase):
             root = Path(directory)
             receipt = root / 'native.json'
             output = root / 'packages'
-            command = ['python3', str(ROOT / 'scripts/package_linux.py'), '--flavor', 'system-runtime', '--binary', '/bin/true', '--native-build-receipt', str(receipt), '--output', str(output), '--transcribe-runtime', str(runtime_fixture(root))]
+            command = ['python3', str(ROOT / 'scripts/package_linux.py'), '--flavor', 'system-runtime', '--binary', '/bin/true', '--window-binary', '/bin/true', '--native-build-receipt', str(receipt), '--output', str(output), '--transcribe-runtime', str(runtime_fixture(root))]
             for value in [None, [], {'source_commit': SOURCE_COMMIT}, {'source_commit': SOURCE_COMMIT, 'shared_context_sha256': 'stale'}]:
                 with self.subTest(value=value):
                     if value is not None:
@@ -121,6 +139,25 @@ class PackageTests(unittest.TestCase):
 
 
 class InstallTests(unittest.TestCase):
+    def test_missing_or_unexecutable_helper_is_rejected_before_deployment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            package = self.package_fixture(root)
+            prefix = root / 'prefix'
+            command = ['python3', str(package / 'install.py'), '--prefix', str(prefix)]
+            helper = package / 'libexec/koett-window'
+            helper.chmod(0o644)
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertIn('not executable', result.stderr)
+            self.assertFalse(prefix.exists())
+            helper.unlink()
+            manifest = json.loads((package / 'files.json').read_text())
+            del manifest['libexec/koett-window']
+            (package / 'files.json').write_text(json.dumps(manifest))
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertIn('missing', result.stderr)
+            self.assertFalse(prefix.exists())
+
     def test_prefix_inside_package_is_rejected_before_mutation(self):
         with tempfile.TemporaryDirectory() as directory:
             package = Path(directory) / 'package'
@@ -170,6 +207,8 @@ class InstallTests(unittest.TestCase):
             for name in ['install.py', 'com.olledyberg.Koett.desktop', 'com.olledyberg.Koett.svg']:
                 (package / name).write_bytes((ROOT / 'packaging/linux' / name).read_bytes())
             (package / 'koett').write_text('fixture; never executed')
+            (package / 'libexec').mkdir()
+            shutil.copy2('/bin/true', package / 'libexec/koett-window')
             runtime = runtime_fixture(package)
             runtime.rename(package / 'runtime')
             files = {p.relative_to(package).as_posix(): installer.sha(p) for p in package.rglob('*') if p.is_file()}
@@ -178,6 +217,8 @@ class InstallTests(unittest.TestCase):
             command = ['python3', str(package / 'install.py'), '--prefix', str(prefix)]
             subprocess.run(command, check=True, capture_output=True)
             target = (prefix / 'bin/koett').resolve()
+            self.assertEqual((target.parent / 'libexec/koett-window').read_bytes(), Path('/bin/true').read_bytes())
+            self.assertTrue(os.access(target.parent / 'libexec/koett-window', os.X_OK))
             self.assertTrue((target.parent / 'runtime/lib/libtranscribe.so').is_symlink())
             subprocess.run(command, check=True, capture_output=True)
             self.assertEqual(target, (prefix / 'bin/koett').resolve())
@@ -192,7 +233,9 @@ class InstallTests(unittest.TestCase):
         for name in ['install.py', 'com.olledyberg.Koett.desktop', 'com.olledyberg.Koett.svg']:
             (package / name).write_bytes((ROOT / 'packaging/linux' / name).read_bytes())
         (package / 'koett').write_text('fixture; never executed')
-        (package / 'files.json').write_text(json.dumps({p.name: installer.sha(p) for p in package.iterdir()}))
+        (package / 'libexec').mkdir()
+        shutil.copy2('/bin/true', package / 'libexec/koett-window')
+        (package / 'files.json').write_text(json.dumps({p.relative_to(package).as_posix(): installer.sha(p) for p in package.rglob('*') if p.is_file()}))
         return package
 
     def test_a_failed_desktop_write_leaves_the_launcher_alone(self):
@@ -204,7 +247,7 @@ class InstallTests(unittest.TestCase):
             subprocess.run(command, check=True, capture_output=True)
             first = (prefix / 'bin/koett').resolve()
             (package / 'koett').write_text('next version; never executed')
-            (package / 'files.json').write_text(json.dumps({p.name: installer.sha(p) for p in package.iterdir() if p.name != 'files.json'}))
+            (package / 'files.json').write_text(json.dumps({p.relative_to(package).as_posix(): installer.sha(p) for p in package.rglob('*') if p.is_file() and p.name != 'files.json'}))
             # A file where the icon folder should be makes the icon write fail.
             icons = prefix / 'share/icons'
             shutil.rmtree(icons)

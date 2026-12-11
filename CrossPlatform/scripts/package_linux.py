@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import json
+import os
 import platform
 import shutil
 import subprocess
@@ -39,6 +40,7 @@ def validate_native_receipt(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=Path("target/release/koett"))
+    parser.add_argument("--window-binary", type=Path, default=Path("../Window/target/release/koett-window"))
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--flavor", choices=["current-pc", "system-runtime"], default="current-pc")
     parser.add_argument("--gtk-runtime", type=Path)
@@ -63,6 +65,9 @@ def main():
     binary = args.binary.resolve()
     if not binary.is_file():
         parser.error(f"binary not found: {binary}")
+    window = args.window_binary.resolve()
+    if not window.is_file() or not os.access(window, os.X_OK):
+        parser.error(f"window binary missing or not executable: {window}")
     native = args.native_build_receipt or ((args.asr_runtime / "build-receipt.json") if args.flavor == "current-pc" else root / "native-build/build-receipt.json")
     validate_native_receipt(native)
     validate(root)
@@ -75,6 +80,7 @@ def main():
     destination.mkdir(parents=True, exist_ok=False)
     (destination / "libexec").mkdir()
     shutil.copy2(binary, destination / "libexec/koett")
+    shutil.copy2(window, destination / "libexec/koett-window")
     shutil.copy2(root / "packaging/linux/koett-launcher", destination / "koett")
     (destination / "koett").chmod(0o755)
     shutil.copy2(root / "packaging/linux/install.py", destination / "install.py")
@@ -109,6 +115,7 @@ def main():
         shutil.copy2(root / "packaging/linux" / filename, destination / filename)
     (destination / "install.sh").chmod(0o755)
     (destination / "libexec/koett").chmod(0o755)
+    (destination / "libexec/koett-window").chmod(0o755)
     for filename in ["README.md", "THIRD_PARTY_NOTICES.md"]:
         shutil.copy2(root / filename, destination / filename)
     shutil.copy2(root.parent / "LICENSE", destination / "LICENSE")
@@ -116,7 +123,8 @@ def main():
     receipt = {"kind": "linux-preview-candidate" if args.flavor == "system-runtime" else "local-candidate-not-public-release", "flavor": args.flavor,
                "runtime": "app-scoped CachyOS GTK and llama; ASR statically linked" if args.flavor == "current-pc" else "host GTK >= 4.6, ALSA and ELF dependencies; Parakeet statically linked; bundled Cohere CPU; llama optional", "source_revision": revision,
                "source_dirty": dirty, "binary_sha256": digest(binary),
-               "binary_bytes": binary.stat().st_size, "cohere_runtime": args.transcribe_runtime is not None}
+               "binary_bytes": binary.stat().st_size, "window_binary_sha256": digest(window),
+               "window_binary_bytes": window.stat().st_size, "cohere_runtime": args.transcribe_runtime is not None}
     if args.flavor == "current-pc":
         shutil.copy2(root / "packaging/linux/CURRENT-PC.md", destination / "CURRENT-PC.md")
     if args.flavor == "system-runtime":

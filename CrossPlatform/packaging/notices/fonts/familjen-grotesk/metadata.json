@@ -1,0 +1,8 @@
+{
+  "path": "Window/assets/FamiljenGrotesk.ttf",
+  "sha256": "1a6be7f2ca09018e38a97fa457990ef7bc952a84bc03bd7e7d5286e4a1e70ffe",
+  "license": "OFL-1.1",
+  "license_path": "fonts/familjen-grotesk/OFL.txt",
+  "license_source_url": "https://raw.githubusercontent.com/Familjen-Sthlm/Familjen-Grotesk/de7dfe09f6014e43bfad3724ac4a07b95972763c/OFL.txt",
+  "verification": "Embedded name table identifies Copyright 2021 The Familjen Grotesk Project Authors (https://github.com/Familjen-Sthlm/Familjen-Grotesk), Version 2.002, and license URL https://scripts.sil.org/OFL. The named authors license this font under SIL OFL 1.1. This subset is not byte-identical to the full upstream font."
+}

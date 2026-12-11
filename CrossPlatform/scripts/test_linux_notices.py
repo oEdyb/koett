@@ -17,6 +17,8 @@ class LinuxNoticeTests(unittest.TestCase):
         shutil.copytree(ROOT / 'packaging/notices', self.folder)
         font_path = Path('Sources/Koett/Resources/AssistantRenderer/fonts')
         shutil.copytree(ROOT.parent / font_path, self.root.parent / font_path)
+        window_fonts = Path('Window/assets')
+        shutil.copytree(ROOT.parent / window_fonts, self.root.parent / window_fonts)
 
     def reindex(self):
         files = [
@@ -83,6 +85,17 @@ class LinuxNoticeTests(unittest.TestCase):
         font = self.root.parent / 'Sources/Koett/Resources/AssistantRenderer/fonts/new.woff2'
         font.write_bytes(b'new font')
         with self.assertRaisesRegex(ValueError, 'embedded font set differs'):
+            validate(self.root)
+
+    def test_window_font_update_requires_reviewed_metadata(self):
+        (self.root.parent / 'Window/assets/FamiljenGrotesk.ttf').write_bytes(b'changed font')
+        with self.assertRaisesRegex(ValueError, 'embedded window font differs'):
+            validate(self.root)
+
+    def test_window_font_license_required_even_if_reindexed(self):
+        (self.folder / 'fonts/familjen-grotesk/OFL.txt').unlink()
+        self.reindex()
+        with self.assertRaisesRegex(ValueError, 'required notice missing'):
             validate(self.root)
 
 

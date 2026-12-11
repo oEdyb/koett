@@ -24,6 +24,8 @@ REQUIRED = [
     'renderer/dompurify-LICENSE.txt', 'renderer/dompurify-LICENSE-MPL.txt',
     'renderer/katex-font-OFL-1.1.txt', 'renderer/katex-font-copyrights.txt',
     'renderer/katex-font-metadata.json', 'release-review-sources.json',
+    'fonts/familjen-grotesk/OFL.txt', 'fonts/familjen-grotesk/metadata.json',
+    'rust/rune-0.0.1/LICENSE', 'rust/rune-0.0.1/THIRD_PARTY_NOTICES.md',
 ]
 
 
@@ -56,6 +58,9 @@ def validate(root=ROOT):
         path = font_root / Path(item['path']).name
         if hashlib.sha256(path.read_bytes()).hexdigest() != item['sha256']:
             raise ValueError(f'embedded font differs from reviewed notice metadata: {path.name}')
+    window_font = json.loads((folder / 'fonts/familjen-grotesk/metadata.json').read_text())
+    if hashlib.sha256((root.parent / window_font['path']).read_bytes()).hexdigest() != window_font['sha256']:
+        raise ValueError('embedded window font differs from reviewed notice metadata')
     return len(actual)
 
 

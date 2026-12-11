@@ -3,11 +3,12 @@ name = "koett-window"
 version = "0.4.0"
 edition = "2024"
 publish = false
+license = "Apache-2.0"
 
 [workspace]
 
 [dependencies]
-rune = { path = "/home/olle/.cache/rune-src/crates/rune", default-features = false, features = ["accessibility", "dbus", "native-file-dialog", "png", "svg", "wayland-csd-frame", "x11", "tooling"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "b55f8d8cf0f0554813b9de450c5f90143bf7f4be", default-features = false, features = ["accessibility", "dbus", "native-file-dialog", "png", "svg", "wayland-csd-frame", "x11", "tooling"] }
 rusqlite = { version = "=0.41.0", features = ["bundled"] }
 serde_json = "=1.0.151"
 skrifa = "=0.44.0"
@@ -15,11 +16,11 @@ zeno = "=0.3.3"
 serde = { version = "=1.0.228", features = ["derive"] }
 
 [patch.crates-io]
-wgpu-hal = { path = "/home/olle/.cache/rune-src/vendor/wgpu-hal" }
-naga = { path = "/home/olle/.cache/rune-src/vendor/naga" }
-winit = { path = "/home/olle/.cache/rune-src/vendor/winit" }
-sctk-adwaita = { path = "/home/olle/.cache/rune-src/vendor/sctk-adwaita" }
-parley_engine = { path = "/home/olle/.cache/rune-src/vendor/parley_engine" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "b55f8d8cf0f0554813b9de450c5f90143bf7f4be" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "b55f8d8cf0f0554813b9de450c5f90143bf7f4be" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "b55f8d8cf0f0554813b9de450c5f90143bf7f4be" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "b55f8d8cf0f0554813b9de450c5f90143bf7f4be" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "b55f8d8cf0f0554813b9de450c5f90143bf7f4be" }
 
 [profile.dev]
 opt-level = 2

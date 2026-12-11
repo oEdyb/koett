@@ -49,8 +49,8 @@ jobs:
           CACHE_KEYS: |
             cargo-v2-msrv-${{ hashFiles('CrossPlatform/Cargo.lock', 'CrossPlatform/Cargo.toml', 'CrossPlatform/rust-toolchain.toml', 'CrossPlatform/.cargo/config.toml') }}
             cargo-v2-windows-2025-${{ hashFiles('CrossPlatform/Cargo.lock', 'CrossPlatform/Cargo.toml', 'CrossPlatform/rust-toolchain.toml', 'CrossPlatform/.cargo/config.toml') }}
-            cargo-v2-linux-x86_64-${{ hashFiles('CrossPlatform/Cargo.lock', 'CrossPlatform/Cargo.toml', 'CrossPlatform/rust-toolchain.toml', 'CrossPlatform/.cargo/config.toml') }}
-            cargo-v2-linux-arm64-${{ hashFiles('CrossPlatform/Cargo.lock', 'CrossPlatform/Cargo.toml', 'CrossPlatform/rust-toolchain.toml', 'CrossPlatform/.cargo/config.toml') }}
+            cargo-v2-linux-x86_64-${{ hashFiles('CrossPlatform/Cargo.lock', 'CrossPlatform/Cargo.toml', 'CrossPlatform/rust-toolchain.toml', 'CrossPlatform/.cargo/config.toml', 'Window/Cargo.lock', 'Window/Cargo.toml', 'Window/rust-toolchain.toml') }}
+            cargo-v2-linux-arm64-${{ hashFiles('CrossPlatform/Cargo.lock', 'CrossPlatform/Cargo.toml', 'CrossPlatform/rust-toolchain.toml', 'CrossPlatform/.cargo/config.toml', 'Window/Cargo.lock', 'Window/Cargo.toml', 'Window/rust-toolchain.toml') }}
             native-v1-windows-2025-${{ hashFiles('CrossPlatform/scripts/build_asr_native.py', 'CrossPlatform/scripts/shared_context_patch.py', 'CrossPlatform/scripts/shared_context.patch') }}
             native-v1-ubuntu-22.04-${{ hashFiles('CrossPlatform/scripts/build_asr_native.py', 'CrossPlatform/scripts/shared_context_patch.py', 'CrossPlatform/scripts/shared_context.patch') }}
             native-v1-ubuntu-22.04-arm-${{ hashFiles('CrossPlatform/scripts/build_asr_native.py', 'CrossPlatform/scripts/shared_context_patch.py', 'CrossPlatform/scripts/shared_context.patch') }}
@@ -92,6 +92,7 @@ jobs:
         run: |
           rustup toolchain install 1.98.0 --profile minimal --component clippy,rustfmt
           rustup default 1.98.0
+          rustup toolchain install 1.99.1 --profile minimal
       - name: Check workflow pins
         run: python3 scripts/test_workflow_pins.py
       - name: Test cache trimming
@@ -388,7 +389,7 @@ jobs:
       # near CI. Raise the build with every release, or no installed app will be offered it.
       KOETT_UPDATE_FEED: https://github.com/oEdyb/koett/releases/latest/download/appcast-linux-${{ matrix.machine }}.json
       KOETT_UPDATE_PUBLIC_KEY: I+ZaL5YxtKgUOxHWxzZApQ2914ztnA/Y24oYzdGXYrg=
-      KOETT_UPDATE_BUILD: "4"
+      KOETT_UPDATE_BUILD: "5"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -414,7 +415,7 @@ jobs:
           sudo apt-get install $options -y --no-install-recommends \
             clang cmake libasound2-dev libfontconfig1-dev libudev-dev \
             libwayland-dev libx11-dev libxcb-shape0-dev libxcb-xfixes0-dev \
-            libxkbcommon-dev libgtk-4-dev ninja-build pkg-config rpm libarchive-tools zstd
+            libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev libgtk-4-dev ninja-build pkg-config rpm libarchive-tools zstd
       - name: Save system packages
         if: github.ref == 'refs/heads/main' && !inputs.clean && steps.apt_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -425,6 +426,7 @@ jobs:
         run: |
           rustup toolchain install 1.98.0 --profile minimal --component clippy,rustfmt
           rustup default 1.98.0
+          rustup toolchain install 1.99.1 --profile minimal
       - name: Restore native libraries
         id: native_cache
         if: ${{ !inputs.clean }}
@@ -473,7 +475,8 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             CrossPlatform/target
-          key: cargo-v2-linux-${{ matrix.architecture }}-${{ hashFiles('CrossPlatform/Cargo.lock', 'CrossPlatform/Cargo.toml', 'CrossPlatform/rust-toolchain.toml', 'CrossPlatform/.cargo/config.toml') }}
+            Window/target
+          key: cargo-v2-linux-${{ matrix.architecture }}-${{ hashFiles('CrossPlatform/Cargo.lock', 'CrossPlatform/Cargo.toml', 'CrossPlatform/rust-toolchain.toml', 'CrossPlatform/.cargo/config.toml', 'Window/Cargo.lock', 'Window/Cargo.toml', 'Window/rust-toolchain.toml') }}
           # By architecture: a runner name would also match ubuntu-22.04-arm's caches.
           restore-keys: cargo-v2-linux-${{ matrix.architecture }}-
       - name: Restore speech model
@@ -491,6 +494,9 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Build
         run: cargo build --release --locked --bin koett
+      - name: Build window helper
+        working-directory: Window
+        run: cargo +1.99.1 build --release --locked
       # Here because it's the only place arm64 gets run, and a mismatch strands that install.
       - name: Check the updater settings in the binary
         run: |
@@ -530,8 +536,8 @@ jobs:
         run: python3 -m unittest discover -s scripts -p 'test_package_linux*.py'
       - name: Package
         run: |
-          strip target/release/koett
-          python3 scripts/package_linux.py --flavor system-runtime --output dist --transcribe-runtime native-build/transcribe-runtime
+          strip target/release/koett ../Window/target/release/koett-window
+          python3 scripts/package_linux.py --flavor system-runtime --output dist --transcribe-runtime native-build/transcribe-runtime --window-binary ../Window/target/release/koett-window
       - name: Build native distro packages
         run: |
           archive=$(find dist -maxdepth 1 -name 'Koett-Linux-*.tar.gz' -print -quit)
@@ -584,4 +590,5 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             CrossPlatform/target
-          key: cargo-v2-linux-${{ matrix.architecture }}-${{ hashFiles('CrossPlatform/Cargo.lock', 'CrossPlatform/Cargo.toml', 'CrossPlatform/rust-toolchain.toml', 'CrossPlatform/.cargo/config.toml') }}
+            Window/target
+          key: cargo-v2-linux-${{ matrix.architecture }}-${{ hashFiles('CrossPlatform/Cargo.lock', 'CrossPlatform/Cargo.toml', 'CrossPlatform/rust-toolchain.toml', 'CrossPlatform/.cargo/config.toml', 'Window/Cargo.lock', 'Window/Cargo.toml', 'Window/rust-toolchain.toml') }}

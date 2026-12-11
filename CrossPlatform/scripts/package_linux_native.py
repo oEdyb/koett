@@ -46,6 +46,9 @@ def unpack(archive, destination, expected_sha256, source_revision):
         path = root / name
         if not path.resolve().is_relative_to(root.resolve()) or digest(path) != expected:
             raise ValueError(f'Payload integrity failure: {name}')
+    window = root / 'libexec/koett-window'
+    if not window.is_file() or not os.access(window, os.X_OK):
+        raise ValueError('Payload window binary is missing or not executable')
     return root, candidate
 
 
@@ -158,10 +161,12 @@ def main():
         extracted = work / 'payload'
         extracted.mkdir()
         payload, candidate = unpack(args.archive, extracted, args.archive_sha256, args.source_revision)
-        elf = (payload / 'libexec/koett').read_bytes()[:20]
-        machine = struct.unpack_from('<H', elf, 18)[0] if elf[:5] == b'\x7fELF\x02' else 0
-        if {62: 'x86_64', 183: 'aarch64'}.get(machine) != args.architecture:
-            raise ValueError('Package architecture differs from payload')
+        for name in ['koett', 'koett-window']:
+            with (payload / 'libexec' / name).open('rb') as binary:
+                elf = binary.read(20)
+            machine = struct.unpack_from('<H', elf, 18)[0] if len(elf) == 20 and elf[:5] == b'\x7fELF\x02' else 0
+            if {62: 'x86_64', 183: 'aarch64'}.get(machine) != args.architecture:
+                raise ValueError(f'Package architecture differs from payload: {name}')
         root = work / 'root'
         stage(payload, root)
         arch = args.architecture

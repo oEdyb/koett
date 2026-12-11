@@ -20,6 +20,26 @@ SPEC.loader.exec_module(inventory)
 
 
 class SupplyChainInventoryTests(unittest.TestCase):
+    def test_merging_the_helper_keeps_both_dependency_graphs(self):
+        engine = {'packages': [{'id': 'engine'}, {'id': 'shared'}, {'id': 'a'}],
+                  'workspace_members': ['engine'],
+                  'resolve': {'root': 'engine', 'nodes': [
+                      {'id': 'engine', 'dependencies': ['shared']},
+                      {'id': 'shared', 'dependencies': ['a']},
+                      {'id': 'a', 'dependencies': []}]}}
+        helper = {'packages': [{'id': 'helper'}, {'id': 'shared'}, {'id': 'b'}],
+                  'workspace_members': ['helper'],
+                  'resolve': {'root': 'helper', 'nodes': [
+                      {'id': 'helper', 'dependencies': ['shared']},
+                      {'id': 'shared', 'dependencies': ['b']},
+                      {'id': 'b', 'dependencies': []}]}}
+        merged = inventory.merge_cargo_metadata(engine, helper)
+        self.assertEqual(len(merged['packages']), 5)
+        self.assertEqual(set(merged['workspace_members']), {'engine', 'helper'})
+        nodes = {node['id']: set(node['dependencies']) for node in merged['resolve']['nodes']}
+        self.assertEqual(nodes['shared'], {'a', 'b'})
+        self.assertEqual(nodes['engine'], {'shared', 'helper'})
+
     def test_every_resolved_swift_package_has_a_policy_component(self) -> None:
         root = Path(__file__).resolve().parents[2]
         policy = json.loads((root / 'CrossPlatform/supply-chain/inventory-policy.json').read_text())

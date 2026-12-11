@@ -68,6 +68,9 @@ def main():
         path = source / name
         if not path.resolve().is_relative_to(source) or sha(path) != expected:
             raise ValueError(f'Package integrity failure: {name}')
+    window = 'libexec/koett-window'
+    if window not in manifest or not (source / window).is_file() or not os.access(source / window, os.X_OK):
+        raise ValueError('Package window binary is missing or not executable')
     receipt = json.loads((source / 'candidate.json').read_text()) if (source / 'candidate.json').exists() else {}
     if receipt.get('flavor') == 'system-runtime':
         subprocess.run([sys.executable, str(source / 'preflight.py')], check=True, stdout=sys.stderr)
@@ -90,6 +93,8 @@ def main():
         for name, expected in manifest.items():
             if sha(version / name) != expected:
                 raise ValueError(f'Existing version integrity failure: {name}')
+        if not os.access(version / window, os.X_OK):
+            raise ValueError('Existing version window binary is not executable')
     binary = prefix / 'bin/koett'
     desktop = (source / 'com.olledyberg.Koett.desktop').read_text()
     desktop = '\n'.join('Exec=' + desktop_exec(binary) if line.startswith('Exec=') else line for line in desktop.splitlines()) + '\n'

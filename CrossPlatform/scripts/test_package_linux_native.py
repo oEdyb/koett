@@ -17,6 +17,8 @@ class NativePackageTests(unittest.TestCase):
         (root / 'libexec').mkdir()
         (root / 'libexec/koett').write_bytes(b'ELF fixture')
         (root / 'libexec/koett').chmod(0o755)
+        (root / 'libexec/koett-window').write_bytes(b'window ELF fixture')
+        (root / 'libexec/koett-window').chmod(0o755)
         (root / 'runtime/transcribe/lib').mkdir(parents=True)
         (root / 'runtime/transcribe/lib/libtranscribe.so.0').write_bytes(b'engine fixture')
         (root / 'runtime/transcribe/lib/libtranscribe.so').symlink_to('libtranscribe.so.0')
@@ -39,6 +41,8 @@ class NativePackageTests(unittest.TestCase):
             self.assertFalse((root / 'usr/lib/koett/versions').exists())
             self.assertTrue((root / 'usr/share/icons/hicolor/scalable/apps/com.olledyberg.Koett.svg').exists())
             self.assertEqual((root / 'usr/lib/koett/libexec/koett').read_bytes(), b'ELF fixture')
+            self.assertEqual((root / 'usr/lib/koett/libexec/koett-window').read_bytes(), b'window ELF fixture')
+            self.assertTrue(os.access(root / 'usr/lib/koett/libexec/koett-window', os.X_OK))
             engine = root / 'usr/lib/koett/runtime/transcribe/lib/libtranscribe.so'
             self.assertTrue(engine.is_symlink())
             self.assertEqual(engine.read_bytes(), b'engine fixture')
@@ -65,7 +69,7 @@ class NativePackageTests(unittest.TestCase):
                 os.umask(previous)
             for path in (base / 'staged').rglob('*'):
                 if not path.is_symlink():
-                    self.assertEqual(path.stat().st_mode & 0o777, 0o755 if path.is_dir() or path.name == 'koett' else 0o644)
+                    self.assertEqual(path.stat().st_mode & 0o777, 0o755 if path.is_dir() or path.name in ['koett', 'koett-window'] else 0o644)
 
     def test_checksum_and_dirty_source_are_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -115,6 +119,17 @@ class NativePackageTests(unittest.TestCase):
             root, candidate = native.unpack(archive, base / 'extracted', native.digest(archive), 'a' * 40)
             self.assertEqual(candidate['source_revision'], 'a' * 40)
             self.assertEqual(native.digest(root / 'libexec/koett'), hashlib.sha256(b'ELF fixture').hexdigest())
+
+    def test_native_payload_requires_an_executable_window_helper(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            payload = self.payload(base)
+            (payload / 'libexec/koett-window').chmod(0o644)
+            archive = base / 'release.tar.gz'
+            with tarfile.open(archive, 'w:gz') as stream:
+                stream.add(payload, arcname='release')
+            with self.assertRaisesRegex(ValueError, 'window binary.*not executable'):
+                native.unpack(archive, base / 'extracted', native.digest(archive), 'a' * 40)
 
 
 if __name__ == '__main__':

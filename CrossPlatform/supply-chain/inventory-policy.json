@@ -8,8 +8,13 @@
     "Apache-2.0 OR MIT": "MIT",
     "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT": "MIT",
     "Apache-2.0/MIT": "MIT",
+    "BSD-2-Clause OR Apache-2.0 OR MIT": "MIT",
     "BSD-2-Clause OR MIT OR Apache-2.0": "MIT",
+    "BSD-3-Clause OR Apache-2.0": "BSD-3-Clause",
     "BSD-3-Clause OR MIT OR Apache-2.0": "MIT",
+    "BSD-3-Clause/MIT": "MIT",
+    "CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception": "Apache-2.0",
+    "CC0-1.0 OR MIT-0 OR Apache-2.0": "MIT-0",
     "MIT OR Apache-2.0": "MIT",
     "MIT OR Apache-2.0 OR LGPL-2.1-or-later": "MIT",
     "MIT OR Apache-2.0 OR Zlib": "MIT",
@@ -581,6 +586,24 @@
         }
       ],
       "notice_state": "missing"
+    },
+    {
+      "bom_ref": "pkg:generic/familjen-grotesk@2.002",
+      "type": "data",
+      "group": "bundled-font",
+      "name": "Familjen Grotesk",
+      "version": "2.002",
+      "license": {
+        "expression": "OFL-1.1"
+      },
+      "source_url": "https://github.com/Familjen-Sthlm/Familjen-Grotesk/tree/de7dfe09f6014e43bfad3724ac4a07b95972763c",
+      "asset_paths": [
+        "Window/assets/FamiljenGrotesk.ttf"
+      ],
+      "license_paths": [
+        "CrossPlatform/packaging/notices/fonts/familjen-grotesk/OFL.txt"
+      ],
+      "notice_state": "bundled"
     }
   ]
 }

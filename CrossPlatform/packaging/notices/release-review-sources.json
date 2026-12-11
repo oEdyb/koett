@@ -220,6 +220,86 @@
       "path": "packaging/notices/native/onnxruntime/SOURCE-ACCESS.md",
       "sha256": "d3eb59dea38d652262aef062e3c486c4cc897cf7b1b06ecc2abe9efb9439a6ae",
       "kind": "reviewed-authored-record"
+    },
+    {
+      "path": "packaging/notices/fonts/familjen-grotesk/OFL.txt",
+      "sha256": "9708dd560d1f8aa1f006461aa447a31fda7b9aff662d152837654a388e0eb2ee",
+      "source_url": "https://raw.githubusercontent.com/Familjen-Sthlm/Familjen-Grotesk/de7dfe09f6014e43bfad3724ac4a07b95972763c/OFL.txt"
+    },
+    {
+      "path": "packaging/notices/fonts/familjen-grotesk/metadata.json",
+      "sha256": "bccc10145cefc5e4dc37de7aaf6bd5acab445af549d5b330c9d6f52f3f6f7ef5",
+      "source_url": "https://github.com/Familjen-Sthlm/Familjen-Grotesk/tree/de7dfe09f6014e43bfad3724ac4a07b95972763c"
+    },
+    {
+      "path": "packaging/notices/rust-toolchain-1.99.1/Apache-2.0.txt",
+      "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff",
+      "source_url": "https://static.rust-lang.org/dist/rust-1.99.1-x86_64-unknown-linux-gnu.tar.xz"
+    },
+    {
+      "path": "packaging/notices/rust-toolchain-1.99.1/BSD-2-Clause.txt",
+      "sha256": "f32fb3b417a194167cfad068223fc975ba96c5960513a10f66a3c28720aec1df",
+      "source_url": "https://static.rust-lang.org/dist/rust-1.99.1-x86_64-unknown-linux-gnu.tar.xz"
+    },
+    {
+      "path": "packaging/notices/rust-toolchain-1.99.1/CC-BY-SA-4.0.txt",
+      "sha256": "23ee78c8bae49cf08ea2f0c84945c66b987ebe4520881fb51b3dad4fb43d07c2",
+      "source_url": "https://static.rust-lang.org/dist/rust-1.99.1-x86_64-unknown-linux-gnu.tar.xz"
+    },
+    {
+      "path": "packaging/notices/rust-toolchain-1.99.1/COPYRIGHT-library.html",
+      "sha256": "5647be074c8edf7339fd863055923a8fc80bc5610a8d4661ec3b767b9d392c27",
+      "source_url": "https://static.rust-lang.org/dist/rust-1.99.1-x86_64-unknown-linux-gnu.tar.xz"
+    },
+    {
+      "path": "packaging/notices/rust-toolchain-1.99.1/COPYRIGHT.html",
+      "sha256": "d518ae2d76bc7a1f0cbf0069b8deafb56efc39c2614cab74a859ef0b467f8373",
+      "source_url": "https://static.rust-lang.org/dist/rust-1.99.1-x86_64-unknown-linux-gnu.tar.xz"
+    },
+    {
+      "path": "packaging/notices/rust-toolchain-1.99.1/GCC-exception-3.1.txt",
+      "sha256": "a3966c9410ef94a1efbfa9ec04e9c1994026a70623fbf0885ce36737bfba3b54",
+      "source_url": "https://static.rust-lang.org/dist/rust-1.99.1-x86_64-unknown-linux-gnu.tar.xz"
+    },
+    {
+      "path": "packaging/notices/rust-toolchain-1.99.1/GPL-2.0-only.txt",
+      "sha256": "54b212ba1f97f6948fa5486239ab505dd820b02e50cbfd296b4062c8609a70af",
+      "source_url": "https://static.rust-lang.org/dist/rust-1.99.1-x86_64-unknown-linux-gnu.tar.xz"
+    },
+    {
+      "path": "packaging/notices/rust-toolchain-1.99.1/GPL-3.0-or-later.txt",
+      "sha256": "05315fce6c35f79b8a35454828995fa26336f235895ac64557abc028f4ffcea2",
+      "source_url": "https://static.rust-lang.org/dist/rust-1.99.1-x86_64-unknown-linux-gnu.tar.xz"
+    },
+    {
+      "path": "packaging/notices/rust-toolchain-1.99.1/ISC.txt",
+      "sha256": "0ff61769b238634e042ab759dddfd104a8e69d091e3600ae3410e401a6164381",
+      "source_url": "https://static.rust-lang.org/dist/rust-1.99.1-x86_64-unknown-linux-gnu.tar.xz"
+    },
+    {
+      "path": "packaging/notices/rust-toolchain-1.99.1/LLVM-exception.txt",
+      "sha256": "e34c58338bd89d43e709e226610d8f32b3e3c47f4ad9a99a8dc1d4ac7842488e",
+      "source_url": "https://static.rust-lang.org/dist/rust-1.99.1-x86_64-unknown-linux-gnu.tar.xz"
+    },
+    {
+      "path": "packaging/notices/rust-toolchain-1.99.1/MIT.txt",
+      "sha256": "b85dcd3e453d05982552c52b5fc9e0bdd6d23c6f8e844b984a88af32570b0cc0",
+      "source_url": "https://static.rust-lang.org/dist/rust-1.99.1-x86_64-unknown-linux-gnu.tar.xz"
+    },
+    {
+      "path": "packaging/notices/rust-toolchain-1.99.1/NCSA.txt",
+      "sha256": "39cb0234065c92b9e6cee3830cbb52b1aa289aa8fe9ba2e66730fec5cf05c630",
+      "source_url": "https://static.rust-lang.org/dist/rust-1.99.1-x86_64-unknown-linux-gnu.tar.xz"
+    },
+    {
+      "path": "packaging/notices/rust-toolchain-1.99.1/OFL-1.1.txt",
+      "sha256": "8eea8287e5876b539670cadb82e99f9a7afddec6f6730811be1daf25d2e9bcfd",
+      "source_url": "https://static.rust-lang.org/dist/rust-1.99.1-x86_64-unknown-linux-gnu.tar.xz"
+    },
+    {
+      "path": "packaging/notices/rust-toolchain-1.99.1/Unicode-3.0.txt",
+      "sha256": "f5062c9a188d81dfe66b56db4182dcf9e4b17c0d9b0d311a8e20b3a1b075c443",
+      "source_url": "https://static.rust-lang.org/dist/rust-1.99.1-x86_64-unknown-linux-gnu.tar.xz"
     }
   ]
 }

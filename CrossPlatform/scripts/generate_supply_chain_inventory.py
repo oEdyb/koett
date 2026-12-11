@@ -243,6 +243,9 @@ def _input_records(repo_root: Path, policy_path: Path) -> list[dict[str, Any]]:
         "CrossPlatform/scripts/shared_context.patch",
         "CrossPlatform/Cargo.lock",
         "CrossPlatform/Cargo.toml",
+        "Window/Cargo.lock",
+        "Window/Cargo.toml",
+        "Window/rust-toolchain.toml",
         "CrossPlatform/vendor/sherpa-onnx/koett-provenance.json",
         "CrossPlatform/vendor/sherpa-onnx-sys/koett-provenance.json",
         "Package.resolved",
@@ -281,6 +284,7 @@ def build_documents(
     choices = policy.get("license_choices", {})
     packages = sorted(metadata["packages"], key=lambda item: (item["name"], item["version"], item["id"]))
     root_id = metadata["resolve"]["root"]
+    root_ids = set(metadata.get("workspace_members", [root_id]))
     rust_components = []
     sbom_by_id: dict[str, dict[str, Any]] = {}
     gaps = []
@@ -294,10 +298,11 @@ def build_documents(
         checksum = lock_packages[key]
         if (package.get("source") or "").startswith("registry+") and checksum is None:
             raise ValueError(f"registry package has no Cargo.lock checksum: {package['name']} {package['version']}")
-        license_files = _cargo_license_files(repo_root, package, is_root=package["id"] == root_id)
+        is_root = package["id"] in root_ids
+        license_files = _cargo_license_files(repo_root, package, is_root=is_root)
         bundled = _bundled_cargo_licenses(repo_root, package, license_files)
-        notice_state = "project-license" if package["id"] == root_id else ("bundled" if bundled else "missing")
-        if package["id"] != root_id and not bundled:
+        notice_state = "project-license" if is_root else ("bundled" if bundled else "missing")
+        if not is_root and not bundled:
             reason = "license-text-not-bundled" if license_files else "source-license-text-not-found"
             gaps.append({
                 "component": _cargo_ref(package["name"], package["version"]),
@@ -329,7 +334,7 @@ def build_documents(
             })
         sbom_component: dict[str, Any] = {
             "bom-ref": component["sbom_ref"],
-            "type": "library" if package["id"] != root_id else "application",
+            "type": "application" if is_root else "library",
             "name": package["name"],
             "version": package["version"],
             "purl": component["sbom_ref"],
@@ -433,10 +438,26 @@ def build_documents(
     return Bundle(inventory_document, sbom_document, gap_document)
 
 
-def _cargo_metadata() -> dict[str, Any]:
+def merge_cargo_metadata(primary: dict[str, Any], additional: dict[str, Any]) -> dict[str, Any]:
+    packages = {item["id"]: item for item in primary["packages"] + additional["packages"]}
+    nodes = {}
+    for node in primary["resolve"]["nodes"] + additional["resolve"]["nodes"]:
+        nodes.setdefault(node["id"], set()).update(node["dependencies"])
+    nodes[primary["resolve"]["root"]].add(additional["resolve"]["root"])
+    return {
+        "packages": list(packages.values()),
+        "workspace_members": primary["workspace_members"] + additional["workspace_members"],
+        "resolve": {
+            "root": primary["resolve"]["root"],
+            "nodes": [{"id": key, "dependencies": sorted(value)} for key, value in sorted(nodes.items())],
+        },
+    }
+
+
+def _cargo_metadata(directory=CROSS_PLATFORM, toolchain="1.98.0") -> dict[str, Any]:
     result = subprocess.run(
-        ["cargo", "+1.98.0", "metadata", "--locked", "--format-version", "1"],
-        cwd=CROSS_PLATFORM,
+        ["cargo", f"+{toolchain}", "metadata", "--locked", "--format-version", "1"],
+        cwd=directory,
         check=True,
         capture_output=True,
         text=True,
@@ -453,7 +474,9 @@ def main() -> int:
     policy = json.loads(POLICY_PATH.read_text(encoding="utf-8"))
     _validate_policy_inputs(REPOSITORY_ROOT, policy)
     lock_packages = parse_cargo_lock((CROSS_PLATFORM / "Cargo.lock").read_text(encoding="utf-8"))
-    documents = build_documents(REPOSITORY_ROOT, _cargo_metadata(), lock_packages, policy)
+    lock_packages.update(parse_cargo_lock((REPOSITORY_ROOT / "Window/Cargo.lock").read_text(encoding="utf-8")))
+    metadata = merge_cargo_metadata(_cargo_metadata(), _cargo_metadata(REPOSITORY_ROOT / "Window", "1.99.1"))
+    documents = build_documents(REPOSITORY_ROOT, metadata, lock_packages, policy)
     expected = {
         OUTPUTS["inventory"]: render_json(documents.inventory),
         OUTPUTS["sbom"]: render_json(documents.sbom),

@@ -12,6 +12,8 @@ environment = dict(os.environ)
 if (root / 'runtime/gtk').is_dir():
     environment['LD_LIBRARY_PATH'] = f'{root}/runtime/gtk/lib:{root}/runtime/asr/lib' + (':' + os.environ['LD_LIBRARY_PATH'] if os.environ.get('LD_LIBRARY_PATH') else '')
 checks = {}
+window = root / 'libexec/koett-window'
+checks['libexec/koett-window'] = {'available': window.is_file() and os.access(window, os.X_OK)}
 private = (root / 'runtime/gtk').is_dir()
 required = ['libexec/koett'] + (['runtime/gtk/lib/libgtk-4.so.1'] if private else [])
 transcribe = root / 'runtime/transcribe/lib'

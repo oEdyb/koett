@@ -71,6 +71,11 @@
       "reason": "source-license-text-not-found"
     },
     {
+      "component": "pkg:cargo/dispatch@0.2.0",
+      "group": "rust-package",
+      "reason": "source-license-text-not-found"
+    },
+    {
       "component": "pkg:cargo/jni-macros@0.22.4",
       "group": "rust-package",
       "reason": "source-license-text-not-found"
@@ -174,6 +179,6 @@
   "schema": 1,
   "status": "known-gaps-block-release-compliance",
   "summary": {
-    "gaps": 34
+    "gaps": 35
   }
 }

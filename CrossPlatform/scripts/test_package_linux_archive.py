@@ -38,7 +38,7 @@ def verify(archive):
         with tarfile.open(archive) as package:
             package.extractall(root, filter='data')
         source, = [item for item in root.iterdir() if item.is_dir()]
-        for name in ['install.py', 'install.sh', 'preflight.py', 'koett', 'libexec/koett', 'files.json',
+        for name in ['install.py', 'install.sh', 'preflight.py', 'koett', 'libexec/koett', 'libexec/koett-window', 'files.json',
                      'native-build-receipt.json', 'THIRD_PARTY_NOTICES.md', 'notices/files.json',
                      'notices/components.json', 'notices/models.json']:
             assert (source / name).is_file(), name
@@ -61,6 +61,9 @@ def verify(archive):
             command = [source / 'install.sh', '--prefix', prefix]
             installed = json.loads(run(command).stdout)
             first = old.resolve()
+            helper = first.parent / 'libexec/koett-window'
+            assert helper.stat().st_mode & 0o111
+            assert helper.read_bytes() == (source / 'libexec/koett-window').read_bytes()
             if candidate.get('cohere_runtime'):
                 engine = 'runtime/transcribe/lib/libtranscribe.so'
                 assert (first.parent / engine).is_symlink()

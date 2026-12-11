@@ -28,6 +28,13 @@ in the libsqlite3-sys source notices. License branch choices are recorded in
 the source inventory policy; multiple original license texts are retained.
 Koett locally patches sherpa-onnx 1.13.5 to omit its unused Rust TTS module,
 matching the ASR-only native runtime, and export the reviewed native capability.
+
+`koett-window` is built separately with Rust 1.99.1 and Rune pinned to
+`b55f8d8cf0f0554813b9de450c5f90143bf7f4be`. Rune is MIT licensed; its
+forks retain their original licenses under `notices/rust/`, together with
+Rune's third-party asset notices. The helper embeds Familjen Grotesk 2.002,
+Copyright 2021 The Familjen Grotesk Project Authors, under SIL OFL 1.1;
+its complete license and font metadata are in `notices/fonts/familjen-grotesk/`.
 The modification notice is in `notices/rust/sherpa-onnx-1.13.5/`.
 
 The current native sherpa-onnx 1.13.5 build pins source commit

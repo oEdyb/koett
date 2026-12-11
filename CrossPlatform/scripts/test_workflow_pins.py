@@ -138,6 +138,21 @@ class WorkflowPinTests(unittest.TestCase):
         self.assertLess(linux.index("--bin koett\n"), linux.index("update-build"))
         self.assertLess(linux.index("update-build"), linux.index("name: Package"))
 
+    def test_linux_builds_and_packages_the_pinned_window_helper(self) -> None:
+        linux = self.workflow.split("  linux:\n", 1)[1]
+        self.assertIn("rustup toolchain install 1.99.1 --profile minimal", linux)
+        self.assertIn("working-directory: Window\n        run: cargo +1.99.1 build --release --locked", linux)
+        self.assertLess(linux.index("Build window helper"), linux.index("name: Package"))
+        self.assertIn("--window-binary ../Window/target/release/koett-window", linux)
+        self.assertEqual(linux.count("            Window/target\n"), 2)
+        self.assertEqual(linux.count("'Window/Cargo.lock', 'Window/Cargo.toml', 'Window/rust-toolchain.toml'"), 2)
+        self.assertIn('libvulkan-dev', linux)
+        self.assertIn('libxkbcommon-x11-dev', linux)
+        manifest = (ROOT / 'Window/Cargo.toml').read_text()
+        dependencies = manifest.split('[profile.dev]', 1)[0]
+        self.assertNotIn('path =', dependencies)
+        self.assertEqual(dependencies.count('rev = "b55f8d8cf0f0554813b9de450c5f90143bf7f4be"'), 6)
+
     def test_checkout_never_persists_credentials(self) -> None:
         checkout_steps = re.findall(
             r"uses:\s*actions/checkout@[0-9a-f]{40}[^\n]*\n"

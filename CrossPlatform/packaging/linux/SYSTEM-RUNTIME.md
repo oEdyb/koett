@@ -6,6 +6,11 @@ into the executable. Cohere ASR is bundled under `runtime/transcribe/lib`,
 with portable CPU modules selected for the current processor. CI builds on Ubuntu 22.04 on x86_64 and ARM64 separately.
 GTK 4.6 is the compiled API floor; broad desktop compatibility is not proven.
 Python 3.10+, ldd and the host loader dependencies are required.
+The Rune window helper is shipped beside the engine under `libexec/koett-window`.
+Preflight checks that it is present and executable without opening a window.
+Rune uses the host Vulkan driver and Wayland/XKB libraries; Ubuntu's
+`mesa-vulkan-drivers` and `libxkbcommon-x11-0` provide software Vulkan and X11 support.
+If the helper cannot start, the engine uses the GTK recording pill.
 
 Extract the archive, run `./koett --check-runtime`, then
 `./install.sh --prefix '/your/private prefix with $dollar'`.
