@@ -142,6 +142,8 @@ pub(super) struct Drawn {
     failures: std::cell::Cell<u32>,
     retry_at: std::cell::Cell<Option<Instant>>,
     copying: RefCell<Option<Receiver<Result<(), String>>>>,
+    /// The last phrase heard, and whether the screen was private when it came.
+    heard: RefCell<(String, bool)>,
 }
 
 impl Drawn {
@@ -177,6 +179,21 @@ impl Drawn {
         self.retry_at.set(None);
         if let Some(running) = self.running.take() {
             end(running);
+        }
+    }
+
+    /// The last phrase heard, kept off the pill while the screen is being shared.
+    fn said(&self) -> String {
+        let phrase = crate::transcription::heard();
+        let mut heard = self.heard.borrow_mut();
+        if heard.0 != phrase {
+            let private = phrase.is_empty() || !screen_shared();
+            *heard = (phrase, private);
+        }
+        if heard.1 {
+            heard.0.clone()
+        } else {
+            String::new()
         }
     }
 
@@ -250,6 +267,25 @@ impl Drawn {
             Err(error) => self.fail(&error),
         }
         self.driving()
+    }
+}
+
+/// niri lists every screen cast; elsewhere there is no way to ask, so words show.
+fn screen_shared() -> bool {
+    if std::env::var_os("NIRI_SOCKET").is_none() {
+        return false;
+    }
+    let output = std::process::Command::new("niri")
+        .args(["msg", "--json", "casts"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output();
+    match output {
+        Ok(output) if output.status.success() => {
+            let casts = serde_json::from_slice::<serde_json::Value>(&output.stdout);
+            !matches!(casts, Ok(serde_json::Value::Array(list)) if list.is_empty())
+        }
+        _ => true,
     }
 }
 
@@ -399,11 +435,17 @@ impl RecordingOverlay {
         };
         let look = look(phase, noted, self.copy_failed.get(), text);
         let live = look == Look::Live;
+        let said = if live {
+            self.drawn.said()
+        } else {
+            String::new()
+        };
         let (done, planned) = pill.progress;
         drop(pill);
         self.drawn.show(Told {
             phase: look,
             text: text.into(),
+            said,
             // Rounded, so silence is not news.
             level: if live {
                 (level * 100.0).round() / 100.0

@@ -35,7 +35,6 @@ pub enum Show<'a> {
     /// Writing the words down: how far the sun has come, 0..1.
     Writing(f32),
     /// A whole day: every talk's mountain where it happened, and where now is (0..1).
-    Day { heights: &'a [f32], now: f32 },
     Still,
     Empty,
 }
@@ -49,8 +48,6 @@ pub struct Art {
     far: Curve,
     /// Seconds on the clock of the lights in the sky, when there are any.
     pub lights: Option<f32>,
-    /// Today so far as mountains behind the voice, and where now is (0..1).
-    pub today: Option<(Vec<f32>, f32)>,
     edges: Vec<(u32, u32)>,
 }
 
@@ -64,7 +61,6 @@ impl Art {
             near: Curve::new(44, 70),
             far: Curve::new(21, 40),
             lights: None,
-            today: None,
             edges: Vec::new(),
         }
     }
@@ -95,21 +91,13 @@ impl Art {
         let night = moment.sun().elevation < -5.5;
         let sky = Palette { sky: std::array::from_fn(|i| if bright { p.sky[i] } else { mix(p.sky[i], BACK, DIM[i]) }), glow: if self.lights.is_some() { 0.0 } else { p.glow * 0.4 }, ..p };
         let (n, width) = (self.grid.w, self.grid.w as f32 * SIZE);
-        let today = self.today.as_ref().map(|(h, now)| (fit(h, n), ((now * n as f32) as usize).min(n.saturating_sub(1))));
-        let (amp, mine, theirs) = match (show, &today) {
-            // The voice is today's newest mountain, rising where now is.
-            (Show::Listening(v), Some((day, now))) => (v.amp, with_voice(day, v.mine, *now), v.theirs.map(|t| heights(t, n))),
-            (Show::Still | Show::Writing(_), Some((day, _))) => (0.0, day.clone(), None),
-            (Show::Listening(v), None) => (v.amp, heights(v.mine, n), v.theirs.map(|t| heights(t, n))),
-            (Show::Day { heights, .. }, _) => (0.4, fit(heights, n), None),
+        let (amp, mine, theirs) = match show {
+            Show::Listening(v) => (v.amp, heights(v.mine, n), v.theirs.map(|t| heights(t, n))),
             _ => (0.0, vec![0.2; n], None),
         };
         let (x, y) = match show {
             Show::Writing(k) => (lerp(-12.0, width - 44.0, *k), 30.0 - (k * std::f32::consts::PI).sin() * 14.0),
-            // The sun stands over now, as high as it really is.
-            Show::Day { now, .. } => (now * width, if night { 16.0 } else { (34.0 - moment.sun().elevation * 0.45).clamp(9.0, 36.0) }),
             _ if theirs.is_some() => (150.0, if night { 18.0 } else { 27.0 }),
-            _ if today.is_some() => (today.as_ref().map_or(0.0, |t| t.1 as f32) * SIZE, if night { 18.0 } else { 27.0 }),
             _ => (192.0, if night { 18.0 } else { 27.0 }),
         };
         let disc = Disc { x, y: y - amp * 3.0, r: if night { 9.0 } else { 11.0 }, phase: night.then(|| moment.moon()) };
@@ -123,15 +111,14 @@ impl Art {
         };
         let middle = theirs.clone().unwrap_or_else(|| along(&self.near, 0.25, 1.4));
         let back = along(&self.far, 0.16, 0.5);
-        let day = matches!(show, Show::Day { .. });
-        let listening = matches!(show, Show::Listening(_) | Show::Day { .. }) || today.is_some();
+        let listening = matches!(show, Show::Listening(_));
         let halo = if self.lights.is_some() { 0 } else { 10 };
         let ridge = |y, amp, shape, near, hot, rock| Ridge { y, amp, shape, near, mist: 1.0, hot, halo, rock };
         let ridges = [
             ridge(49.0, if listening { 35.0 } else { 3.0 }, &mine[..], 1.0, if listening { 0.3 } else { 0.0 }, Some(if bright { p.ground[0] } else { BACK })),
             ridge(
                 47.0,
-                if theirs.is_some() { 33.0 } else if day || today.is_some() { 7.0 } else { 15.0 },
+                if theirs.is_some() { 33.0 } else { 15.0 },
                 &middle[..],
                 if theirs.is_some() { 0.1 } else { 0.6 },
                 0.0,
@@ -212,38 +199,6 @@ fn clock(n: usize) -> usize {
 /// Where in the recorded heights pixel `x` of `n` looks.
 fn column(levels: &[f32], x: usize, n: usize) -> usize {
     (levels.len() + x).saturating_sub(n - clock(n)).min(levels.len() - 1)
-}
-
-/// Pixels of voice drawn before now.
-const VOICE: usize = 36;
-
-/// Today's mountains with the voice rising at pixel `now`, newest sound at now. The older
-/// mountains open a valley there, so the voice always shows and is never hidden behind them.
-fn with_voice(day: &[f32], voice: &[f32], now: usize) -> Vec<f32> {
-    let mut all = day.to_vec();
-    let valley = |far: f32| 0.15 + 0.85 * (far / VOICE as f32).clamp(0.0, 1.0).powi(2);
-    for (x, h) in all.iter_mut().enumerate() {
-        *h *= valley((x as f32 - now as f32).abs());
-    }
-    for back in 0..VOICE.min(now + 1).min(voice.len()) {
-        // Fades in from the older side, so it never starts with a wall.
-        let fade = ((VOICE - back) as f32 / EDGE).min(1.0);
-        let x = now - back;
-        all[x] = all[x].max(voice[voice.len() - 1 - back] * fade);
-    }
-    // And slopes down after now.
-    let newest = voice.last().copied().unwrap_or(0.0);
-    for ahead in 1..EDGE as usize {
-        if let Some(h) = all.get_mut(now + ahead) {
-            *h = h.max(newest * (1.0 - ahead as f32 / EDGE));
-        }
-    }
-    all
-}
-
-/// `levels` stretched over `n` pixels.
-fn fit(levels: &[f32], n: usize) -> Vec<f32> {
-    (0..n).map(|x| levels.get(x * levels.len() / n.max(1)).copied().unwrap_or(0.0)).collect()
 }
 
 fn heights(levels: &[f32], n: usize) -> Vec<f32> {

@@ -46,6 +46,25 @@ pub fn decode_progress() -> (u32, u32) {
 fn progress_reset() {
     PLANNED.store(0, Ordering::Release);
     DECODED.store(0, Ordering::Release);
+    hear("");
+}
+
+static HEARD: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+fn hear(phrase: &str) {
+    let mut heard = HEARD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    heard.clear();
+    heard.push_str(phrase.trim());
+}
+
+/// The last phrase heard at a pause in the recording being made, or "".
+pub fn heard() -> String {
+    HEARD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
 }
 
 fn progress_plan(remaining: usize) {

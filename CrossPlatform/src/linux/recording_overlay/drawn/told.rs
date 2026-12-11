@@ -26,6 +26,8 @@ pub(super) struct Button {
 pub(super) struct Told {
     pub(super) phase: Look,
     pub(super) text: String,
+    /// The last phrase heard at a pause while recording.
+    pub(super) said: String,
     pub(super) level: f64,
     pub(super) them: Option<f64>,
     pub(super) progress: Option<f64>,
@@ -42,6 +44,7 @@ impl Told {
         Self {
             phase: Look::Hidden,
             text: String::new(),
+            said: String::new(),
             level: 0.0,
             them: None,
             progress: None,

@@ -130,22 +130,6 @@ impl History {
         self.fixed(q.query_map([date], sentence)?)
     }
 
-    /// What was said to Koett today: when (minute of the day), and about how many words.
-    /// Opens only the database, so it is quick enough for the pill.
-    pub fn said_today() -> rusqlite::Result<Vec<(i32, u32)>> {
-        let path = data("History.sqlite3").unwrap_or_default();
-        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
-        db.busy_timeout(std::time::Duration::from_millis(100))?;
-        let mut q = db.prepare(
-            "SELECT CAST(strftime('%H', t, 'unixepoch', 'localtime') * 60 + strftime('%M', t, 'unixepoch', 'localtime') AS INTEGER),
-                    length(text) / 6 + 1
-             FROM (SELECT created_at_ms / 1000 AS t, text FROM transcripts)
-             WHERE date(t, 'unixepoch', 'localtime') = date('now', 'localtime')
-             ORDER BY t",
-        )?;
-        q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
-    }
-
     /// Every sentence holding `words`, from any day, oldest first.
     pub fn search(&self, words: &str, today: &str) -> rusqlite::Result<Vec<Sentence>> {
         let mut q = self.db.prepare_cached(

@@ -672,12 +672,6 @@ fn watch(s: &mut State, wake: Waker) {
 fn main() {
     let mut args = std::env::args().skip(1);
     let first = args.next();
-    if first.as_deref() == Some("strips") {
-        let all: Vec<String> = args.collect();
-        let dir = all.first().map_or(".", String::as_str);
-        let width = all.get(1).and_then(|w| w.parse().ok()).unwrap_or(600.0);
-        return pill::strips(dir, width, all.get(2).and_then(|c| c.parse().ok()).unwrap_or(31));
-    }
     if first.as_deref() == Some("pill") {
         return pill::run(args.collect());
     }

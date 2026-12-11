@@ -290,8 +290,18 @@ impl ParakeetTranscriber {
         };
 
         let mut input_samples = 0_usize;
-        let mut initial_audio = Vec::new();
-        let mut resampler = None;
+        // Phrases are decoded at every pause from the start, so the pill can show them.
+        // A short recording is still decoded again whole once it ends.
+        vad.reset();
+        let resampler = if input_sample_rate == MODEL_SAMPLE_RATE {
+            None
+        } else {
+            Some(
+                LinearResampler::create(input_sample_rate, MODEL_SAMPLE_RATE).ok_or_else(|| {
+                    "sherpa-onnx could not create the live audio resampler".to_string()
+                })?,
+            )
+        };
         let mut model_samples = Vec::new();
         let mut model_offset = 0_usize;
         let mut parts = TimedText::default();
@@ -311,29 +321,9 @@ impl ParakeetTranscriber {
                 return Err("background transcription was cancelled".to_string());
             }
             input_samples = input_samples.saturating_add(chunk.len());
-            if !is_long {
-                initial_audio.extend(chunk);
-                if input_samples as f64 / input_sample_rate as f64
-                    <= DIRECT_DECODE_LIMIT.as_secs_f64()
-                {
-                    continue;
-                }
-                is_long = true;
-                vad.reset();
-                if input_sample_rate != MODEL_SAMPLE_RATE {
-                    resampler = Some(
-                        LinearResampler::create(input_sample_rate, MODEL_SAMPLE_RATE).ok_or_else(
-                            || "sherpa-onnx could not create the live audio resampler".to_string(),
-                        )?,
-                    );
-                }
-                if let Some(resampler) = &resampler {
-                    model_samples.extend(resampler.resample(&initial_audio, false));
-                    initial_audio.clear();
-                } else {
-                    model_samples.append(&mut initial_audio);
-                }
-            } else if let Some(resampler) = &resampler {
+            is_long |=
+                input_samples as f64 / input_sample_rate as f64 > DIRECT_DECODE_LIMIT.as_secs_f64();
+            if let Some(resampler) = &resampler {
                 model_samples.extend(resampler.resample(&chunk, false));
             } else {
                 model_samples.extend(chunk);
@@ -382,6 +372,7 @@ impl ParakeetTranscriber {
             let offset = segment.start() as f32 / MODEL_SAMPLE_RATE as f32;
             let (text, words, _) = self.decode_timed(segment.samples(), offset)?;
             super::progress_step();
+            super::hear(&text);
             parts.push(&text, words);
         }
         Ok(())

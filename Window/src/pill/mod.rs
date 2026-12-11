@@ -6,7 +6,6 @@
 
 mod art;
 mod carry;
-mod day;
 mod face;
 mod place;
 mod told;
@@ -35,7 +34,6 @@ use crate::shell::saved_style;
 use crate::terrain::Noise2;
 use art::{Art, Show, Voice};
 use carry::{Carry, Ghost};
-pub use day::strips;
 pub use face::HEIGHT;
 use face::{Face, SMALL, WIDTH, body};
 use place::{LANE, SURFACE, Screen, Spot, frame, screens};
@@ -99,11 +97,6 @@ struct Pill {
     frozen: bool,
     /// Seconds into a made-up recording, for pictures.
     demo: Option<(f64, Demo)>,
-    /// The made-up recording is a whole day.
-    day: bool,
-    /// What was said today (minute of the day, words), and its mountains.
-    said: Vec<(i32, u32)>,
-    today: Option<(Vec<f32>, f32)>,
 }
 
 impl Pill {
@@ -142,9 +135,6 @@ impl Pill {
             wordy: true,
             frozen: false,
             demo: None,
-            day: false,
-            said: Vec::new(),
-            today: None,
         }
     }
 
@@ -178,8 +168,6 @@ impl Pill {
             self.words.say(&self.face.told.said);
         }
         if now == Phase::Words && was != Phase::Words {
-            self.said.push((self.moment.minute, self.face.told.text.split_whitespace().count() as u32));
-            self.day_so_far();
             let room = self.face.size().0 - 22.0 - 58.0 * self.face.told.inside.len() as f32;
             self.words.land(&self.face.told.text, self.face.size().0, room, t);
         }
@@ -238,16 +226,8 @@ impl Pill {
         self.wordy = chosen.get("pill_words").and_then(|v| v.as_bool()).unwrap_or(true);
         let sky = chosen.get("pill_sky").and_then(|v| v.as_bool()).unwrap_or(true) || self.demo.is_some();
         self.face.sky = sky.then(|| self.words.looks.clone());
-        self.said = if sky { History::said_today().unwrap_or_default() } else { Vec::new() };
-        self.day_so_far();
         self.spot = Spot::saved(&self.screens, self.face.size());
         self.minute_due = if self.demo.is_some() { f64::MAX } else { 0.0 };
-    }
-
-    /// Today's mountains, drawn again when something was said or the minute changed.
-    fn day_so_far(&mut self) {
-        let any = self.face.sky.is_some() && !self.said.is_empty();
-        self.today = any.then(|| day::today(&self.said, self.moment.minute as f32, (WIDTH / art::SIZE) as usize));
     }
 
     /// Shows words while you talk, or no longer does.
@@ -322,7 +302,6 @@ impl Pill {
             if let Ok(now) = History::now() {
                 self.moment = now.moment;
             }
-            self.day_so_far();
         }
         if self.spelling() && t >= self.words_due {
             self.words_due = t + FRAME;
@@ -348,11 +327,8 @@ impl Pill {
         if self.wither.is_some() {
             return;
         }
-        let n = (self.face.size().0 / art::SIZE) as usize;
-        let (heights, now) = if self.day { day::skyline(self.clock, n) } else { (Vec::new(), 0.0) };
-        let moment = if self.day { Moment { minute: day::minute(self.clock) as i32, ..self.moment } } else { self.moment };
+        let moment = self.moment;
         let show = match self.face.told.phase {
-            Phase::Live if self.day => Show::Day { heights: &heights, now },
             Phase::Live => Show::Listening(Voice { mine: &self.mine, theirs: self.face.told.them.map(|_| self.theirs.as_slice()), amp: self.amp }),
             Phase::Wait => {
                 let t = self.clock - self.wait_from;
@@ -364,7 +340,6 @@ impl Pill {
             _ => Show::Empty,
         };
         let mut art = self.art.borrow_mut();
-        art.today = self.today.clone().filter(|_| !self.day);
         art.lights = self.face.worded().map(|_| if self.calm_desktop.get() { 0.0 } else { (self.clock % 3600.0) as f32 });
         art.paint(self.face.size().0, self.face.style, moment, &show, self.drift, self.clock);
         self.face.pixels.set(art.grid.w as u32, art.grid.h as u32, art.grid.bytes());
@@ -634,10 +609,6 @@ type Scenes = &'static [(&'static str, fn(&mut Pill))];
 const SCENES: Scenes = &[
     ("sky", |s| film(s, demo)),
     ("sky-meeting", |s| film(s, meeting)),
-    ("sky-day", |s| {
-        film(s, |t| Told { level: 0.5, text: day::clock(t), ..live(Light::Dictation) });
-        s.day = true;
-    }),
     ("sky-drawing", |s| film(s, |t| Told { level: voice(t as f32), ..live(Light::Drawing) })),
     ("sky-long", |s| film(s, |t| cut(t, Told { phase: Phase::Wait, light: Light::Dictation, ..Told::default() }))),
     ("sky-short", |s| film(s, |t| cut(t, Told { phase: Phase::Words, text: "Ok".into(), inside: vec![chip("copy", "Copy")], ..Told::default() }))),
