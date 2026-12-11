@@ -244,10 +244,11 @@ fn models() -> Result<Value, String> {
         .read()
         .map_err(|e| e.to_string())?
         .clone();
+    let recommended = super::app::models::recommended();
     let models = LocalModel::ALL.into_iter().map(|model| {
         let (bytes, downloaded) = crate::model::downloads::details(model)?;
         let selected = model.directory()?.file_name().is_some_and(|name| name.to_string_lossy() == active);
-        Ok(json!({"id":model.id(),"name":model.label(),"size":bytes,"downloaded":downloaded,"selected":selected,"downloading":crate::model::downloads::progress(model),"error":crate::model::downloads::failure(model),"recommended":model==LocalModel::Compact,"languages":match model {LocalModel::Compact|LocalModel::Nemotron => vec!["en"], LocalModel::ParakeetV3 => vec!["en","es","fr","de","bg","hr","cs","da","nl","et","fi","el","hu","it","lv","lt","mt","pl","pt","ro","sk","sl","sv","ru","uk"], _ => vec!["ar","de","el","en","es","fr","it","ja","ko","nl","pl","pt","vi","zh"]}}))
+        Ok(json!({"id":model.id(),"name":model.label(),"size":bytes,"downloaded":downloaded,"selected":selected,"downloading":crate::model::downloads::progress(model),"error":crate::model::downloads::failure(model),"recommended":model==recommended,"languages":match model {LocalModel::Compact|LocalModel::Nemotron => vec!["en"], LocalModel::ParakeetV3 => vec!["en","es","fr","de","bg","hr","cs","da","nl","et","fi","el","hu","it","lv","lt","mt","pl","pt","ro","sk","sl","sv","ru","uk"], _ => vec!["ar","de","el","en","es","fr","it","ja","ko","nl","pl","pt","vi","zh"]}}))
     }).collect::<Result<Vec<_>, String>>()?;
     Ok(json!({"ok":true,"models":models}))
 }

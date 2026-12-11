@@ -7,6 +7,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
+#[path = "main_window.rs"]
+mod main_window;
+#[path = "rune_window.rs"]
+pub(super) mod rune_window;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DrawingRequest {
     Status,
@@ -44,13 +48,10 @@ pub fn run(actions: Sender<TrayAction>, updates: Receiver<Update>, visible: bool
         .build();
     let updates = RefCell::new(Some(updates));
     application.connect_activate(move |application| {
-        if let Some(window) = application.active_window() {
-            window.present();
-            application.activate_action("first-run", None);
-            return;
-        }
         if let Some(updates) = updates.borrow_mut().take() {
             build_window(application, actions.clone(), updates, visible);
+        } else {
+            application.activate_action("first-run", None);
         }
     });
     application.run_with_args::<&str>(&[]);
@@ -162,16 +163,21 @@ fn build_window(
         let action = gtk::gio::SimpleAction::new(name, None);
         let (shell, window) = (shell.clone(), window.clone());
         action.connect_activate(move |_, _| {
-            shell.history.refresh();
-            shell.open(page);
-            window.present();
+            if name == "permissions" {
+                shell.history.refresh();
+                shell.open(page);
+                window.present();
+            } else {
+                main_window::open(&shell, &window, page, None);
+            }
         });
         application.add_action(&action);
     }
     let first_run = gtk::gio::SimpleAction::new("first-run", None);
     first_run.connect_activate({
         let shell = shell.clone();
-        move |_, _| shell.first_run()
+        let window = window.clone();
+        move |_, _| main_window::open(&shell, &window, Page::History, None)
     });
     application.add_action(&first_run);
     application.set_accels_for_action("app.settings", &["<Control>comma"]);
@@ -371,6 +377,7 @@ fn build_window(
     gtk::glib::timeout_add_local(Duration::from_millis(40), {
         let window = window.clone();
         move || {
+            rune_window::tick();
             if let Some(shortcut) = saved_shortcut.take() {
                 shell.set_shortcut(&shortcut);
             }
@@ -467,13 +474,10 @@ fn build_window(
                         });
                     }
                     Update::Show(token) => {
-                        shell.history.refresh();
-                        present(window.upcast_ref(), Some(&token));
-                        shell.first_run();
+                        main_window::open(&shell, &window, Page::History, Some(&token));
                     }
                     Update::Settings(token) => {
-                        shell.open(Page::Dictation);
-                        present(window.upcast_ref(), Some(&token));
+                        main_window::open(&shell, &window, Page::Dictation, Some(&token));
                     }
                     Update::MediaCommand(copy, reply) => {
                         let value = match latest_media.borrow().as_ref() {
@@ -623,9 +627,7 @@ fn build_window(
                         return gtk::glib::ControlFlow::Break;
                     }
                     Update::Status(message) if message == "@show" => {
-                        shell.history.refresh();
-                        window.present();
-                        shell.first_run();
+                        main_window::open(&shell, &window, Page::History, None);
                     }
                     Update::Status(message) if message == "@media" => {
                         window.set_visible(true);
@@ -636,12 +638,12 @@ fn build_window(
                     Update::Status(message)
                         if matches!(message.as_str(), "@models" | "@formatting" | "@about") =>
                     {
-                        window.present();
-                        shell.open(if message == "@about" {
+                        let page = if message == "@about" {
                             Page::General
                         } else {
                             Page::Model
-                        });
+                        };
+                        main_window::open(&shell, &window, page, None);
                     }
                     Update::Status(message) if message == "@permissions" => {
                         if let Some(app) = window.application() {
@@ -649,12 +651,10 @@ fn build_window(
                         }
                     }
                     Update::Status(message) if message == "@settings" => {
-                        window.present();
-                        shell.open(Page::Dictation);
+                        main_window::open(&shell, &window, Page::Dictation, None);
                     }
                     Update::Status(message) if message == "@words" => {
-                        window.present();
-                        shell.open(Page::Words);
+                        main_window::open(&shell, &window, Page::Words, None);
                     }
                     Update::Status(message) if message == "@refresh" => shell.history.refresh(),
                     Update::Status(message) if message == "@silence" => {
@@ -971,7 +971,6 @@ fn build_window(
         }
     });
     if visible {
-        window.present();
         application.activate_action("first-run", None);
     }
 }

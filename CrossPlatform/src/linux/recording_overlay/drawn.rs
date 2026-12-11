@@ -4,6 +4,7 @@
 //! and its presses come back the same way and go through the GTK pill's own buttons.
 //! The GTK pill takes over the moment it fails, stalls or is missing, and hands back
 //! only between two showings.
+mod privacy;
 mod told;
 use super::super::child::ChildGroup;
 use super::super::meeting_confirm::Choice;
@@ -149,11 +150,7 @@ pub(super) struct Drawn {
 impl Drawn {
     /// Only layer-shell desktops: elsewhere the GTK pill goes through the desktop itself.
     pub(super) fn new(layer_shell: bool) -> Self {
-        let named = std::env::var_os("KOETT_WINDOW").map(PathBuf::from);
-        let beside = || Some(std::env::current_exe().ok()?.with_file_name("koett-window"));
-        let program = named
-            .or_else(beside)
-            .filter(|path| layer_shell && path.is_file());
+        let program = super::super::window::rune_window::program().filter(|_| layer_shell);
         Self {
             program,
             ..Self::default()
@@ -187,7 +184,7 @@ impl Drawn {
         let phrase = crate::transcription::heard();
         let mut heard = self.heard.borrow_mut();
         if heard.0 != phrase {
-            let private = phrase.is_empty() || !screen_shared();
+            let private = phrase.is_empty() || !privacy::screen_shared();
             *heard = (phrase, private);
         }
         if heard.1 {
@@ -267,25 +264,6 @@ impl Drawn {
             Err(error) => self.fail(&error),
         }
         self.driving()
-    }
-}
-
-/// niri lists every screen cast; elsewhere there is no way to ask, so words show.
-fn screen_shared() -> bool {
-    if std::env::var_os("NIRI_SOCKET").is_none() {
-        return false;
-    }
-    let output = std::process::Command::new("niri")
-        .args(["msg", "--json", "casts"])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output();
-    match output {
-        Ok(output) if output.status.success() => {
-            let casts = serde_json::from_slice::<serde_json::Value>(&output.stdout);
-            !matches!(casts, Ok(serde_json::Value::Array(list)) if list.is_empty())
-        }
-        _ => true,
     }
 }
 
