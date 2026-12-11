@@ -51,7 +51,7 @@ def unpack(archive, destination, expected_sha256, source_revision):
 
 def stage(payload, root):
     app = root / 'usr/lib/koett'
-    shutil.copytree(payload, app)
+    shutil.copytree(payload, app, symlinks=True)
     binary = root / 'usr/bin/koett'
     binary.parent.mkdir(parents=True)
     binary.symlink_to('../lib/koett/koett')

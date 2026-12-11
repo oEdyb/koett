@@ -638,6 +638,48 @@
       "version": "0.7"
     },
     {
+      "assets": [
+        {
+          "bytes": 7720,
+          "path": "CrossPlatform/scripts/build_transcribe_runtime.py",
+          "sha256": "f3554672d07c79f524c0c01a60ac627edc13028313744489b5ac7035d5d7a41c"
+        }
+      ],
+      "group": "native-library",
+      "license": {
+        "expression": "MIT"
+      },
+      "license_files": [
+        {
+          "bytes": 1083,
+          "path": "CrossPlatform/packaging/notices/native/transcribe/LICENSE",
+          "sha256": "86a53633b56f6b029d3cb42158bcc7aac0cdff898aceb13e83b93e368bbc4ac6"
+        },
+        {
+          "bytes": 1078,
+          "path": "CrossPlatform/packaging/notices/native/transcribe/LICENSE.ggml",
+          "sha256": "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d"
+        },
+        {
+          "bytes": 1162,
+          "path": "CrossPlatform/packaging/notices/native/transcribe/LICENSE.miniz",
+          "sha256": "6f20fa7672b00e2e975c291df737cf227addf3ad32e36fef3fe0f416e4664d3d"
+        },
+        {
+          "bytes": 1075,
+          "path": "CrossPlatform/packaging/notices/native/transcribe/LICENSE.silero_vad",
+          "sha256": "2e63e9a38b6e8fc0c7bc37ce174caca1862870856c6daf5697cfb785e925520b"
+        }
+      ],
+      "name": "transcribe.cpp",
+      "notice_state": "bundled",
+      "sbom_ref": "pkg:github/handy-computer/transcribe.cpp@fcdf11ce393741db1bf7a84c9d3b6d74c6684866",
+      "source_url": "https://codeload.github.com/handy-computer/transcribe.cpp/tar.gz/fcdf11ce393741db1bf7a84c9d3b6d74c6684866",
+      "status": "linux-portable-cpu-runtime",
+      "type": "library",
+      "version": "0.6.0"
+    },
+    {
       "bundled_license_files": [
         {
           "bytes": 665,
@@ -12965,6 +13007,7 @@
         "pkg:cargo/base64@0.23.1",
         "pkg:cargo/bzip2@0.6.1",
         "pkg:cargo/cpal@0.18.2",
+        "pkg:cargo/crc32fast@1.5.1",
         "pkg:cargo/directories@6.0.0",
         "pkg:cargo/futures-util@0.3.34",
         "pkg:cargo/gdk4-wayland@0.11.5",
@@ -13000,6 +13043,7 @@
         "pkg:github/FluidInference/text-processing-rs@v0.3.0",
         "pkg:github/NSIS-Dev/nsis@v312",
         "pkg:github/csukuangfj/kaldi-native-fbank@v1.22.3",
+        "pkg:github/handy-computer/transcribe.cpp@fcdf11ce393741db1bf7a84c9d3b6d74c6684866",
         "pkg:github/k2-fsa/kaldi-decoder@v0.3.0",
         "pkg:github/k2-fsa/kaldifst@v1.8.0",
         "pkg:github/k2-fsa/sherpa-onnx@3dc7c569f31ca2cd4a20ed6f7db780327e6714c5",
@@ -14541,6 +14585,10 @@
     },
     {
       "dependsOn": [],
+      "ref": "pkg:github/handy-computer/transcribe.cpp@fcdf11ce393741db1bf7a84c9d3b6d74c6684866"
+    },
+    {
+      "dependsOn": [],
       "ref": "pkg:github/k2-fsa/kaldi-decoder@v0.3.0"
     },
     {
@@ -14598,24 +14646,29 @@
   ],
   "inputs": [
     {
-      "bytes": 85841,
+      "bytes": 85855,
       "path": "CrossPlatform/Cargo.lock",
-      "sha256": "276bd6ca77bc812c526afe7d81cc964b30095c570c482e4306ea394e4462f8de"
+      "sha256": "cb4f4b35d3b75b30e155e13105fb58dda15e04cc3303b46a6921a91d8a33b069"
     },
     {
-      "bytes": 3820,
+      "bytes": 3841,
       "path": "CrossPlatform/Cargo.toml",
-      "sha256": "2e135059a94ce1e2cfb59935b193ee68120071b7b5abd75945f56f73af7502e3"
+      "sha256": "e7dae1cea8c78985af6b5b4d6bd4d66c54deb33ebcb6b560d99b6dcdc4cab5d9"
     },
     {
-      "bytes": 6849,
+      "bytes": 7733,
       "path": "CrossPlatform/THIRD_PARTY_NOTICES.md",
-      "sha256": "32faef1dbd575fc077012f9db3b46555aa59e342aa0aeb70775ee8185a145740"
+      "sha256": "7bd9224bbc110216b7130b82890de3ef6a70e1cf9031bcdaea2adeca83e6bfc1"
     },
     {
       "bytes": 12637,
       "path": "CrossPlatform/scripts/build_asr_native.py",
       "sha256": "799c523e878763a4dea1ee1290e74242be9c86b7628176213e43e8191c11846c"
+    },
+    {
+      "bytes": 7720,
+      "path": "CrossPlatform/scripts/build_transcribe_runtime.py",
+      "sha256": "f3554672d07c79f524c0c01a60ac627edc13028313744489b5ac7035d5d7a41c"
     },
     {
       "bytes": 3655,
@@ -14628,9 +14681,9 @@
       "sha256": "c654032d61ae8b3370914ac8f3c4434961306823b9da808dc6a28bd658fd0fe3"
     },
     {
-      "bytes": 19773,
+      "bytes": 20851,
       "path": "CrossPlatform/supply-chain/inventory-policy.json",
-      "sha256": "18f7af403075a1903578e458caf7ab024d88f42c8f42483f2e7ee6ae3fb623f4"
+      "sha256": "1b25de70770a1f35507894c22d305ae60710e4041e4331cda504aa67bf912db9"
     },
     {
       "bytes": 2501,
@@ -16044,9 +16097,9 @@
   "summary": {
     "blocked_control_components": 0,
     "bundled_javascript": 4,
-    "components": 361,
+    "components": 362,
     "models": 8,
-    "native_libraries": 9,
+    "native_libraries": 10,
     "notice_gaps": 32,
     "rust_packages": 337,
     "swift_packages": 2

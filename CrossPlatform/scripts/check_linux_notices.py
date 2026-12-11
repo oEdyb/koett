@@ -6,6 +6,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 REQUIRED = [
+    'native/transcribe/LICENSE', 'native/transcribe/LICENSE.ggml',
+    'native/transcribe/LICENSE.miniz', 'native/transcribe/LICENSE.silero_vad',
+    'native/transcribe/provenance.json', 'native/transcribe/ggml-UPSTREAM',
     'rust/sherpa-onnx-1.13.5/KOETT-MODIFICATIONS.txt',
     'models/CC-BY-4.0.html', 'models/NVIDIA-Open-Model-License.html',
     'models/NEMOTRON-ATTRIBUTION.md', 'models/nemotron-model-card.md',

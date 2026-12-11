@@ -1,3 +1,4 @@
+use super::app::days::{clock, day, day_heading, heading, timestamp};
 use crate::history::{HistoryCursor, HistoryRecord, HistoryStore, HistorySummary};
 use gtk4::{self as gtk, prelude::*};
 use std::cell::{Cell, RefCell};
@@ -21,6 +22,7 @@ pub struct HistoryView {
     refresh: Rc<dyn Fn()>,
 }
 const TWO_PANE_WIDTH: i32 = 680;
+const READING_WIDTH: i32 = 760;
 
 impl HistoryView {
     pub fn refresh(&self) {
@@ -30,40 +32,19 @@ impl HistoryView {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.add_css_class("koett-history");
         let search = gtk::SearchEntry::builder()
-            .placeholder_text("Search transcripts")
+            .placeholder_text("Search")
             .hexpand(true)
             .build();
         search.add_css_class("koett-search");
-        search.set_width_chars(18);
-        search.set_max_width_chars(24);
+        search.set_size_request(284, -1);
         search.set_hexpand(false);
-        let search_group = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        let search_label = gtk::Label::new(Some("_Search transcripts"));
-        search_label.set_use_underline(true);
-        search_label.set_mnemonic_widget(Some(&search));
-        search_label.set_xalign(0.0);
-        search_label.add_css_class("koett-metadata");
-        search.set_placeholder_text(None);
-        search_group.append(&search_label);
-        search_group.append(&search);
-        let search_row = gtk::Box::new(gtk::Orientation::Horizontal, 24);
-        search_row.add_css_class("koett-history-heading");
-        let heading = gtk::Label::new(Some("History"));
-        heading.add_css_class("koett-title");
-        heading.set_hexpand(true);
-        heading.set_xalign(0.0);
-        search_row.append(&heading);
-        search_row.append(&search_group);
-        root.append(&search_row);
+        super::menu::set_accessible_label(search.upcast_ref(), "Search history");
         let stack = gtk::Stack::new();
         stack.set_vexpand(true);
         root.append(&stack);
         let empty = gtk::Box::new(gtk::Orientation::Vertical, 16);
         empty.add_css_class("koett-empty");
         empty.set_halign(gtk::Align::Center);
-        let brand = gtk::Label::new(Some("Koett"));
-        brand.add_css_class("koett-empty-brand");
-        empty.append(&brand);
         empty.set_valign(gtk::Align::Center);
         let empty_title = gtk::Label::new(Some("Loading history…"));
         empty_title.add_css_class("koett-empty-title");
@@ -100,46 +81,41 @@ impl HistoryView {
         navigation.add_css_class("koett-navigation");
         let list = gtk::ListBox::new();
         list.add_css_class("koett-history-list");
+        let newest = gtk::Button::with_label("Newest");
+        let older = gtk::Button::with_label("Older");
+        let pages = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        pages.add_css_class("koett-paging");
+        for button in [&newest, &older] {
+            button.set_visible(false);
+            button.set_halign(gtk::Align::Center);
+        }
+        pages.append(&newest);
+        pages.append(&list);
+        pages.append(&older);
         let scroll = gtk::ScrolledWindow::builder()
-            .child(&list)
+            .child(&pages)
             .vexpand(true)
             .hscrollbar_policy(gtk::PolicyType::Never)
             .build();
         navigation.append(&scroll);
-        let newest = gtk::Button::with_label("Newest transcripts");
-        let paging = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        paging.add_css_class("koett-paging");
-        paging.append(&newest);
-        let older = gtk::Button::with_label("Older transcripts");
-        older.set_sensitive(false);
-        paging.append(&older);
-        navigation.append(&paging);
         workspace.append(&navigation);
         let separator = gtk::Separator::new(gtk::Orientation::Vertical);
         workspace.append(&separator);
         let detail = gtk::Box::new(gtk::Orientation::Vertical, 12);
         detail.set_hexpand(true);
         detail.add_css_class("koett-reading");
-        let back = gtk::Button::with_label("Back to history");
+        let back = gtk::Button::with_label("Back");
         back.set_halign(gtk::Align::Start);
         back.set_visible(false);
         detail.append(&back);
         let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let transcript_heading = gtk::Label::new(Some("Select a transcript"));
+        let transcript_heading = gtk::Label::new(None);
         transcript_heading.add_css_class("koett-reading-heading");
         transcript_heading.set_xalign(0.0);
         transcript_heading.set_hexpand(true);
         transcript_heading.set_ellipsize(gtk::pango::EllipsizeMode::End);
         toolbar.append(&transcript_heading);
         detail.append(&toolbar);
-        let meta = gtk::Label::new(None);
-        meta.set_xalign(0.0);
-        meta.add_css_class("koett-metadata");
-        meta.set_wrap(true);
-        meta.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-        meta.set_width_chars(1);
-        meta.set_max_width_chars(48);
-        detail.append(&meta);
         let text = gtk::TextView::builder()
             .editable(false)
             .cursor_visible(true)
@@ -147,6 +123,7 @@ impl HistoryView {
             .vexpand(true)
             .build();
         text.add_css_class("koett-transcript");
+        text.set_bottom_margin(96);
         text.set_pixels_above_lines(4);
         text.set_pixels_below_lines(8);
         text.set_pixels_inside_wrap(3);
@@ -159,8 +136,7 @@ impl HistoryView {
         let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let copy = gtk::Button::with_label("Copy");
         let export = gtk::Button::with_label("Export…");
-        let fix = gtk::Button::with_label("Fix a word…");
-        fix.set_tooltip_text(Some("Correct this transcript and teach Koett your words"));
+        let fix = gtk::Button::with_label("Fix a word");
         copy.set_sensitive(false);
         export.set_sensitive(false);
         fix.set_sensitive(false);
@@ -169,7 +145,7 @@ impl HistoryView {
         buttons.append(&fix);
         toolbar.append(&buttons);
         let reading = gtk::ScrolledWindow::builder()
-            .child(&detail)
+            .child(&super::app::clamp(&detail, READING_WIDTH))
             .hscrollbar_policy(gtk::PolicyType::Automatic)
             .vscrollbar_policy(gtk::PolicyType::Never)
             .propagate_natural_width(true)
@@ -219,6 +195,8 @@ impl HistoryView {
         let selected = Rc::new(RefCell::new(None::<HistoryRecord>));
         let selected_id = Rc::new(RefCell::new(None::<String>));
         let rows = Rc::new(RefCell::new(Vec::<HistorySummary>::new()));
+        let paged = Rc::new(Cell::new(false));
+        list.set_header_func(day_heading);
         let refresh: Rc<dyn Fn()> = Rc::new({
             let sender = sender.clone();
             let search = search.clone();
@@ -256,7 +234,11 @@ impl HistoryView {
             let cursor = cursor.clone();
             let search = search.clone();
             let generation = generation.clone();
+            let paged = paged.clone();
+            let scroll = scroll.clone();
             move |_| {
+                paged.set(true);
+                scroll.vadjustment().set_value(0.0);
                 generation.set(generation.get() + 1);
                 let _ = sender.send(Query::Page(
                     generation.get(),
@@ -274,7 +256,6 @@ impl HistoryView {
             let export = export.clone();
             let fix = fix.clone();
             let text = text.clone();
-            let meta = meta.clone();
             let transcript_heading = transcript_heading.clone();
             let navigation = navigation.clone();
             let detail = detail.clone();
@@ -291,8 +272,7 @@ impl HistoryView {
                     export.set_sensitive(false);
                     fix.set_sensitive(false);
                     text.buffer().set_text("");
-                    meta.set_text("");
-                    transcript_heading.set_text(&timestamp(summary.created_at_ms));
+                    transcript_heading.set_text(&heading(summary.created_at_ms));
                     let _ = sender.send(Query::Get(summary.id.clone()));
                     if changed && workspace.width() < TWO_PANE_WIDTH {
                         navigation.set_visible(false);
@@ -495,7 +475,8 @@ impl HistoryView {
                                     id: row.id.clone(),
                                     created_at_ms: row.created_at_ms,
                                 });
-                                older.set_sensitive(page.len() == 50);
+                                older.set_visible(page.len() == 50);
+                                newest.set_visible(paged.replace(false));
                                 notice.set_text(import_error.as_deref().unwrap_or(""));
                                 if page.is_empty() {
                                     stack.set_visible_child_name("empty");
@@ -511,12 +492,8 @@ impl HistoryView {
                                     stack.set_visible_child_name("history");
                                 }
                                 for row in &page {
-                                    let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
-                                    content.set_margin_top(14);
-                                    content.set_margin_bottom(14);
-                                    content.set_margin_start(16);
-                                    content.set_margin_end(16);
-                                    let date = gtk::Label::new(Some(&timestamp(row.created_at_ms)));
+                                    let content = gtk::Box::new(gtk::Orientation::Vertical, 4);
+                                    let date = gtk::Label::new(Some(&clock(row.created_at_ms)));
                                     date.set_xalign(0.0);
                                     date.add_css_class("koett-metadata");
                                     let preview =
@@ -529,17 +506,26 @@ impl HistoryView {
                                     preview.set_max_width_chars(32);
                                     content.append(&date);
                                     content.append(&preview);
-                                    list.append(&content);
+                                    let item = gtk::ListBoxRow::new();
+                                    item.set_widget_name(&day(row.created_at_ms));
+                                    item.set_child(Some(&content));
+                                    list.append(&item);
                                 }
                                 let restore = selected_id
                                     .borrow()
                                     .as_ref()
-                                    .and_then(|id| page.iter().position(|row| &row.id == id));
+                                    .and_then(|id| page.iter().position(|row| &row.id == id))
+                                    .map(|index| index as i32);
                                 let first_load = selected_id.borrow().is_none();
+                                // Whoever is looking at the newest transcript sees the next one too.
+                                let follow = workspace.width() >= TWO_PANE_WIDTH
+                                    && !newest.is_visible()
+                                    && rows.borrow().first().map(|row| &row.id)
+                                        == selected_id.borrow().as_ref();
                                 *rows.borrow_mut() = page;
-                                if let Some(index) = restore.or_else(|| {
-                                    (first_load && !rows.borrow().is_empty()).then_some(0)
-                                }) && let Some(row) = list.row_at_index(index as i32)
+                                let top = (first_load || follow).then_some(0);
+                                if let Some(index) = top.or(restore)
+                                    && let Some(row) = list.row_at_index(index)
                                 {
                                     list.select_row(Some(&row));
                                 }
@@ -559,8 +545,8 @@ impl HistoryView {
                         Reply::Record(Ok(Some(record)))
                             if selected_id.borrow().as_ref() == Some(&record.id) =>
                         {
-                            transcript_heading.set_text(&timestamp(record.created_at_ms));
-                            meta.set_text(&record.model);
+                            transcript_heading.set_text(&heading(record.created_at_ms));
+                            transcript_heading.set_tooltip_text(Some(&record.model));
                             text.buffer().set_text(&record.text);
                             copy.set_sensitive(true);
                             export.set_sensitive(true);
@@ -585,24 +571,4 @@ impl HistoryView {
             refresh,
         }
     }
-}
-fn timestamp(ms: i64) -> String {
-    if ms == 0 {
-        return "Unknown date".into();
-    }
-    time::OffsetDateTime::from_unix_timestamp(ms / 1000)
-        .ok()
-        .map(|date| {
-            let date = date
-                .to_offset(time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC));
-            format!(
-                "{:04}-{:02}-{:02}  {:02}:{:02}",
-                date.year(),
-                u8::from(date.month()),
-                date.day(),
-                date.hour(),
-                date.minute()
-            )
-        })
-        .unwrap_or_else(|| "Unknown date".into())
 }

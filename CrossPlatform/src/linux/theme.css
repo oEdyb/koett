@@ -1,66 +1,136 @@
 @define-color koett_canvas @koett_stone_50;
+@define-color koett_sidebar @koett_stone_100;
 @define-color koett_surface @koett_stone_0;
 @define-color koett_text @koett_stone_900;
 @define-color koett_secondary @koett_stone_500;
 @define-color koett_border @koett_stone_200;
 @define-color koett_selected @koett_selection;
 @define-color koett_focus @koett_focus_ring;
-@define-color koett_error @koett_focus_ring;
+@define-color koett_error @koett_alert;
 
-window.koett-window { background-color: @koett_canvas; color: @koett_text; }
-.koett-window headerbar { background: @koett_surface; color: @koett_text; border-bottom: 1px solid @koett_border; box-shadow: none; padding: 4px 8px; }
-.koett-window .koett-title { font-size: 1em; font-weight: 600; }
-.koett-window button { background: @koett_surface; color: @koett_text; border: 1px solid @koett_border; min-height: 24px; padding: 4px 12px; border-radius: 8px; box-shadow: none; }
-.koett-window button:hover { background: @koett_canvas; }
-.koett-window button:checked { background: @koett_selected; color: @koett_selected_text; }
-.koett-window headerbar button { min-height: 24px; }
-.koett-window headerbar windowcontrols button { padding: 0; border: 0; background: transparent; min-width: 24px; min-height: 24px; }
-.koett-window .koett-record, .koett-window .koett-save { background: @koett_primary; color: @koett_on_primary; border: 1px solid transparent; font-weight: 600; }
-.koett-window .koett-record:hover, .koett-window .koett-save:hover { background: shade(@koett_primary, 0.92); }
+window.koett-window { background: @koett_canvas; color: @koett_text; }
+.koett-window separator { background: @koett_border; min-width: 1px; min-height: 1px; }
+.koett-window .koett-strong { font-weight: 500; }
+.koett-window .koett-quiet { color: @koett_secondary; }
+.koett-window .error { color: @koett_error; }
+.koett-window .koett-prose { color: @koett_secondary; padding: 10px 0; }
+
+/* Controls. Primary ones and switches are ink; red is only for Record. */
+.koett-window button { background: @koett_surface; background-image: none; color: @koett_text; border: 1px solid @koett_border; min-height: 24px; padding: 4px 12px; border-radius: 8px; box-shadow: none; text-shadow: none; font-weight: 400; -gtk-icon-shadow: none; }
+.koett-window button:hover { background: @koett_selected; }
+.koett-window button:active { background: @koett_border; transition: none; }
 .koett-window button:disabled { opacity: 0.5; }
-.koett-window button:focus-visible, .koett-window entry:focus-within, .koett-window row:focus-visible { outline: 2px solid @koett_focus; outline-offset: -2px; }
-.koett-window .koett-history { background: @koett_canvas; }
-.koett-window .koett-history-heading { padding: 20px 24px 16px; border-bottom: 1px solid @koett_border; }
-.koett-window .koett-search { background: @koett_surface; color: @koett_text; border: 1px solid @koett_border; border-radius: 8px; min-height: 28px; padding: 4px 8px; }
-.koett-window .koett-navigation { background: @koett_canvas; }
-.koett-window .koett-history-list { background: transparent; padding: 8px; }
-.koett-window .koett-history-list row { border-radius: 8px; padding: 0; margin-bottom: 4px; border: 1px solid transparent; color: @koett_text; }
-.koett-window .koett-history-list row:hover { background: @koett_surface; }
-.koett-window .koett-history-list row:selected { background: @koett_selected; color: @koett_selected_text; border-color: @koett_border; }
-.koett-window .koett-history-list row:selected .koett-metadata { color: @koett_selected_text; }
-.koett-window .koett-excerpt { font-size: 1em; }
+.koett-window button:checked { background: @koett_selected; color: @koett_selected_text; }
+.koett-window button:focus-visible, .koett-window row:focus-visible { outline: 2px solid @koett_focus; outline-offset: -2px; }
+.koett-window button.koett-primary, .koett-window button.koett-save { background: @koett_text; color: @koett_canvas; border-color: transparent; font-weight: 500; }
+.koett-window button.koett-primary:hover, .koett-window button.koett-save:hover { background: mix(@koett_text, @koett_canvas, 0.16); }
+.koett-window button.koett-record { background: @koett_primary; color: @koett_on_primary; border-color: transparent; font-weight: 500; min-height: 30px; }
+.koett-window button.koett-primary:active, .koett-window button.koett-save:active, .koett-window .koett-feedback > button:active { background: mix(@koett_text, @koett_canvas, 0.3); }
+.koett-window button.koett-record:hover { background: shade(@koett_primary, 0.92); }
+.koett-window button.koett-record:active { background: shade(@koett_primary, 0.82); }
+.koett-window button.koett-icon-button, .koett-window .koett-plain button, .koett-window button.koett-plain { background: transparent; border-color: transparent; padding: 4px 7px; }
+.koett-window button.koett-icon-button:hover, .koett-window .koett-plain button:hover, .koett-window button.koett-plain:hover, .koett-window .koett-plain button:checked { background: @koett_selected; }
+.koett-window button.koett-plain { padding: 4px 12px; }
+.koett-window button.koett-bare { background: transparent; border: 0; border-radius: 0; padding: 0; }
+.koett-window switch { background: @koett_border; background-image: none; border: 1px solid transparent; border-radius: 14px; min-width: 42px; min-height: 22px; box-shadow: none; color: transparent; }
+.koett-window switch:checked { background: @koett_text; }
+.koett-window switch slider { background: white; background-image: none; border: 0; border-radius: 11px; min-width: 18px; min-height: 18px; margin: 2px; box-shadow: none; }
+.koett-window switch:checked slider { background: @koett_canvas; }
+.koett-window switch:focus-visible { outline: 2px solid @koett_focus; outline-offset: 2px; }
+.koett-window switch image { color: transparent; }
+.koett-window entry, .koett-window .koett-field, .koett-window .koett-field text { background: @koett_surface; background-image: none; color: @koett_text; }
+.koett-window entry, .koett-window .koett-field { border: 1px solid @koett_border; border-radius: 8px; box-shadow: none; outline: none; }
+.koett-window combobox arrow { margin-left: 8px; }
+.koett-window entry { min-height: 28px; padding: 2px 10px; }
+.koett-window .koett-field { padding: 8px 10px; }
+.koett-window entry:focus-within, .koett-window .koett-field:focus-within { border-color: @koett_focus; }
+.koett-window progressbar > trough, .koett-window levelbar > trough { background: @koett_border; background-image: none; border: 0; border-radius: 3px; min-height: 5px; padding: 0; box-shadow: none; }
+.koett-window progressbar > trough > progress, .koett-window levelbar > trough > block { background: @koett_text; background-image: none; border: 0; border-radius: 3px; min-height: 5px; box-shadow: none; }
+.koett-window levelbar > trough > block.empty { background: transparent; }
+.koett-window scale > trough { background: @koett_border; border: 0; min-height: 5px; border-radius: 3px; }
+.koett-window scale > trough > highlight { background: @koett_text; border: 0; min-height: 5px; border-radius: 3px; }
+.koett-window scale > trough > slider { background: @koett_text; background-image: none; border: 0; box-shadow: none; min-width: 16px; min-height: 16px; border-radius: 8px; margin: -6px; }
+.koett-window popover > contents, .koett-window popover > arrow { background: @koett_surface; color: @koett_text; border: 1px solid @koett_border; }
+.koett-window expander { min-width: 16px; margin: 0 6px 0 -5px; }
+.koett-window expander-widget > box > title { padding: 10px 0; color: @koett_secondary; }
+
+/* Frame */
+.koett-window headerbar { background: transparent; background-image: none; color: @koett_text; border: 0; box-shadow: none; min-height: 52px; padding: 0 12px 0 8px; }
+.koett-window headerbar windowcontrols button { color: @koett_secondary; padding: 0; border: 0; background: transparent; min-width: 28px; min-height: 28px; }
+.koett-window headerbar windowcontrols button:hover { background: @koett_selected; }
+.koett-sidebar { background: @koett_sidebar; }
+window.koett-window.csd:not(.maximized):not(.fullscreen):not(.tiled) .koett-sidebar { border-radius: 12px 0 0 12px; }
+.koett-sidebar .koett-brand { min-height: 52px; padding: 0 20px; }
+.koett-sidebar .koett-nav { padding: 0 8px; }
+.koett-sidebar .koett-nav button { background: transparent; border-color: transparent; padding: 5px 11px; color: @koett_secondary; }
+.koett-sidebar .koett-nav button:hover { background: @koett_selected; color: @koett_text; }
+.koett-sidebar .koett-nav button:checked { background: @koett_selected; color: @koett_selected_text; }
+/* What you made, then how it works. */
+.koett-sidebar .koett-nav button:nth-child(3) { margin-top: 16px; }
+.koett-sidebar .koett-foot { padding: 12px 12px 16px; }
+.koett-sidebar .koett-foot .koett-quiet { font-size: 0.9em; }
+.koett-sidebar.koett-narrow .koett-foot { padding: 12px 8px 16px; }
+.koett-sidebar.koett-narrow .koett-foot button { padding: 4px 11px; }
+.koett-window .koett-notice { padding: 10px 24px; color: @koett_secondary; border-top: 1px solid @koett_border; }
+.koett-window .koett-delivery { padding: 10px 24px; border-top: 1px solid @koett_border; }
+
+/* Pages are rows between hairlines, never boxes. */
+.koett-window .koett-page { padding: 4px 24px 104px; }
+.koett-window .koett-group { margin-bottom: 20px; }
+.koett-window .koett-page-title { font-size: 1.43em; font-weight: 500; letter-spacing: -0.2px; padding: 0 0 12px; }
+.koett-window .koett-group-title { font-weight: 500; padding: 12px 0 6px; }
+.koett-window .koett-row { min-height: 44px; padding: 4px 0; border-bottom: 1px solid @koett_border; }
+.koett-window .koett-actions { padding: 12px 0; }
+.koett-window .koett-disclosure { padding: 0 0 12px; }
+.koett-window .koett-code { border: 1px solid @koett_border; border-radius: 8px; background: @koett_surface; padding: 8px 8px 8px 14px; }
+.koett-window .koett-code > label { font-family: monospace; }
+.koett-window .koett-model { min-height: 0; padding: 0; }
+.koett-window .koett-model button.koett-bare { padding: 12px 0; }
+.koett-window .koett-model button.koett-bare:disabled { opacity: 0.55; }
+.koett-window .koett-model button.koett-bare:hover { background: transparent; }
+.koett-window .koett-progress { padding: 0 0 12px 32px; }
+.koett-window .koett-pair-heads { padding: 8px 0 4px; }
+.koett-window .koett-pair { border-bottom: 1px solid @koett_border; padding: 3px 0; }
+.koett-window .koett-pair:focus-within { border-bottom-color: @koett_focus; }
+.koett-window .koett-pair entry { background: transparent; border: 0; border-radius: 0; padding: 3px 0; }
+.koett-window .koett-pair button { opacity: 0; }
+.koett-window .koett-pair:hover button, .koett-window .koett-pair:focus-within button { opacity: 1; }
+
+/* History */
+.koett-window .koett-search { min-height: 30px; }
+.koett-window .koett-history-list { background: transparent; }
+.koett-window .koett-history-list row { border-radius: 8px; padding: 8px 12px; margin-bottom: 2px; color: @koett_text; background: transparent; }
+.koett-window .koett-history-list row:hover { background: alpha(@koett_selected, 0.6); }
+.koett-window .koett-history-list row:selected { background: @koett_selected; color: @koett_selected_text; }
+.koett-window .koett-history-list .koett-day { font-weight: 500; padding: 16px 12px 6px; }
 .koett-window .koett-metadata { font-size: 0.86em; color: @koett_secondary; }
-.koett-window .koett-paging { padding: 8px 12px 12px; border-top: 1px solid @koett_border; }
-.koett-window .koett-reading { background: @koett_surface; padding: 24px; }
-.koett-window .koett-reading-heading { font-size: 1.14em; font-weight: 600; }
-.koett-window .koett-transcript, .koett-window .koett-transcript text { background: @koett_surface; color: @koett_text; }
+.koett-window .koett-paging { padding: 0 8px 96px; }
+.koett-window .koett-reading { padding: 8px 32px 0; }
+.koett-window .koett-reading-heading { color: @koett_secondary; }
+.koett-window .koett-transcript, .koett-window .koett-transcript text { background: transparent; color: @koett_text; }
 .koett-window .koett-transcript { font-size: 1.143em; }
 .koett-window .koett-transcript text selection { background: @theme_selected_bg_color; color: @theme_selected_fg_color; }
 .koett-window .koett-empty { padding: 32px; }
-.koett-window .koett-empty-brand { font-weight: 600; color: @koett_secondary; }
-.koett-window .koett-empty-title { font-size: 1.43em; font-weight: 600; }
-.koett-window .koett-notice { padding: 0 24px; color: @koett_secondary; }
-.koett-window .koett-status .koett-metadata { font-size: 1em; }
-.koett-window .koett-status { background: @koett_canvas; padding: 8px 16px; border-top: 1px solid @koett_border; font-size: 0.86em; }
-.koett-window .koett-delivery { background: @koett_canvas; padding: 0 16px 8px; font-size: 0.86em; }
-.koett-window .koett-settings-sidebar, .koett-window .koett-settings-sidebar list { background: @koett_canvas; }
-.koett-window .koett-settings-sidebar list { padding: 12px 2px; }
-.koett-window .koett-settings-sidebar row { border-radius: 8px; padding: 8px 6px; margin-bottom: 2px; color: @koett_text; }
-.koett-window .koett-settings-sidebar row:hover { background: @koett_surface; }
-.koett-window .koett-settings-sidebar row:selected { background: @koett_selected; color: @koett_selected_text; }
-.koett-window .koett-settings-page { padding: 24px 12px 24px 16px; }
-.koett-window .koett-settings-heading { font-size: 1.43em; font-weight: 600; margin-bottom: 4px; }
-.koett-window .koett-settings-group-title { font-weight: 600; margin-top: 16px; }
-.koett-window .koett-settings-group { background: @koett_surface; border: 1px solid @koett_border; border-radius: 8px; padding: 12px 10px; }
-.koett-window .koett-setting-nested { margin-left: 28px; }
-.koett-window .koett-setting-row { background: transparent; border: 0; border-radius: 0; padding: 4px 0; }
-.koett-window .koett-setting-label { font-weight: 400; }
-.koett-window .koett-setting-row combobox { min-width: 0; }
-.koett-window .koett-setting-row combobox button { background: @koett_canvas; color: @koett_text; border: 1px solid @koett_border; }
-.koett-window .koett-settings-group checkbutton { padding: 4px 0; }
-.koett-window .koett-setting-help { color: @koett_secondary; font-size: 0.86em; }
-.koett-window .koett-settings-footer { background: @koett_surface; border-top: 1px solid @koett_border; padding: 12px 24px; }
-.koett-window .koett-save { min-width: 72px; }
+.koett-window .koett-empty-title { font-size: 1.43em; font-weight: 500; }
+
+/* The floating feedback button */
+.koett-window .koett-feedback { margin: 20px; }
+.koett-window .koett-feedback > button { min-width: 56px; min-height: 56px; padding: 0; border-radius: 28px; background: @koett_text; color: @koett_canvas; border: 0; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28); }
+.koett-window .koett-feedback > button:hover { background: mix(@koett_text, @koett_canvas, 0.16); }
+.koett-window .koett-feedback-panel > contents { padding: 16px; border-radius: 12px; }
+
+/* First run */
+.koett-window .koett-setup-page { padding: 8px 24px 24px; }
+.koett-window .koett-setup-title { font-size: 1.72em; font-weight: 500; padding-bottom: 20px; }
+.koett-window .koett-setup-footer { margin: 0 24px; padding: 16px 0 28px; border-top: 1px solid @koett_border; }
+.koett-window .koett-setup-footer button { min-height: 30px; }
+.koett-window .koett-setup-page button.koett-record { margin-bottom: 16px; }
+.koett-window .koett-heard { font-size: 1.3em; padding: 18px 0; }
+
+/* Small windows: fix a word, transcribe media */
+.koett-window .koett-settings-page { padding: 4px 24px 24px; }
+.koett-window .koett-setting-row { padding: 4px 0; }
+.koett-window .koett-setting-help { color: @koett_secondary; }
 
 window.koett-pill { background: transparent; }
 .koett-pill .koett-pill-text { font-size: 13px; font-weight: 500; font-feature-settings: "tnum"; }
@@ -138,9 +208,6 @@ window.koett-pill { background: transparent; }
 .koett-pill-light .koett-pill-text.koett-pill-quiet { color: alpha(#1C1917, 0.45); }
 .koett-pill-light button.koett-pill-button { background: alpha(#1C1917, 0.07); color: #1C1917; }
 .koett-pill-light button.koett-pill-button:hover { background: alpha(#1C1917, 0.13); }
-
-.koett-window .error { color: @koett_error; }
-
 
 .koett-ask-answer, .koett-ask-answer text { background: transparent; }
 

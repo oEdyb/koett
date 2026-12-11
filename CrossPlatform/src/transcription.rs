@@ -13,7 +13,7 @@ use crate::audio::AudioRecording;
 use crate::model::VAD_FILE;
 
 mod background;
-mod cohere;
+pub(crate) mod cohere;
 mod ctc_bias;
 mod hotwords;
 pub use cohere::{CohereTranscriber, TranscriptStyle};

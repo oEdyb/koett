@@ -1,8 +1,16 @@
+use super::app::widgets::row;
 use crate::formatting::{Context, Formatting, Structure, Style};
 use gtk4::{self as gtk, prelude::*};
 use std::sync::mpsc::Sender;
 
-/// See `ModelsPanel`: new widgets per Settings window, state kept here.
+/// Formatting runs on llama.cpp, which Koett doesn't ship.
+pub(super) fn available() -> bool {
+    std::env::var_os("PATH").is_some_and(|path| {
+        std::env::split_paths(&path).any(|folder| folder.join("llama-server").is_file())
+    })
+}
+
+/// See `ModelsPanel`: new widgets per opened page, state kept here.
 pub(super) struct FormattingPanel {
     actions: Sender<super::TrayAction>,
     state: FormattingView,
@@ -34,9 +42,8 @@ impl FormattingPanel {
 
 struct FormattingView {
     root: gtk::Box,
-    controls: gtk::Grid,
-    output: gtk::ToggleButton,
-    raw: gtk::ToggleButton,
+    controls: gtk::Box,
+    output: gtk::Switch,
     style: gtk::ComboBoxText,
     structure: gtk::ComboBoxText,
     context: gtk::ComboBoxText,
@@ -48,68 +55,48 @@ struct FormattingView {
 }
 impl FormattingView {
     pub fn new(actions: Sender<super::TrayAction>) -> Self {
-        let body = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        let grid = gtk::Grid::builder()
-            .row_spacing(8)
-            .column_spacing(16)
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let output = gtk::Switch::new();
+        row(&body, "Clean up what I say", &output);
+        let options = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        body.append(&options);
+        output
+            .bind_property("active", &options, "visible")
+            .sync_create()
             .build();
-        let output = gtk::ToggleButton::with_label("S1-mini");
-        let raw = gtk::ToggleButton::with_label("Raw");
-        output.set_group(Some(&raw));
-        let segments = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        segments.add_css_class("linked");
-        segments.set_homogeneous(true);
-        segments.set_size_request(160, -1);
-        segments.append(&raw);
-        segments.append(&output);
-        let label = gtk::Label::new(Some("Output"));
-        label.set_halign(gtk::Align::Start);
-        label.set_hexpand(true);
-        grid.attach(&label, 0, 0, 1, 1);
-        grid.attach(&segments, 1, 0, 1, 1);
         let mut controls = Vec::new();
-        for (row, (name, choices)) in [
+        for (name, choices) in [
             (
-                "Styling",
+                "Style",
                 &["Casual", "Semi-casual", "Semi-formal", "Formal"][..],
             ),
-            ("Structure", &["Prose", "Lists"][..]),
-            ("Context", &["General", "Email"][..]),
-        ]
-        .iter()
-        .enumerate()
-        {
-            let label = gtk::Label::new(Some(name));
-            label.set_halign(gtk::Align::Start);
-            label.set_hexpand(true);
+            ("Layout", &["Paragraphs", "Lists"][..]),
+            ("Made for", &["Anything", "Email"][..]),
+        ] {
             let control = gtk::ComboBoxText::new();
-            control.set_size_request(160, -1);
-            for choice in *choices {
+            for choice in choices {
                 control.append_text(choice);
             }
-            super::menu::set_accessible_label(control.upcast_ref(), name);
-            grid.attach(&label, 0, row as i32 + 1, 1, 1);
-            grid.attach(&control, 1, row as i32 + 1, 1, 1);
+            row(&options, name, &control);
             controls.push(control);
         }
-        body.append(&grid);
         let status = gtk::Label::new(None);
         status.set_visible(false);
         status.set_wrap(true);
-        status.set_max_width_chars(35);
+        status.add_css_class("koett-quiet");
         status.set_xalign(0.0);
         body.append(&status);
         let cancel = gtk::Button::with_label("Cancel setup");
         cancel.set_visible(false);
+        cancel.set_halign(gtk::Align::Start);
         cancel.connect_clicked(|_| {
             crate::formatting::CANCELLED.store(true, std::sync::atomic::Ordering::Release)
         });
         body.append(&cancel);
         let view = Self {
             root: body,
-            controls: grid,
+            controls: options,
             output: output.clone(),
-            raw,
             style: controls[0].clone(),
             structure: controls[1].clone(),
             context: controls[2].clone(),
@@ -155,7 +142,7 @@ impl FormattingView {
             let dispatch = dispatch.clone();
             control.connect_changed(move |_| dispatch());
         }
-        view.output.connect_toggled(move |_| dispatch());
+        view.output.connect_active_notify(move |_| dispatch());
         view
     }
     fn refresh(&self) {
@@ -163,7 +150,6 @@ impl FormattingView {
         let value = crate::settings::Settings::load()
             .unwrap_or_default()
             .formatting;
-        self.raw.set_active(!value.enabled);
         self.output.set_active(value.enabled);
         self.style.set_active(Some(match value.style {
             Style::Casual => 0,
@@ -203,7 +189,6 @@ impl FormattingView {
     fn apply_editable(&self) {
         let editable = self.idle.get() && !self.setup.get();
         self.controls.set_sensitive(editable);
-        self.raw.set_sensitive(editable);
         self.output.set_sensitive(editable);
         for control in [&self.style, &self.structure, &self.context] {
             if !editable {

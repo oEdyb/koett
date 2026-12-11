@@ -1,31 +1,37 @@
 use gtk4::{self as gtk, prelude::*};
 
 const LIGHT: &str = "
-@define-color koett_stone_50 #FAFAF9;
+@define-color koett_stone_50 #FFFFFF;
+@define-color koett_stone_100 #F7F6F4;
 @define-color koett_stone_0 #FFFFFF;
 @define-color koett_stone_900 #1C1917;
-@define-color koett_stone_500 #75706B;
+@define-color koett_stone_500 #6E6964;
 @define-color koett_stone_200 #E7E5E4;
-@define-color koett_selection #F2E8E5;
-@define-color koett_focus_ring #B84236;
+@define-color koett_selection #ECEAE7;
+@define-color koett_focus_ring #57534E;
+@define-color koett_alert #B3261E;
 ";
 const DARK: &str = "
 @define-color koett_stone_50 #181716;
+@define-color koett_stone_100 #121110;
 @define-color koett_stone_0 #242220;
 @define-color koett_stone_900 #FAFAF9;
 @define-color koett_stone_500 #A8A29E;
-@define-color koett_stone_200 #403C38;
-@define-color koett_selection #3B302C;
-@define-color koett_focus_ring #E1887D;
+@define-color koett_stone_200 #35312E;
+@define-color koett_selection #2E2B29;
+@define-color koett_focus_ring #D6D3D1;
+@define-color koett_alert #F2938A;
 ";
 const NATIVE: &str = "
 @define-color koett_stone_50 @theme_bg_color;
+@define-color koett_stone_100 @theme_bg_color;
 @define-color koett_stone_0 @theme_base_color;
 @define-color koett_stone_900 @theme_fg_color;
 @define-color koett_stone_500 @theme_fg_color;
 @define-color koett_stone_200 @theme_fg_color;
 @define-color koett_selection @theme_selected_bg_color;
 @define-color koett_focus_ring @theme_selected_bg_color;
+@define-color koett_alert @theme_fg_color;
 ";
 
 pub(super) fn install(window: &gtk::ApplicationWindow) {

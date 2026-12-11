@@ -507,6 +507,32 @@
       "license_paths": [
         "CrossPlatform/packaging/windows/NSIS-COPYING.txt"
       ]
+    },
+    {
+      "bom_ref": "pkg:github/handy-computer/transcribe.cpp@fcdf11ce393741db1bf7a84c9d3b6d74c6684866",
+      "type": "library",
+      "group": "native-library",
+      "name": "transcribe.cpp",
+      "version": "0.6.0",
+      "license": {
+        "expression": "MIT"
+      },
+      "source_url": "https://codeload.github.com/handy-computer/transcribe.cpp/tar.gz/fcdf11ce393741db1bf7a84c9d3b6d74c6684866",
+      "license_paths": [
+        "CrossPlatform/packaging/notices/native/transcribe/LICENSE",
+        "CrossPlatform/packaging/notices/native/transcribe/LICENSE.ggml",
+        "CrossPlatform/packaging/notices/native/transcribe/LICENSE.miniz",
+        "CrossPlatform/packaging/notices/native/transcribe/LICENSE.silero_vad"
+      ],
+      "notice_state": "bundled",
+      "status": "linux-portable-cpu-runtime",
+      "asset_paths": [
+        "CrossPlatform/scripts/build_transcribe_runtime.py"
+      ],
+      "asset_markers": [
+        "fcdf11ce393741db1bf7a84c9d3b6d74c6684866",
+        "2549f11a50447b95db742844b0c1f7c9eb4a9fa9408aa23ff800e34aa7a1a8a2"
+      ]
     }
   ]
 }

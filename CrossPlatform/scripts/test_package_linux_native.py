@@ -17,6 +17,9 @@ class NativePackageTests(unittest.TestCase):
         (root / 'libexec').mkdir()
         (root / 'libexec/koett').write_bytes(b'ELF fixture')
         (root / 'libexec/koett').chmod(0o755)
+        (root / 'runtime/transcribe/lib').mkdir(parents=True)
+        (root / 'runtime/transcribe/lib/libtranscribe.so.0').write_bytes(b'engine fixture')
+        (root / 'runtime/transcribe/lib/libtranscribe.so').symlink_to('libtranscribe.so.0')
         (root / 'koett').write_text('#!/bin/sh\nexec true\n')
         (root / 'koett').chmod(0o755)
         (root / 'candidate.json').write_text(json.dumps({'flavor': 'system-runtime', 'source_revision': 'a' * 40, 'source_dirty': False}))
@@ -36,6 +39,9 @@ class NativePackageTests(unittest.TestCase):
             self.assertFalse((root / 'usr/lib/koett/versions').exists())
             self.assertTrue((root / 'usr/share/icons/hicolor/scalable/apps/com.olledyberg.Koett.svg').exists())
             self.assertEqual((root / 'usr/lib/koett/libexec/koett').read_bytes(), b'ELF fixture')
+            engine = root / 'usr/lib/koett/runtime/transcribe/lib/libtranscribe.so'
+            self.assertTrue(engine.is_symlink())
+            self.assertEqual(engine.read_bytes(), b'engine fixture')
 
     def test_tampered_payload_is_rejected_before_packaging(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -10,7 +10,7 @@ pub(super) fn show(
     status: gtk::Label,
 ) {
     let dialog = gtk::Window::builder()
-        .title("Transcribe media")
+        .title("Transcribe a file or link")
         .application(
             &window
                 .application()
@@ -18,49 +18,66 @@ pub(super) fn show(
         )
         .transient_for(&window)
         .modal(true)
-        .default_width(360)
+        .default_width(480)
         .build();
+    dialog.add_css_class("koett-window");
+    let header = gtk::HeaderBar::new();
+    let title = gtk::Label::new(Some("Transcribe a file or link"));
+    title.add_css_class("koett-strong");
+    header.set_title_widget(Some(&title));
+    dialog.set_titlebar(Some(&header));
     let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    content.set_margin_top(16);
-    content.set_margin_bottom(16);
-    content.set_margin_start(16);
-    content.set_margin_end(16);
+    content.add_css_class("koett-settings-page");
+    let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let entry = gtk::Entry::builder()
-        .placeholder_text("HTTP(S) URL")
+        .placeholder_text("Link")
+        .hexpand(true)
         .build();
-    super::menu::set_accessible_label(entry.upcast_ref(), "Media URL");
+    super::menu::set_accessible_label(entry.upcast_ref(), "Link");
     let start = gtk::Button::with_label("Transcribe");
-    let choose = gtk::Button::with_label("Choose File…");
+    start.add_css_class("koett-primary");
+    line.append(&entry);
+    line.append(&start);
+    let choose = gtk::Button::with_label("Choose a file…");
+    choose.set_halign(gtk::Align::Start);
+    let working = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let phase = super::app::widgets::label("", "koett-quiet");
+    phase.set_hexpand(true);
     let cancel = gtk::Button::with_label("Cancel");
-    content.append(&entry);
-    content.append(&start);
+    cancel.set_valign(gtk::Align::Center);
+    working.append(&phase);
+    working.append(&cancel);
+    content.append(&line);
     content.append(&choose);
-    content.append(&cancel);
-    let phase = gtk::Label::new(None);
-    phase.set_wrap(true);
+    content.append(&working);
     status
         .bind_property("label", &phase, "label")
+        .transform_to(|_, text: String| Some(text.trim_start_matches("Ready · ").to_string()))
         .sync_create()
         .build();
-    content.append(&phase);
     let result = gtk::TextView::builder()
         .editable(false)
         .wrap_mode(gtk::WrapMode::WordChar)
         .vexpand(true)
         .build();
+    result.add_css_class("koett-field");
     let scroll = gtk::ScrolledWindow::builder()
-        .min_content_height(120)
+        .min_content_height(160)
         .child(&result)
         .build();
     content.append(&scroll);
     let copy = gtk::Button::with_label("Copy");
+    copy.set_halign(gtk::Align::End);
     content.append(&copy);
+    let shown = latest_completed.borrow().is_some();
+    copy.set_visible(shown);
+    scroll.set_visible(shown);
+    working.set_visible(status.text() != "Ready");
     // Which result was showing when the user started a new job. It stays hidden, so a
     // failure can't sit next to an older transcript. Results are counted rather than
     // compared, because the same file gives the same text twice.
     let replaced = std::rc::Rc::new(std::cell::Cell::new(None::<u64>));
     let latest = latest_completed.clone();
-    copy.set_sensitive(latest.borrow().is_some());
     copy.connect_clicked(move |button| {
         if let Some(text) = latest.borrow().as_ref()
             && super::feedback::copy_transcript(&button.clipboard(), text).is_ok()
@@ -74,6 +91,7 @@ pub(super) fn show(
         let dialog = dialog.downgrade();
         let start = start.clone();
         let copy = copy.clone();
+        let (entry, cancel) = (entry.clone(), cancel.clone());
         let choose = choose.clone();
         let replaced = replaced.clone();
         let results = results.clone();
@@ -82,7 +100,8 @@ pub(super) fn show(
                 .borrow()
                 .clone()
                 .filter(|_| replaced.get() != Some(results.get()));
-            copy.set_sensitive(current.is_some());
+            copy.set_visible(current.is_some());
+            scroll.set_visible(current.is_some());
             if current.is_none() {
                 result.buffer().set_text("");
             }
@@ -103,7 +122,9 @@ pub(super) fn show(
                 result.buffer().set_text(text);
             }
             let idle = status.text().starts_with("Ready") || status.text().starts_with("Error");
-            start.set_sensitive(idle);
+            working.set_visible(status.text() != "Ready");
+            cancel.set_visible(!idle);
+            start.set_sensitive(idle && !entry.text().trim().is_empty());
             choose.set_sensitive(idle);
             gtk::glib::ControlFlow::Continue
         }
@@ -184,10 +205,8 @@ pub(super) fn show(
     });
     cancel.connect_clicked({
         let actions = actions.clone();
-        let dialog = dialog.clone();
         move |_| {
             let _ = actions.send(TrayAction::CancelMedia);
-            dialog.close();
         }
     });
     dialog.connect_close_request({

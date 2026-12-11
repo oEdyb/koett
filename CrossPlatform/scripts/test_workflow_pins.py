@@ -76,8 +76,8 @@ class WorkflowPinTests(unittest.TestCase):
     def test_releases_use_no_cache_and_only_main_saves_one(self) -> None:
         restores = self.workflow.count("uses: actions/cache/restore@")
         saves = self.workflow.count("uses: actions/cache/save@")
-        self.assertEqual(restores, 9)
-        self.assertEqual(saves, 9)
+        self.assertEqual(restores, 10)
+        self.assertEqual(saves, 10)
         self.assertEqual(
             self.workflow.count("if: ${{ !inputs.clean }}\n"
                                 "        uses: actions/cache/restore@"),
@@ -103,7 +103,7 @@ class WorkflowPinTests(unittest.TestCase):
             {"${{ matrix.runner }}": "ubuntu-22.04-arm", "${{ matrix.architecture }}": "arm64"},
         ]
         saved = re.findall(r"uses: actions/cache/save@[^\n]*\n\s+with:\n\s+path:(?:[^\n]*\n(?:\s{12}[^\n]*\n)*)\s+key: ([^\n]+)", self.workflow)
-        self.assertEqual(len(saved), 9)
+        self.assertEqual(len(saved), 10)
         for key in saved:
             if key.startswith("apt-v1-"):
                 self.assertIn("steps.apt_month.outputs.month", key)
@@ -160,11 +160,14 @@ class WorkflowPinTests(unittest.TestCase):
     def test_linux_artifacts_are_installed_before_upload(self) -> None:
         self.assertIn('run: python3 scripts/check_linux_notices.py', self.workflow)
         linux = self.workflow.split('  linux:\n', 1)[1]
-        self.assertIn('package_linux.py --flavor system-runtime --output dist', linux)
+        self.assertIn('package_linux.py --flavor system-runtime --output dist --transcribe-runtime native-build/transcribe-runtime', linux)
         self.assertIn("python3 -m unittest discover -s scripts -p 'test_package_linux*.py'", linux)
         self.assertIn('test_package_linux_archive.py --archive dist/Koett-Linux-*.tar.gz', linux)
         self.assertLess(linux.index('test_package_linux_archive.py'), linux.index('name: Upload Linux release candidate'))
         self.assertIn('build_asr_native.py --jobs 2', linux)
+        self.assertIn('build_transcribe_runtime.py --jobs 2', linux)
+        self.assertIn('path: CrossPlatform/native-build/transcribe-runtime', linux)
+        self.assertIn("key: transcribe-v1-${{ matrix.runner }}-", linux)
         self.assertIn('CARGO_BUILD_JOBS: 2', linux)
         self.assertIn('--bin koett-engine -- --self-test', linux)
         self.assertNotIn('continue-on-error', linux)

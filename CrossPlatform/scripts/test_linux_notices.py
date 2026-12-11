@@ -28,6 +28,12 @@ class LinuxNoticeTests(unittest.TestCase):
         ]
         (self.folder / 'files.json').write_text(json.dumps({'schema': 1, 'files': files}))
 
+    def test_transcribe_license_required_even_if_reindexed(self):
+        (self.folder / 'native/transcribe/LICENSE.ggml').unlink()
+        self.reindex()
+        with self.assertRaisesRegex(ValueError, 'required notice missing'):
+            validate(self.root)
+
     def test_reviewed_notices_validate(self):
         self.assertGreater(validate(self.root), 600)
 

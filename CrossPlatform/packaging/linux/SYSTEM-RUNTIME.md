@@ -1,8 +1,9 @@
 # Linux system-runtime candidate
 
 This source-built candidate uses the distribution's GTK, ALSA, glibc and other
-ELF libraries. It bundles no GTK or unused static ASR archives. ASR is linked
-into the executable. CI builds on Ubuntu 22.04 on x86_64 and ARM64 separately.
+ELF libraries. It bundles no GTK or unused static ASR archives. Parakeet ASR is linked
+into the executable. Cohere ASR is bundled under `runtime/transcribe/lib`,
+with portable CPU modules selected for the current processor. CI builds on Ubuntu 22.04 on x86_64 and ARM64 separately.
 GTK 4.6 is the compiled API floor; broad desktop compatibility is not proven.
 Python 3.10+, ldd and the host loader dependencies are required.
 

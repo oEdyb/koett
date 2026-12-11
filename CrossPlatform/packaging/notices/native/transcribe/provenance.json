@@ -1,0 +1,12 @@
+{
+  "source_url": "https://codeload.github.com/handy-computer/transcribe.cpp/tar.gz/fcdf11ce393741db1bf7a84c9d3b6d74c6684866",
+  "source_commit": "fcdf11ce393741db1bf7a84c9d3b6d74c6684866",
+  "source_sha256": "2549f11a50447b95db742844b0c1f7c9eb4a9fa9408aa23ff800e34aa7a1a8a2",
+  "version": "0.6.0",
+  "vendored_ggml_commit": "2ca32666e16586ff4e8008b8c92f2e534b8e4f51",
+  "build_script": "sources/build_transcribe_runtime.py",
+  "build_receipt": "sources/transcribe-build-receipt.json",
+  "license": "MIT",
+  "cpu": "runtime-selected baseline and SIMD modules; ARM SME variants omitted for clang 14",
+  "vulkan": "disabled; glslc unavailable in Ubuntu 22.04 standard repositories"
+}

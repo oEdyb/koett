@@ -18,6 +18,7 @@ use crate::transcription::{
 use crate::meeting::{MeetingCall, MeetingController, MeetingEvent, MeetingUpdate};
 
 mod dictation_text;
+pub mod first_model;
 #[cfg(all(target_os = "linux", feature = "ask"))]
 use ask::{Ask, Route, answer_question, ask_cancelled_notice, begin_ask, route, send_ask};
 use dictation_text::prepare_dictation_text;
@@ -283,27 +284,9 @@ fn run(
     if cancelled.load(Ordering::Acquire) {
         return;
     }
-    let prepare = |settings: &Settings| {
-        let directory = settings.model_directory.clone();
-        prepare_engine(
-            settings.selected_model,
-            directory,
-            &settings.dictionary,
-            &updates,
-        )
+    let Some(prepared) = first_model::prepare(&mut settings, &updates, &cancelled) else {
+        return;
     };
-    let prepared = prepare(&settings).or_else(|error| {
-        if settings.model_directory.is_some()
-            || settings.selected_model == model::LocalModel::Compact
-        {
-            return Err(error);
-        }
-        let _ = updates.send(EngineUpdate::Notice(format!(
-            "Selected model failed: {error}. Falling back to Parakeet 110M."
-        )));
-        settings.selected_model = model::LocalModel::Compact;
-        prepare(&settings)
-    });
     let (model_directory, mut transcription) = match prepared {
         Ok(prepared) => prepared,
         Err(error) => {

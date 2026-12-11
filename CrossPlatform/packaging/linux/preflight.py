@@ -14,6 +14,13 @@ if (root / 'runtime/gtk').is_dir():
 checks = {}
 private = (root / 'runtime/gtk').is_dir()
 required = ['libexec/koett'] + (['runtime/gtk/lib/libgtk-4.so.1'] if private else [])
+transcribe = root / 'runtime/transcribe/lib'
+if transcribe.is_dir():
+    # Each module is dlopened independently; ldd on libtranscribe alone misses them.
+    required += [str(path.relative_to(root)) for path in sorted(transcribe.glob('*.so*')) if path.is_file()]
+    checks['cohere_engine'] = {'available': (transcribe / 'libtranscribe.so').is_file()}
+elif (root / 'candidate.json').is_file() and json.loads((root / 'candidate.json').read_text()).get('cohere_runtime'):
+    checks['cohere_engine'] = {'available': False, 'error': 'Bundled Cohere runtime is missing'}
 for name in required:
     result = subprocess.run(['ldd', str(root / name)], env=environment, capture_output=True, text=True, check=False)
     checks[name] = {'available': result.returncode == 0 and 'not found' not in result.stdout, 'loader': result.stdout}

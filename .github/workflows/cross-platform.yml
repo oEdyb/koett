@@ -54,6 +54,8 @@ jobs:
             native-v1-windows-2025-${{ hashFiles('CrossPlatform/scripts/build_asr_native.py', 'CrossPlatform/scripts/shared_context_patch.py', 'CrossPlatform/scripts/shared_context.patch') }}
             native-v1-ubuntu-22.04-${{ hashFiles('CrossPlatform/scripts/build_asr_native.py', 'CrossPlatform/scripts/shared_context_patch.py', 'CrossPlatform/scripts/shared_context.patch') }}
             native-v1-ubuntu-22.04-arm-${{ hashFiles('CrossPlatform/scripts/build_asr_native.py', 'CrossPlatform/scripts/shared_context_patch.py', 'CrossPlatform/scripts/shared_context.patch') }}
+            transcribe-v1-ubuntu-22.04-${{ hashFiles('CrossPlatform/scripts/build_transcribe_runtime.py', 'CrossPlatform/scripts/build_asr_native.py') }}
+            transcribe-v1-ubuntu-22.04-arm-${{ hashFiles('CrossPlatform/scripts/build_transcribe_runtime.py', 'CrossPlatform/scripts/build_asr_native.py') }}
             model-v1-windows-2025-${{ hashFiles('CrossPlatform/src/model.rs', 'CrossPlatform/src/paths.rs') }}
             model-v1-ubuntu-22.04-${{ hashFiles('CrossPlatform/src/model.rs', 'CrossPlatform/src/paths.rs') }}
             model-v1-ubuntu-22.04-arm-${{ hashFiles('CrossPlatform/src/model.rs', 'CrossPlatform/src/paths.rs') }}
@@ -443,6 +445,24 @@ jobs:
             CrossPlatform/native-build/lib
             CrossPlatform/native-build/build-receipt.json
           key: native-v1-${{ matrix.runner }}-${{ hashFiles('CrossPlatform/scripts/build_asr_native.py', 'CrossPlatform/scripts/shared_context_patch.py', 'CrossPlatform/scripts/shared_context.patch') }}
+      - name: Restore Cohere runtime
+        id: transcribe_cache
+        if: ${{ !inputs.clean }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: CrossPlatform/native-build/transcribe-runtime
+          key: transcribe-v1-${{ matrix.runner }}-${{ hashFiles('CrossPlatform/scripts/build_transcribe_runtime.py', 'CrossPlatform/scripts/build_asr_native.py') }}
+      - name: Build portable Cohere runtime
+        if: steps.transcribe_cache.outputs.cache-hit != 'true'
+        run: python3 scripts/build_transcribe_runtime.py --jobs 2
+      - name: Test Cohere runtime build policy
+        run: python3 -m unittest discover -s scripts -p test_build_transcribe_runtime.py
+      - name: Save Cohere runtime
+        if: github.ref == 'refs/heads/main' && !inputs.clean && steps.transcribe_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: CrossPlatform/native-build/transcribe-runtime
+          key: transcribe-v1-${{ matrix.runner }}-${{ hashFiles('CrossPlatform/scripts/build_transcribe_runtime.py', 'CrossPlatform/scripts/build_asr_native.py') }}
       - name: Restore Cargo cache
         id: cargo_cache
         if: ${{ !inputs.clean }}
@@ -511,7 +531,7 @@ jobs:
       - name: Package
         run: |
           strip target/release/koett
-          python3 scripts/package_linux.py --flavor system-runtime --output dist
+          python3 scripts/package_linux.py --flavor system-runtime --output dist --transcribe-runtime native-build/transcribe-runtime
       - name: Build native distro packages
         run: |
           archive=$(find dist -maxdepth 1 -name 'Koett-Linux-*.tar.gz' -print -quit)

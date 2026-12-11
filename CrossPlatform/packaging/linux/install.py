@@ -77,7 +77,7 @@ def main():
     if not version.exists():
         staging = Path(tempfile.mkdtemp(prefix='.install-', dir=versions))
         try:
-            shutil.copytree(source, staging, dirs_exist_ok=True)
+            shutil.copytree(source, staging, dirs_exist_ok=True, symlinks=True)
             # An updater restarts right after this, so the bytes must reach the disk
             # before any name can point at them.
             flush_tree(staging)

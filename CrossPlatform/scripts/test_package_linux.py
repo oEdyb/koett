@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, Mock
 
 from test_package_linux_archive import CANONICAL_NOTICES, verify_notices
 from build_asr_native import SOURCE_COMMIT
+from test_build_transcribe_runtime import runtime_fixture
 from shared_context_patch import PATCHED_SHA256
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -57,9 +58,10 @@ class PackageTests(unittest.TestCase):
 
     def test_system_archive_has_complete_installer(self):
         with tempfile.TemporaryDirectory() as directory:
+            runtime = runtime_fixture(Path(directory))
             receipt = Path(directory) / 'native.json'
             receipt.write_text(json.dumps({'source_commit': SOURCE_COMMIT, 'shared_context_sha256': PATCHED_SHA256}))
-            result = subprocess.run(['python3', str(ROOT / 'scripts/package_linux.py'), '--flavor', 'system-runtime', '--binary', '/bin/true', '--native-build-receipt', str(receipt), '--output', directory], check=True, capture_output=True, text=True)
+            result = subprocess.run(['python3', str(ROOT / 'scripts/package_linux.py'), '--flavor', 'system-runtime', '--binary', '/bin/true', '--native-build-receipt', str(receipt), '--output', directory, '--transcribe-runtime', str(runtime)], check=True, capture_output=True, text=True)
             import tarfile
             with tarfile.open(json.loads(result.stdout)['archive']) as archive:
                 members = list(archive)
@@ -69,15 +71,40 @@ class PackageTests(unittest.TestCase):
                 for item in members:
                     if Path(item.name).name in ['install.sh', 'koett'] and item.isfile():
                         self.assertTrue(item.mode & 0o111, item.name)
-            self.assertTrue({'install.py', 'install.sh', 'preflight.py', 'files.json', 'SYSTEM-RUNTIME.md', 'koett'}.issubset(names))
+            self.assertTrue({'install.py', 'install.sh', 'preflight.py', 'files.json', 'SYSTEM-RUNTIME.md', 'koett', 'libtranscribe.so', 'libggml-cpu-x64.so', 'transcribe-build-receipt.json'}.issubset(names))
             self.assertFalse(any(name.endswith('.a') for name in names))
+            payload = Path(directory) / Path(candidate.name).parent
+            checked = subprocess.run(['python3', str(payload / 'preflight.py')], capture_output=True, text=True)
+            report = json.loads(checked.stdout)['required']
+            self.assertTrue(report['cohere_engine']['available'])
+            self.assertFalse(report['runtime/transcribe/lib/libggml-cpu-x64.so']['available'])
+            shutil.rmtree(payload / 'runtime/transcribe')
+            checked = subprocess.run(['python3', str(payload / 'preflight.py')], capture_output=True, text=True)
+            self.assertFalse(json.loads(checked.stdout)['required']['cohere_engine']['available'])
+
+    def test_launcher_adds_the_bundled_engine_directory(self):
+        with tempfile.TemporaryDirectory(prefix='koett space $ ') as directory:
+            root = Path(directory)
+            (root / 'runtime/transcribe/lib').mkdir(parents=True)
+            (root / 'libexec').mkdir()
+            (root / 'libexec/koett').symlink_to('/usr/bin/env')
+            shutil.copy2(ROOT / 'packaging/linux/koett-launcher', root / 'koett')
+            result = subprocess.run([str(root / 'koett')], capture_output=True, text=True, check=True)
+            self.assertIn('LD_LIBRARY_PATH=' + str(root / 'runtime/transcribe/lib') + ':', result.stdout)
+
+    def test_system_runtime_requires_cohere_instead_of_silently_shipping_without_it(self):
+        result = subprocess.run(['python3', str(ROOT / 'scripts/package_linux.py'),
+                                 '--flavor', 'system-runtime', '--output', '/unused'],
+                                capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('requires --transcribe-runtime', result.stderr)
 
     def test_missing_or_stale_native_receipts_fail_before_creating_a_package(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             receipt = root / 'native.json'
             output = root / 'packages'
-            command = ['python3', str(ROOT / 'scripts/package_linux.py'), '--flavor', 'system-runtime', '--binary', '/bin/true', '--native-build-receipt', str(receipt), '--output', str(output)]
+            command = ['python3', str(ROOT / 'scripts/package_linux.py'), '--flavor', 'system-runtime', '--binary', '/bin/true', '--native-build-receipt', str(receipt), '--output', str(output), '--transcribe-runtime', str(runtime_fixture(root))]
             for value in [None, [], {'source_commit': SOURCE_COMMIT}, {'source_commit': SOURCE_COMMIT, 'shared_context_sha256': 'stale'}]:
                 with self.subTest(value=value):
                     if value is not None:
@@ -143,12 +170,15 @@ class InstallTests(unittest.TestCase):
             for name in ['install.py', 'com.olledyberg.Koett.desktop', 'com.olledyberg.Koett.svg']:
                 (package / name).write_bytes((ROOT / 'packaging/linux' / name).read_bytes())
             (package / 'koett').write_text('fixture; never executed')
-            files = {p.name: installer.sha(p) for p in package.iterdir()}
+            runtime = runtime_fixture(package)
+            runtime.rename(package / 'runtime')
+            files = {p.relative_to(package).as_posix(): installer.sha(p) for p in package.rglob('*') if p.is_file()}
             (package / 'files.json').write_text(json.dumps(files))
             prefix = root / 'private prefix'
             command = ['python3', str(package / 'install.py'), '--prefix', str(prefix)]
             subprocess.run(command, check=True, capture_output=True)
             target = (prefix / 'bin/koett').resolve()
+            self.assertTrue((target.parent / 'runtime/lib/libtranscribe.so').is_symlink())
             subprocess.run(command, check=True, capture_output=True)
             self.assertEqual(target, (prefix / 'bin/koett').resolve())
             self.assertIn(f'Exec=/usr/bin/env -- "{prefix}/bin/koett"', (prefix / 'share/applications/com.olledyberg.Koett.desktop').read_text())

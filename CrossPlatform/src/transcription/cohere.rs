@@ -122,7 +122,7 @@ struct TranscribeWord {
 }
 
 #[cfg(target_os = "linux")]
-struct TranscribeApi {
+pub(crate) struct TranscribeApi {
     _library: libloading::Library,
     status_string: unsafe extern "C" fn(c_int) -> *const c_char,
     abi_struct_size: unsafe extern "C" fn(c_int) -> usize,
@@ -185,7 +185,7 @@ fn library_candidates() -> Vec<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
-fn load_api() -> Result<Arc<TranscribeApi>, String> {
+pub(crate) fn load_api() -> Result<Arc<TranscribeApi>, String> {
     TRANSCRIBE_API
         .get_or_init(|| {
             let mut errors = Vec::new();

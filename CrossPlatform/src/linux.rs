@@ -365,6 +365,7 @@ impl ksni::Tray for LinuxTray {
     }
 }
 
+mod app;
 #[cfg(feature = "ask")]
 mod ask_settings;
 #[cfg(feature = "ask")]
@@ -376,7 +377,6 @@ mod clipboard_owner;
 mod completed_text;
 mod completion;
 mod control;
-mod dictionary_view;
 mod escape;
 mod feedback;
 mod fix_word_view;
@@ -396,14 +396,12 @@ mod meeting_control;
 mod meeting_menu;
 mod menu;
 mod menu_preferences;
-mod models_view;
 mod monitor_layout;
 mod native_keyboard;
 pub(crate) mod output;
 mod permissions_view;
 mod recording_overlay;
 mod recovery;
-mod settings_view;
 mod sketch;
 mod sounds;
 mod theme;
@@ -1411,10 +1409,9 @@ async fn run_wayland(
                 Ok(Ok(())) => "Shortcut session closed".into(),
             };
             update_shortcut(tray, "Compositor shortcut");
-            update_tray_status(
-                tray,
-                "@notice:Global shortcut unavailable. Open Settings to set one up.",
-            );
+            if !app::pages::shortcuts::bound() {
+                update_tray_status(tray, "@notice:No shortcut yet. Set one under Shortcuts.");
+            }
             shortcut_status(
                 serde_json::json!({"ok":false,"backend":"portal","active":[],"error":{"code":"shortcut_session_failed","message":error,"fix":"Check desktop portal registration and permission, then restart Koett."}}),
             );
@@ -2070,7 +2067,6 @@ impl LinuxEngine {
                 serde_json::json!({"ok":true,"status":"started"})
             }
             Err(error) => {
-                update_tray_status(tray, &format!("@error:{error}"));
                 update_tray_status(tray, "@media");
                 serde_json::json!({"ok":false,"error":{"code":"manual_url_required","message":error,"fix":"Enter an HTTP(S) URL in Transcribe media"}})
             }
@@ -2085,10 +2081,10 @@ impl LinuxEngine {
         self.engine.delivery_pending()
             || self.configuration_pending
             || self.capture_pending
-            || matches!(
-                self.status,
-                AppStatus::Starting | AppStatus::Recording | AppStatus::Transcribing
-            )
+            || match self.status {
+                AppStatus::Starting => !crate::runtime::first_model::waiting(),
+                _ => matches!(self.status, AppStatus::Recording | AppStatus::Transcribing),
+            }
     }
 
     fn publish(&self) {

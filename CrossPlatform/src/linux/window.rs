@@ -1,4 +1,6 @@
-use super::{TrayAction, history_view::HistoryView};
+use super::TrayAction;
+use super::app::pages::{Context, Page};
+use super::app::shell::Shell;
 use crate::settings::Settings;
 use gtk4::{self as gtk, prelude::*};
 use std::cell::RefCell;
@@ -46,7 +48,7 @@ pub fn run(actions: Sender<TrayAction>, updates: Receiver<Update>, visible: bool
     application.connect_activate(move |application| {
         if let Some(window) = application.active_window() {
             window.present();
-            super::permissions_view::maybe_show(application);
+            application.activate_action("first-run", None);
             return;
         }
         if let Some(updates) = updates.borrow_mut().take() {
@@ -70,107 +72,52 @@ fn build_window(
         .build();
     window.add_css_class("koett-window");
     super::theme::install(&window);
-    let header = gtk::HeaderBar::new();
-    let title = gtk::Label::new(Some("Koett"));
-    title.add_css_class("koett-title");
-    title.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    header.set_title_widget(Some(&title));
-    let record = gtk::Button::with_label("Record");
-    record.add_css_class("koett-record");
-    record.set_sensitive(false);
-    header.pack_start(&record);
-    #[cfg(feature = "ask")]
-    let ask_button = gtk::Button::with_label("Ask");
-    #[cfg(feature = "ask")]
-    let ask_actions = actions.clone();
-    #[cfg(feature = "ask")]
-    ask_button.connect_clicked(move |_| {
-        let _ = ask_actions.send(TrayAction::Ask);
-    });
-    #[cfg(feature = "ask")]
-    header.pack_start(&ask_button);
-    let settings_button = gtk::Button::from_icon_name("preferences-system-symbolic");
-    settings_button.set_tooltip_text(Some("Settings"));
-    super::menu::set_accessible_label(settings_button.upcast_ref(), "Settings");
     #[cfg(feature = "ask")]
     super::menu_preferences::attach(application);
-    header.pack_end(&super::menu::button());
-    header.pack_end(&settings_button);
-    window.set_titlebar(Some(&header));
-
     let formatting = Rc::new(super::formatting_view::FormattingPanel::new(
         actions.clone(),
     ));
-    let models = Rc::new(super::models_view::ModelsPanel::new(actions.clone()));
-    let panels = Rc::new(super::settings_view::Panels {
-        models: models.clone(),
-        formatting: formatting.clone(),
-    });
-    let layout = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    let history = Rc::new(HistoryView::new(&window, actions.clone()));
-    history.record_button.set_sensitive(false);
-    layout.append(&history.root);
-    let status_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-    status_row.add_css_class("koett-status");
-    let status = gtk::Label::new(Some("Starting…"));
-    status.set_xalign(0.0);
-    status.set_hexpand(true);
-    status.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    status.set_tooltip_text(Some("Starting…"));
-    let shortcut = gtk::Label::new(None);
-    shortcut.add_css_class("koett-metadata");
-    shortcut.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    shortcut.set_max_width_chars(28);
+    let models = Rc::new(super::app::models::ModelsPanel::new(actions.clone()));
     let saved = Settings::load().ok();
-    if let Some(settings) = &saved {
-        shortcut.set_text(&settings.shortcut);
-    }
     let pill_glow = Rc::new(std::cell::Cell::new(
         saved.as_ref().is_none_or(|settings| settings.pill_glow),
     ));
-    let settings_saved: Rc<dyn Fn(&Settings)> = Rc::new({
-        let shortcut = shortcut.clone();
-        let pill_glow = pill_glow.clone();
-        move |settings| {
-            pill_glow.set(settings.pill_glow);
-            if std::env::var_os("WAYLAND_DISPLAY").is_none() {
-                shortcut.set_text(&settings.shortcut);
-            }
-        }
-    });
-    status_row.append(&status);
-    let meter = gtk::LevelBar::for_interval(0.0, 1.0);
-    meter.set_size_request(72, -1);
-    let meter_label = gtk::Label::new(Some("Microphone level"));
-    meter_label.set_mnemonic_widget(Some(&meter));
-    let meter_group = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    meter_group.append(&meter_label);
-    meter_group.append(&meter);
-    meter_group.set_visible(false);
-    status_row.append(&meter_group);
-    status_row.append(&shortcut);
-    let recovery = gtk::Button::with_label("Copy last transcript");
-    recovery.set_visible(false);
+    let x11 = std::env::var_os("WAYLAND_DISPLAY").is_none();
+    let saved_shortcut = Rc::new(RefCell::new(None::<String>));
+    let shell = Shell::new(
+        Context {
+            window: window.clone(),
+            models: models.clone(),
+            formatting: formatting.clone(),
+            saved: Rc::new({
+                let pill_glow = pill_glow.clone();
+                let saved_shortcut = saved_shortcut.clone();
+                move |settings| {
+                    pill_glow.set(settings.pill_glow);
+                    if x11 {
+                        saved_shortcut.replace(Some(settings.shortcut.clone()));
+                    }
+                }
+            }),
+        },
+        &actions,
+    );
+    if let Some(settings) = &saved {
+        shell.set_shortcut(&settings.shortcut);
+    }
+    let status = shell.status.clone();
     let latest_completed = Rc::new(RefCell::new(None::<String>));
     let latest_media = Rc::new(RefCell::new(None::<String>));
     let media_results = Rc::new(std::cell::Cell::new(0_u64));
     let latest_delivery = Rc::new(RefCell::new(None::<String>));
-    recovery.connect_clicked({
-        let actions = actions.clone();
-        move |_| {
-            let _ = actions.send(TrayAction::Recovery("copy-last".into()));
-        }
-    });
-    status_row.append(&recovery);
-    layout.append(&status_row);
     let delivery_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     delivery_row.add_css_class("koett-delivery");
-    let delivery_label = gtk::Label::new(Some("Automatic paste unavailable"));
+    let delivery_label = gtk::Label::new(Some("Could not paste"));
     delivery_row.append(&delivery_label);
     let delivery_copy = gtk::Button::with_label("Copy transcript");
     delivery_row.append(&delivery_copy);
     delivery_row.set_visible(false);
-    layout.append(&delivery_row);
+    shell.notices.append(&delivery_row);
     delivery_copy.connect_clicked({
         let latest = latest_delivery.clone();
         move |button| {
@@ -207,60 +154,29 @@ fn build_window(
     }
     unsaved_row.append(&unsaved_actions);
     unsaved_row.set_visible(false);
-    layout.append(&unsaved_row);
-    window.set_child(Some(&layout));
+    shell.notices.append(&unsaved_row);
 
-    record.connect_clicked({
-        let actions = actions.clone();
-        move |_| {
-            let _ = actions.send(TrayAction::Toggle);
-        }
-    });
-    let settings = gtk::gio::SimpleAction::new("settings", None);
-    settings.connect_activate({
-        let window = window.clone();
-        let settings_saved = settings_saved.clone();
-        let panels = panels.clone();
-        move |_, _| super::settings_view::show(&window, &panels, settings_saved.clone(), None, None)
-    });
-    application.add_action(&settings);
-    let permissions = gtk::gio::SimpleAction::new("permissions", None);
-    permissions.connect_activate({
-        let window = window.clone();
-        let panels = panels.clone();
-        let settings_saved = settings_saved.clone();
-        move |_, _| {
-            let parent = window.clone();
-            let panels = panels.clone();
-            let saved = settings_saved.clone();
-            super::permissions_view::show(
-                &window,
-                Rc::new(move |page| {
-                    super::settings_view::show(&parent, &panels, saved.clone(), None, Some(page))
-                }),
-            );
-        }
-    });
-    application.add_action(&permissions);
-
-    let about = gtk::gio::SimpleAction::new("about", None);
-    about.connect_activate({
-        let window = window.clone();
-        move |_, _| super::settings_view::about_dialog(window.upcast_ref())
-    });
-    application.add_action(&about);
-    application.set_accels_for_action("app.settings", &["<Control>comma"]);
-    settings_button.set_action_name(Some("app.settings"));
-    let show_history = gtk::gio::SimpleAction::new("history", None);
-    show_history.connect_activate({
-        let window = window.clone();
-        let history = history.clone();
-        move |_, _| {
-            history.refresh();
+    for (name, page) in [
+        ("settings", Page::Dictation),
+        ("permissions", Page::Drawing),
+        ("history", Page::History),
+    ] {
+        let action = gtk::gio::SimpleAction::new(name, None);
+        let (shell, window) = (shell.clone(), window.clone());
+        action.connect_activate(move |_, _| {
+            shell.history.refresh();
+            shell.open(page);
             window.present();
-        }
+        });
+        application.add_action(&action);
+    }
+    let first_run = gtk::gio::SimpleAction::new("first-run", None);
+    first_run.connect_activate({
+        let shell = shell.clone();
+        move |_, _| shell.first_run()
     });
-    application.add_action(&show_history);
+    application.add_action(&first_run);
+    application.set_accels_for_action("app.settings", &["<Control>comma"]);
     // For the GNOME extension's top bar menu, which reads these over the bus.
     let toggle_recording = gtk::gio::SimpleAction::new("toggle-recording", None);
     toggle_recording.connect_activate({
@@ -320,7 +236,7 @@ fn build_window(
         }
     });
     application.add_action(&current_media);
-    application.set_accels_for_action("app.media", &["<Control><Shift>t"]);
+    application.set_accels_for_action("app.media-manual", &["<Control><Shift>t"]);
     for name in [
         "paste-last",
         "copy-unsaved",
@@ -376,10 +292,10 @@ fn build_window(
     });
     let keys = gtk::EventControllerKey::new();
     keys.connect_key_pressed({
-        let search = history.search.clone();
+        let shell = shell.clone();
         move |_, key, _, modifiers| {
             if modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK) && key == gtk::gdk::Key::f {
-                search.grab_focus();
+                shell.search();
                 return gtk::glib::Propagation::Stop;
             }
             gtk::glib::Propagation::Proceed
@@ -459,8 +375,9 @@ fn build_window(
     gtk::glib::timeout_add_local(Duration::from_millis(80), {
         let window = window.clone();
         move || {
-            shortcut.set_visible(window.width() >= 650);
-            meter_label.set_visible(window.width() >= 650);
+            if let Some(shortcut) = saved_shortcut.take() {
+                shell.set_shortcut(&shortcut);
+            }
             super::updates::set_ui_state(
                 overlay.as_ref().is_some_and(|overlay| overlay.is_shown())
                     || gtk::Window::list_toplevels().iter().any(|toplevel| {
@@ -551,23 +468,13 @@ fn build_window(
                         });
                     }
                     Update::Show(token) => {
-                        history.refresh();
+                        shell.history.refresh();
                         present(window.upcast_ref(), Some(&token));
-                        if let Some(app) = window.application() {
-                            super::permissions_view::maybe_show(&app);
-                        }
+                        shell.first_run();
                     }
                     Update::Settings(token) => {
-                        // Map the parent without requesting activation. The
-                        // one-use token belongs to Settings, not History.
-                        window.set_visible(true);
-                        super::settings_view::show(
-                            &window,
-                            &panels,
-                            settings_saved.clone(),
-                            Some(&token),
-                            None,
-                        );
+                        shell.open(Page::Dictation);
+                        present(window.upcast_ref(), Some(&token));
                     }
                     Update::MediaCommand(copy, reply) => {
                         let value = match latest_media.borrow().as_ref() {
@@ -591,7 +498,7 @@ fn build_window(
                         let _ = reply.send(value);
                     }
                     Update::Levels(levels) => audio_levels = Some(levels),
-                    Update::Shortcut(label) => shortcut.set_text(&label),
+                    Update::Shortcut(label) => shell.set_shortcut(&label),
                     Update::DeliveryStarted => {
                         if let Some(overlay) = &overlay {
                             overlay.set_copied(false);
@@ -691,7 +598,6 @@ fn build_window(
                         *latest_media.borrow_mut() = Some(text.clone());
                         media_results.set(media_results.get() + 1);
                         *latest_delivery.borrow_mut() = Some(text);
-                        recovery.set_visible(true);
                         recovery_until = Some(Instant::now() + Duration::from_secs(10));
                         media_result = true;
                         state = "Media result".into();
@@ -699,10 +605,9 @@ fn build_window(
                     Update::Completed(text) => {
                         *latest_delivery.borrow_mut() = Some(text.clone());
                         media_result = false;
+                        shell.completed(&text);
                         *latest_completed.borrow_mut() = Some(text);
-                        recovery.set_visible(true);
                         copy_last.set_enabled(true);
-                        recovery.set_label("Copy last transcript");
                     }
                     Update::Status(message) if message == "@quit-protected" => {
                         super::recovery::ask_before_quitting(&window, &actions);
@@ -718,11 +623,9 @@ fn build_window(
                         return gtk::glib::ControlFlow::Break;
                     }
                     Update::Status(message) if message == "@show" => {
-                        history.refresh();
+                        shell.history.refresh();
                         window.present();
-                        if let Some(app) = window.application() {
-                            super::permissions_view::maybe_show(&app);
-                        }
+                        shell.first_run();
                     }
                     Update::Status(message) if message == "@media" => {
                         window.set_visible(true);
@@ -733,18 +636,12 @@ fn build_window(
                     Update::Status(message)
                         if matches!(message.as_str(), "@models" | "@formatting" | "@about") =>
                     {
-                        if message == "@about" {
-                            super::settings_view::about_dialog(window.upcast_ref());
+                        window.present();
+                        shell.open(if message == "@about" {
+                            Page::General
                         } else {
-                            window.present();
-                            super::settings_view::show(
-                                &window,
-                                &panels,
-                                settings_saved.clone(),
-                                None,
-                                Some("model"),
-                            );
-                        }
+                            Page::Model
+                        });
                     }
                     Update::Status(message) if message == "@permissions" => {
                         if let Some(app) = window.application() {
@@ -753,24 +650,13 @@ fn build_window(
                     }
                     Update::Status(message) if message == "@settings" => {
                         window.present();
-                        let parent = window.clone();
-                        let saved = settings_saved.clone();
-                        let panels = panels.clone();
-                        gtk::glib::idle_add_local_once(move || {
-                            super::settings_view::show(&parent, &panels, saved, None, None);
-                        });
+                        shell.open(Page::Dictation);
                     }
                     Update::Status(message) if message == "@words" => {
                         window.present();
-                        super::settings_view::show(
-                            &window,
-                            &panels,
-                            settings_saved.clone(),
-                            None,
-                            Some("words"),
-                        );
+                        shell.open(Page::Words);
                     }
-                    Update::Status(message) if message == "@refresh" => history.refresh(),
+                    Update::Status(message) if message == "@refresh" => shell.history.refresh(),
                     Update::Status(message) if message == "@silence" => {
                         // No delivery outcome will arrive for an empty result.
                         state = "Ready".into();
@@ -804,6 +690,12 @@ fn build_window(
                         ));
                         notice = Some(error.to_string());
                         notice_until = Some(Instant::now() + Duration::from_secs(8));
+                    }
+                    Update::Status(message)
+                        if message.strip_prefix("@notice:")
+                            == Some(crate::runtime::first_model::CHOOSE) =>
+                    {
+                        state = "Pick a speech model".into();
                     }
                     Update::Status(message) if message.starts_with("@notice:") => {
                         let phase = message
@@ -889,12 +781,7 @@ fn build_window(
                             recording_started = None;
                         }
                         let action = super::menu::recording_action(&message);
-                        record.set_label(action.label);
-                        record.set_sensitive(action.enabled);
-                        history
-                            .record_button
-                            .set_label(record.label().as_deref().unwrap_or("Record"));
-                        history.record_button.set_sensitive(record.is_sensitive());
+                        shell.set_record(action.label, action.enabled);
                         state = message;
                     }
                 }
@@ -981,21 +868,22 @@ fn build_window(
             delivery_label.set_text(if media_result {
                 "Media transcript"
             } else {
-                "Automatic paste unavailable"
+                "Could not paste"
             });
             delivery_row.set_visible(recovering);
-            recovery.set_visible(latest_completed.borrow().is_some() && !recovering);
             let warning = recording_started.and_then(|started| {
                 audio_levels.as_ref().and_then(|levels| {
                     let (rms, peak) = levels.current();
                     feedback.update(started.elapsed(), rms, peak)
                 })
             });
-            meter_group.set_visible(recording_started.is_some());
+            shell.meter.set_visible(recording_started.is_some());
             if recording_started.is_some()
                 && let Some(levels) = &audio_levels
             {
-                meter.set_value(f64::from((levels.current().0 * 10.0).clamp(0.0, 1.0)));
+                shell
+                    .meter
+                    .set_value(f64::from((levels.current().0 * 10.0).clamp(0.0, 1.0)));
             }
             if let Some(sketch) = &sketch {
                 let asking = asking_until.is_some_and(|until| Instant::now() < until);
@@ -1072,13 +960,12 @@ fn build_window(
                         None => state.clone(),
                     }),
             );
-            status.set_tooltip_text(Some(&status.text()));
             gtk::glib::ControlFlow::Continue
         }
     });
     if visible {
         window.present();
-        super::permissions_view::maybe_show(application);
+        application.activate_action("first-run", None);
     }
 }
 

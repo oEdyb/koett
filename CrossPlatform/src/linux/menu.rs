@@ -41,72 +41,42 @@ pub(super) fn is_control_message(message: &str) -> bool {
 
 pub(super) fn button() -> gtk::MenuButton {
     let model = gtk::gio::Menu::new();
-    for (title, items) in [
+    for items in [
         #[cfg(feature = "ask")]
-        (
-            "Ask",
-            &[("Ask", "app.ask"), ("Cancel Ask", "app.cancel-ask")][..],
-        ),
-        (
-            "Transcripts",
-            &[
-                ("Transcribe media…", "app.media"),
-                ("History", "app.history"),
-                ("Copy last transcript", "app.copy-last"),
-                ("Paste last transcript", "app.paste-last"),
-            ][..],
-        ),
-        ("Drawing", &[("Undo Last Drawing", "app.undo-drawing")][..]),
-        (
-            "Updates",
-            &[("Check for Updates…", "app.check-updates")][..],
-        ),
-        (
-            "Recovery",
-            &[
-                ("Copy unsaved transcripts", "app.copy-unsaved"),
-                ("Retry Save", "app.retry-unsaved"),
-                ("Recovery status", "app.recovery-status"),
-                ("Media transcripts…", "app.media-transcripts"),
-                ("Failed transcripts…", "app.failed-transcripts"),
-                ("Failed recordings…", "app.failed-recordings"),
-            ][..],
-        ),
+        &[("Ask", "app.ask"), ("Cancel ask", "app.cancel-ask")][..],
+        &[
+            ("Transcribe a file or link…", "app.media-manual"),
+            ("Copy last transcript", "app.copy-last"),
+            ("Paste last transcript", "app.paste-last"),
+        ][..],
     ] {
-        let submenu = gtk::gio::Menu::new();
-        for (label, action) in items {
-            submenu.append(Some(label), Some(action));
-        }
-        #[cfg(feature = "ask")]
-        if title == "Ask" {
-            let submenu = submenu.clone();
-            let mut previous = "Ask";
-            gtk::glib::timeout_add_local(std::time::Duration::from_millis(250), move || {
-                let label = super::menu_preferences::ask_state().0;
-                if label != previous {
-                    previous = label;
-                    submenu.remove(0);
-                    submenu.insert(0, Some(label), Some("app.ask"));
-                }
-                gtk::glib::ControlFlow::Continue
-            });
-        }
-        model.append_submenu(Some(title), &submenu);
+        model.append_section(None, &menu(items));
     }
-    let preferences = gtk::gio::Menu::new();
-    preferences.append(Some("Settings…"), Some("app.settings"));
-    preferences.append(Some("Permissions…"), Some("app.permissions"));
-    preferences.append(Some("About Koett…"), Some("app.about"));
-    model.append_section(None, &preferences);
-    let section = gtk::gio::Menu::new();
-    section.append(Some("Hide window"), Some("app.hide"));
-    section.append(Some("Quit Koett"), Some("app.quit"));
-    model.append_section(None, &section);
-    let button = gtk::MenuButton::builder()
-        .label("Menu")
-        .menu_model(&model)
-        .build();
+    let more = gtk::gio::Menu::new();
+    more.append_submenu(
+        Some("Recovery"),
+        &menu(&[
+            ("Copy unsaved transcripts", "app.copy-unsaved"),
+            ("Save them again", "app.retry-unsaved"),
+            ("Recovery status", "app.recovery-status"),
+            ("Media transcripts…", "app.media-transcripts"),
+            ("Failed transcripts…", "app.failed-transcripts"),
+            ("Failed recordings…", "app.failed-recordings"),
+        ]),
+    );
+    model.append_section(None, &more);
+    model.append_section(None, &menu(&[("Quit Koett", "app.quit")]));
+    let button = gtk::MenuButton::builder().menu_model(&model).build();
+    button.set_child(Some(&super::app::icons::icon(
+        super::app::icons::Icon::More,
+        18,
+    )));
+    button.add_css_class("koett-plain");
+    button.set_tooltip_text(Some("Menu"));
+    set_accessible_label(button.upcast_ref(), "Menu");
     if let Some(popover) = button.popover() {
+        popover.set_halign(gtk::Align::End);
+        popover.set_property("has-arrow", false);
         popover.connect_map(|popover| {
             let popover = popover.downgrade();
             gtk::glib::idle_add_local_once(move || {
@@ -117,6 +87,14 @@ pub(super) fn button() -> gtk::MenuButton {
         });
     }
     button
+}
+
+fn menu(items: &[(&str, &str)]) -> gtk::gio::Menu {
+    let menu = gtk::gio::Menu::new();
+    for (label, action) in items {
+        menu.append(Some(label), Some(action));
+    }
+    menu
 }
 
 fn name_menu_items(widget: &gtk::Widget) {

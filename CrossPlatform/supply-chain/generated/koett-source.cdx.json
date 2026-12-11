@@ -12987,6 +12987,45 @@
       "version": "1.22.3"
     },
     {
+      "bom-ref": "pkg:github/handy-computer/transcribe.cpp@fcdf11ce393741db1bf7a84c9d3b6d74c6684866",
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://codeload.github.com/handy-computer/transcribe.cpp/tar.gz/fcdf11ce393741db1bf7a84c9d3b6d74c6684866"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "f3554672d07c79f524c0c01a60ac627edc13028313744489b5ac7035d5d7a41c"
+        }
+      ],
+      "licenses": [
+        {
+          "acknowledgement": "declared",
+          "expression": "MIT"
+        }
+      ],
+      "name": "transcribe.cpp",
+      "properties": [
+        {
+          "name": "koett:group",
+          "value": "native-library"
+        },
+        {
+          "name": "koett:notice-state",
+          "value": "bundled"
+        },
+        {
+          "name": "koett:status",
+          "value": "linux-portable-cpu-runtime"
+        }
+      ],
+      "purl": "pkg:github/handy-computer/transcribe.cpp@fcdf11ce393741db1bf7a84c9d3b6d74c6684866",
+      "type": "library",
+      "version": "0.6.0"
+    },
+    {
       "bom-ref": "pkg:github/k2-fsa/kaldi-decoder@v0.3.0",
       "externalReferences": [
         {
@@ -14404,6 +14443,7 @@
         "pkg:cargo/base64@0.23.1",
         "pkg:cargo/bzip2@0.6.1",
         "pkg:cargo/cpal@0.18.2",
+        "pkg:cargo/crc32fast@1.5.1",
         "pkg:cargo/directories@6.0.0",
         "pkg:cargo/futures-util@0.3.34",
         "pkg:cargo/gdk4-wayland@0.11.5",
@@ -14439,6 +14479,7 @@
         "pkg:github/FluidInference/text-processing-rs@v0.3.0",
         "pkg:github/NSIS-Dev/nsis@v312",
         "pkg:github/csukuangfj/kaldi-native-fbank@v1.22.3",
+        "pkg:github/handy-computer/transcribe.cpp@fcdf11ce393741db1bf7a84c9d3b6d74c6684866",
         "pkg:github/k2-fsa/kaldi-decoder@v0.3.0",
         "pkg:github/k2-fsa/kaldifst@v1.8.0",
         "pkg:github/k2-fsa/sherpa-onnx@3dc7c569f31ca2cd4a20ed6f7db780327e6714c5",
@@ -15977,6 +16018,10 @@
     {
       "dependsOn": [],
       "ref": "pkg:github/csukuangfj/kaldi-native-fbank@v1.22.3"
+    },
+    {
+      "dependsOn": [],
+      "ref": "pkg:github/handy-computer/transcribe.cpp@fcdf11ce393741db1bf7a84c9d3b6d74c6684866"
     },
     {
       "dependsOn": [],

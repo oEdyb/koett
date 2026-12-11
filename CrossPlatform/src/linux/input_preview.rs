@@ -1,5 +1,7 @@
 use crate::audio::preview::{self, Capture};
 use gtk4::{self as gtk, prelude::*};
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -52,120 +54,94 @@ impl State {
     }
 }
 
-pub(super) fn attach(
-    window: &gtk::Window,
-    input: &gtk::ComboBoxText,
-    layout: &gtk::Box,
-    stack: &gtk::Stack,
-) {
+type Shared = Arc<Mutex<State>>;
+
+/// A live level under the microphone choice. It listens only while on screen.
+pub(super) fn attach(input: &gtk::ComboBoxText, layout: &gtk::Box) {
     let meter = gtk::LevelBar::for_interval(0.0, 1.0);
-    meter.set_hexpand(true);
-    let title = gtk::Label::new(Some("Input level"));
-    title.set_xalign(0.0);
-    title.set_mnemonic_widget(Some(&meter));
-    let group = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    group.add_css_class("koett-setting-row");
-    title.add_css_class("koett-setting-label");
-    group.append(&title);
-    group.append(&meter);
-    layout.append(&group);
-    let message = gtk::Label::new(Some("Opening microphone…"));
-    message.set_xalign(0.0);
-    message.set_wrap(true);
-    message.add_css_class("koett-setting-help");
-    group.append(&message);
-    let state = Arc::new(Mutex::new(State::default()));
-    let select = {
-        let state = state.clone();
-        let meter = meter.clone();
-        let message = message.clone();
-        let stack = stack.downgrade();
-        move |input: &gtk::ComboBoxText| {
-            meter.set_value(0.0);
-            message.set_text("Opening microphone…");
-            message.set_visible(true);
-            if stack
-                .upgrade()
-                .and_then(|stack| stack.visible_child_name())
-                .as_deref()
-                != Some("audio")
-            {
-                return;
+    meter.set_size_request(200, -1);
+    let line = super::app::widgets::row(layout, "Level", &meter);
+    let message = super::app::widgets::label("", "koett-prose");
+    message.set_visible(false);
+    layout.append(&message);
+    let live: Rc<RefCell<Option<Shared>>> = Rc::default();
+    input.connect_changed({
+        let live = live.clone();
+        move |input| {
+            if let Some(state) = live.borrow().as_ref() {
+                state
+                    .lock()
+                    .expect("preview state poisoned")
+                    .select(chosen(input));
             }
-            state.lock().expect("preview state poisoned").select(
-                input
-                    .active_id()
-                    .filter(|id| !id.is_empty())
-                    .map(|id| id.to_string()),
-            );
+        }
+    });
+    line.connect_map({
+        let (input, meter, message, live) =
+            (input.clone(), meter.clone(), message.clone(), live.clone());
+        move |_| {
+            let state = listen(&input, &meter, &message);
+            live.replace(Some(state));
+        }
+    });
+    line.connect_unmap(move |_| {
+        if let Some(state) = live.take() {
+            state.lock().expect("preview state poisoned").close();
+        }
+        meter.set_value(0.0);
+    });
+}
+
+fn chosen(input: &gtk::ComboBoxText) -> Option<String> {
+    input
+        .active_id()
+        .filter(|id| !id.is_empty())
+        .map(|id| id.to_string())
+}
+
+fn listen(input: &gtk::ComboBoxText, meter: &gtk::LevelBar, message: &gtk::Label) -> Shared {
+    let state = Shared::default();
+    let say = {
+        let message = message.clone();
+        move |text: &str| {
+            message.set_text(text);
+            message.set_visible(!text.is_empty());
         }
     };
-    select(input);
-    let select = std::rc::Rc::new(select);
-    input.connect_changed({
-        let select = select.clone();
-        move |input| select(input)
-    });
-    stack.connect_visible_child_name_notify({
-        let state = state.clone();
-        let input = input.clone();
-        let meter = meter.clone();
-        move |stack| {
-            if stack.visible_child_name().as_deref() == Some("audio") {
-                select(&input);
-            } else {
-                let mut state = state.lock().expect("preview state poisoned");
-                state.request = None;
-                state.reading = None;
-                meter.set_value(0.0);
-            }
-        }
-    });
-    window.connect_close_request({
-        let state = state.clone();
-        let meter = meter.clone();
-        move |_| {
-            state.lock().expect("preview state poisoned").close();
-            meter.set_value(0.0);
-            gtk::glib::Propagation::Proceed
-        }
-    });
-    window.connect_unmap({
-        let state = state.clone();
-        let meter = meter.clone();
-        move |_| {
-            state.lock().expect("preview state poisoned").close();
-            meter.set_value(0.0);
-        }
-    });
-    window.connect_destroy({
-        let state = state.clone();
-        move |_| state.lock().expect("preview state poisoned").close()
-    });
-    match std::thread::Builder::new()
+    if let Err(error) = std::thread::Builder::new()
         .name("koett-input-preview".into())
         .spawn({
             let state = state.clone();
             move || run(state)
-        }) {
-        Ok(_) => {}
-        Err(error) => {
-            message.set_text(&format!("Cannot start microphone preview: {error}"));
-            return;
-        }
+        })
+    {
+        say(&format!("Cannot start microphone preview: {error}"));
+        return state;
     }
     gtk::glib::timeout_add_local(Duration::from_millis(50), {
-        let window = window.downgrade();
+        let (state, input, meter) = (state.clone(), input.clone(), meter.clone());
         move || {
             let mut state = state.lock().expect("preview state poisoned");
-            if state.closed || window.upgrade().is_none() {
-                state.close();
+            if state.closed {
                 return gtk::glib::ControlFlow::Break;
+            }
+            // A window left open behind others must not hold the microphone.
+            let front = input
+                .root()
+                .and_downcast::<gtk::Window>()
+                .is_some_and(|window| window.is_active());
+            if !front {
+                state.request = None;
+                state.reading = None;
+                meter.set_value(0.0);
+                return gtk::glib::ControlFlow::Continue;
+            }
+            if state.request.is_none() {
+                state.select(chosen(&input));
             }
             if preview::recording() {
                 meter.set_value(0.0);
-                message.set_text("Preview paused while recording");
-                message.set_visible(true);
+                say("Paused while recording");
             } else if let Some(reading) = &state.reading
                 && state
                     .request
@@ -173,12 +149,12 @@ pub(super) fn attach(
                     .is_some_and(|request| request.generation == reading.generation)
             {
                 meter.set_value(reading.level);
-                message.set_text(&reading.message);
-                message.set_visible(!reading.message.is_empty());
+                say(&reading.message);
             }
             gtk::glib::ControlFlow::Continue
         }
     });
+    state
 }
 
 fn run(state: Arc<Mutex<State>>) {
@@ -211,7 +187,7 @@ fn run(state: Arc<Mutex<State>>) {
             failed = false;
             feedback = super::feedback::CaptureFeedback::default();
             started = std::time::Instant::now();
-            (0.0, "Preview paused while recording".to_string())
+            (0.0, "Paused while recording".to_string())
         } else if failed {
             std::thread::sleep(Duration::from_millis(20));
             continue;

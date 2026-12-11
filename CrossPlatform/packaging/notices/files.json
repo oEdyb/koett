@@ -3,8 +3,8 @@
   "files": [
     {
       "path": "components.json",
-      "sha256": "67d7b8a78fa4ef555dec7f0cdb59f58460187bc8d7390ac667a3ef96d0cb8776",
-      "bytes": 256521
+      "sha256": "64f5b5928117e2e47cad6caf182421810d20e4830fd16f8c859e9a94e57ae1ea",
+      "bytes": 258562
     },
     {
       "path": "data/flashback-sv/NOTICE.md",
@@ -390,6 +390,36 @@
       "path": "native/simple-sentencepiece/LICENSE",
       "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
       "bytes": 11357
+    },
+    {
+      "path": "native/transcribe/LICENSE",
+      "sha256": "86a53633b56f6b029d3cb42158bcc7aac0cdff898aceb13e83b93e368bbc4ac6",
+      "bytes": 1083
+    },
+    {
+      "path": "native/transcribe/LICENSE.ggml",
+      "sha256": "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d",
+      "bytes": 1078
+    },
+    {
+      "path": "native/transcribe/LICENSE.miniz",
+      "sha256": "6f20fa7672b00e2e975c291df737cf227addf3ad32e36fef3fe0f416e4664d3d",
+      "bytes": 1162
+    },
+    {
+      "path": "native/transcribe/LICENSE.silero_vad",
+      "sha256": "2e63e9a38b6e8fc0c7bc37ce174caca1862870856c6daf5697cfb785e925520b",
+      "bytes": 1075
+    },
+    {
+      "path": "native/transcribe/ggml-UPSTREAM",
+      "sha256": "a4c5f9c4b2061cf02e6d7268eb2e94018229f6c0933487d06e088e0e5554bc6d",
+      "bytes": 684
+    },
+    {
+      "path": "native/transcribe/provenance.json",
+      "sha256": "f61a653521cd68bb465d82aef79f8ecf0013c4ab2c71619d6359b1d56b8bc05a",
+      "bytes": 682
     },
     {
       "path": "release-review-sources.json",

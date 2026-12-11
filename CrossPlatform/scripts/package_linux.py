@@ -12,6 +12,7 @@ from pathlib import Path
 
 from check_linux_notices import validate
 from build_asr_native import SOURCE_COMMIT
+from build_transcribe_runtime import validate_runtime
 from shared_context_patch import PATCHED_SHA256
 
 
@@ -50,6 +51,14 @@ def main():
         parser.error("current-pc requires --gtk-runtime, --asr-runtime and --llama-runtime")
     if args.flavor == "system-runtime" and any([args.gtk_runtime, args.asr_runtime, args.llama_runtime]):
         parser.error("system-runtime uses host libraries; runtime inputs are not accepted")
+    if args.flavor == "system-runtime" and args.transcribe_runtime is None:
+        parser.error("system-runtime requires --transcribe-runtime; build it with scripts/build_transcribe_runtime.py")
+    if args.transcribe_runtime is not None:
+        runtime = args.transcribe_runtime.resolve()
+        if not (runtime / "lib/libtranscribe.so").is_file():
+            parser.error("--transcribe-runtime must contain lib/libtranscribe.so")
+        if args.flavor == "system-runtime":
+            validate_runtime(runtime)
     root = Path(__file__).resolve().parents[1]
     binary = args.binary.resolve()
     if not binary.is_file():
@@ -74,8 +83,6 @@ def main():
         for kind, runtime in [("gtk", args.gtk_runtime)]:
             shutil.copytree(runtime.resolve(), destination / "runtime" / kind, symlinks=False)
         shutil.copytree(args.llama_runtime.resolve(), destination / "runtime/llama", symlinks=False)
-        if args.transcribe_runtime is not None:
-            shutil.copytree(args.transcribe_runtime.resolve(), destination / "runtime/transcribe", symlinks=True)
         (destination / "runtime/bin").mkdir()
         wrapper = destination / "runtime/bin/llama-server"
         wrapper.write_text('#!/bin/sh\nROOT=$(dirname -- "$(readlink -f -- "$0")")/../llama\nexport LD_LIBRARY_PATH="$ROOT${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\nexec "$ROOT/llama-server" "$@"\n')
@@ -90,6 +97,12 @@ def main():
         shutil.copy2(args.asr_runtime.resolve() / "build-receipt.json", sources / "asr-build-receipt.json")
     sources = destination / "sources"
     sources.mkdir(exist_ok=True)
+    if args.transcribe_runtime is not None:
+        shutil.copytree(args.transcribe_runtime.resolve(), destination / "runtime/transcribe", symlinks=True)
+        transcribe_receipt = args.transcribe_runtime / "build-receipt.json"
+        if transcribe_receipt.is_file():
+            shutil.copy2(transcribe_receipt, sources / "transcribe-build-receipt.json")
+        shutil.copy2(root / "scripts/build_transcribe_runtime.py", sources / "build_transcribe_runtime.py")
     for source_name in ("build_asr_native.py", "shared_context_patch.py", "shared_context.patch"):
         shutil.copy2(root / "scripts" / source_name, sources / source_name)
     for filename in ["install.sh", "com.olledyberg.Koett.desktop", "com.olledyberg.Koett.svg"]:
@@ -101,9 +114,9 @@ def main():
     shutil.copy2(root.parent / "LICENSE", destination / "LICENSE")
     shutil.copytree(root / "integrations/gnome", destination / "integrations/gnome")
     receipt = {"kind": "linux-preview-candidate" if args.flavor == "system-runtime" else "local-candidate-not-public-release", "flavor": args.flavor,
-               "runtime": "app-scoped CachyOS GTK and llama; ASR statically linked" if args.flavor == "current-pc" else "host GTK >= 4.6, ALSA and ELF dependencies; ASR statically linked; llama optional", "source_revision": revision,
+               "runtime": "app-scoped CachyOS GTK and llama; ASR statically linked" if args.flavor == "current-pc" else "host GTK >= 4.6, ALSA and ELF dependencies; Parakeet statically linked; bundled Cohere CPU; llama optional", "source_revision": revision,
                "source_dirty": dirty, "binary_sha256": digest(binary),
-               "binary_bytes": binary.stat().st_size}
+               "binary_bytes": binary.stat().st_size, "cohere_runtime": args.transcribe_runtime is not None}
     if args.flavor == "current-pc":
         shutil.copy2(root / "packaging/linux/CURRENT-PC.md", destination / "CURRENT-PC.md")
     if args.flavor == "system-runtime":

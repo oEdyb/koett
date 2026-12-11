@@ -42,6 +42,12 @@ def verify(archive):
                      'native-build-receipt.json', 'THIRD_PARTY_NOTICES.md', 'notices/files.json',
                      'notices/components.json', 'notices/models.json']:
             assert (source / name).is_file(), name
+        candidate = json.loads((source / 'candidate.json').read_text())
+        if candidate['flavor'] == 'system-runtime':
+            assert candidate.get('cohere_runtime') is True, 'Public archive lacks Cohere runtime'
+            for name in ['runtime/transcribe/lib/libtranscribe.so', 'sources/transcribe-build-receipt.json',
+                         'notices/native/transcribe/LICENSE']:
+                assert (source / name).is_file(), name
         verify_notices(source)
         report = json.loads(run([source / 'koett', '--check-runtime']).stdout)
         assert all(item['available'] for item in report['required'].values()), report
@@ -55,6 +61,10 @@ def verify(archive):
             command = [source / 'install.sh', '--prefix', prefix]
             installed = json.loads(run(command).stdout)
             first = old.resolve()
+            if candidate.get('cohere_runtime'):
+                engine = 'runtime/transcribe/lib/libtranscribe.so'
+                assert (first.parent / engine).is_symlink()
+                assert (first.parent / engine).read_bytes() == (source / engine).read_bytes()
             assert json.loads(run([old, 'menu-help']).stdout)['ok'] is True
             assert json.loads(run([old, '--check-runtime']).stdout)['required']
             run(command)

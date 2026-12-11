@@ -114,3 +114,19 @@ clarification gap. Factual converter credits do not resolve that gap.
 The machine-readable review and remaining concrete gaps are in
 `CrossPlatform/evidence/linux-release-notices-20261030/current-components.json`.
 This notice collection does not assert complete release compliance.
+
+## Cohere speech engine (Linux)
+
+Public Linux packages include transcribe.cpp v0.6.0 at
+`fcdf11ce393741db1bf7a84c9d3b6d74c6684866` and its vendored ggml,
+miniz and Silero VAD code. Their original MIT notices and source provenance
+are in `notices/native/transcribe/`. The build recipe and per-library hashes
+are in `sources/build_transcribe_runtime.py` and
+`sources/transcribe-build-receipt.json`. Models are downloaded separately.
+
+The runtime has a baseline CPU module and CPU-specific SIMD modules selected
+at runtime. Ubuntu 22.04's clang 14 cannot build ARM SME modules; those two
+variants are omitted. CPU, DOTPROD/FP16/SVE/i8mm/SVE2 variants remain.
+Vulkan is excluded: Ubuntu 22.04's standard repositories lack the required
+`glslc` shader compiler, so this package avoids an additional SDK build and
+requires no Vulkan loader or GPU driver. CUDA remains a local-build option.

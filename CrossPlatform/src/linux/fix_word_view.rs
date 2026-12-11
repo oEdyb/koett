@@ -19,12 +19,11 @@ pub fn show(parent: &gtk::ApplicationWindow, record: &HistoryRecord) {
         .transient_for(parent)
         .modal(true)
         .default_width(460)
-        .default_height(520)
         .build();
     window.add_css_class("koett-window");
     let header = gtk::HeaderBar::new();
     let title = gtk::Label::new(Some("Fix a word"));
-    title.add_css_class("koett-title");
+    title.add_css_class("koett-strong");
     header.set_title_widget(Some(&title));
     window.set_titlebar(Some(&header));
     let keys = gtk::ShortcutController::new();
@@ -38,6 +37,8 @@ pub fn show(parent: &gtk::ApplicationWindow, record: &HistoryRecord) {
     let scroll = gtk::ScrolledWindow::builder()
         .child(&page)
         .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(560)
         .vexpand(true)
         .build();
     window.set_child(Some(&scroll));
@@ -57,17 +58,12 @@ pub fn show(parent: &gtk::ApplicationWindow, record: &HistoryRecord) {
         }
     };
 
-    page.append(&label("What Koett wrote", "heading"));
-    let original = label(&record.text, "koett-transcript");
-    page.append(&original);
-    let heading = label("What you said", "heading");
-    page.append(&heading);
+    page.append(&label("What you said", "koett-strong"));
     let edited = gtk::TextView::builder()
         .wrap_mode(gtk::WrapMode::WordChar)
         .accepts_tab(false)
-        .height_request(96)
         .build();
-    edited.add_css_class("koett-transcript");
+    edited.add_css_class("koett-field");
     super::menu::set_accessible_label(edited.upcast_ref(), "What you said");
     let current = corrections
         .borrow()
@@ -76,17 +72,30 @@ pub fn show(parent: &gtk::ApplicationWindow, record: &HistoryRecord) {
     edited
         .buffer()
         .set_text(current.as_deref().unwrap_or(&record.text));
-    page.append(&edited);
-    let save = gtk::Button::with_mnemonic("_Save correction");
-    save.set_halign(gtk::Align::Start);
+    page.append(
+        &gtk::ScrolledWindow::builder()
+            .child(&edited)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .min_content_height(140)
+            .max_content_height(280)
+            .propagate_natural_height(true)
+            .build(),
+    );
+    let save = gtk::Button::with_mnemonic("_Save");
+    save.add_css_class("koett-primary");
+    save.set_halign(gtk::Align::End);
     page.append(&save);
+    notice.set_visible(false);
+    notice.connect_label_notify(|notice| notice.set_visible(!notice.text().is_empty()));
     page.append(&notice);
 
-    page.append(&label("Suggested for your dictionary", "heading"));
+    let heading = label("Add to your words", "koett-strong");
+    page.append(&heading);
     let suggestions = Suggestions {
         list: gtk::Box::new(gtk::Orientation::Vertical, 8),
         corrections,
         learned: Rc::default(),
+        heading,
         notice: notice.clone(),
         fallback: save.clone(),
     };
@@ -102,7 +111,7 @@ pub fn show(parent: &gtk::ApplicationWindow, record: &HistoryRecord) {
             let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
             suggestions.update(
                 |corrections| corrections.record(&record.id, &record.text, &text, now_ms()),
-                "Correction saved. History keeps what Koett wrote.",
+                "Saved. History keeps what Koett wrote.",
                 None,
             );
         }
@@ -118,6 +127,7 @@ struct Suggestions {
     list: gtk::Box,
     corrections: Rc<RefCell<Corrections>>,
     learned: Rc<RefCell<Option<Vec<Suggestion>>>>,
+    heading: gtk::Label,
     notice: gtk::Label,
     /// Takes focus when the last suggestion is handled.
     fallback: gtk::Button,
@@ -164,12 +174,7 @@ impl Suggestions {
             .get_or_insert_with(|| self.corrections.borrow().learned(&dictionary))
             .clone();
         let proposals = self.corrections.borrow().filter(learned, &dictionary);
-        if proposals.is_empty() {
-            self.list.append(&label(
-                "No suggestions yet. Fix a misheard word above and save.",
-                "koett-setting-help",
-            ));
-        }
+        self.heading.set_visible(!proposals.is_empty());
         let mut actions = Vec::new();
         for (index, proposal) in proposals.iter().enumerate() {
             let (row, add) = self.row(proposal, index);
@@ -213,7 +218,7 @@ impl Suggestions {
         let add = gtk::Button::with_label(if proposal.everyday {
             "Add anyway"
         } else {
-            "Add to dictionary"
+            "Add"
         });
         let dismiss = gtk::Button::with_label("Dismiss");
         actions.append(&add);
