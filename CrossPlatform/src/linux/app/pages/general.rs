@@ -1,5 +1,5 @@
-use super::super::widgets::{Saver, group, row};
 use super::super::report;
+use super::super::widgets::{Saver, group, row};
 use crate::linux;
 use crate::settings::Settings;
 use gtk4::{self as gtk, prelude::*};

@@ -1,22 +1,20 @@
+use crate::paths::{self, DEFAULT_MODEL_ID};
+use bzip2::read::BzDecoder;
+use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
-
-use bzip2::read::BzDecoder;
-use sha2::{Digest, Sha256};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
-
-use crate::paths::{self, DEFAULT_MODEL_ID};
-
+mod compat;
+pub(crate) mod downloads;
 mod manifest;
 use manifest::{
     ModelManifest, default_model_manifest, digest_hex, manifest_artifact, manifest_sha256,
     quarantine_model_directory, validate_cached_model, validate_model_files,
     write_verification_stamp,
 };
-
 const MODEL_MANIFEST_JSON: &str =
     include_str!("../model-manifests/parakeet-tdt-ctc-110m-int8.json");
 const ASR_ARTIFACT: &str = "asr";
@@ -24,7 +22,6 @@ const VAD_ARTIFACT: &str = "vad";
 pub const VAD_FILE: &str = "silero_vad.onnx";
 pub static SWITCH_CANCELLED: AtomicBool = AtomicBool::new(false);
 static TRANSACTION_COUNTER: AtomicU64 = AtomicU64::new(0);
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ModelProgress {
     Repairing,
@@ -32,7 +29,6 @@ pub enum ModelProgress {
     Installing,
     Ready,
 }
-
 #[derive(Clone, Copy, Debug, Default, serde::Deserialize, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LocalModel {
@@ -45,7 +41,6 @@ pub enum LocalModel {
     ParakeetV3,
     Nemotron,
 }
-
 impl LocalModel {
     pub const ALL: [Self; 5] = [
         Self::CohereTranscribe2,
@@ -127,7 +122,7 @@ pub(crate) fn validate_local_model_until_cancelled(
 ) -> Result<(), String> {
     let manifest = selection.manifest()?;
     manifest::validate_manifest(&manifest)?;
-    validate_model_files(directory, &manifest.files, cancelled).map(|_| ())
+    compat::validate_full(directory, &manifest, cancelled)
 }
 
 pub fn ensure_model(
@@ -153,7 +148,7 @@ fn ensure_selected_model(
     cancelled: &AtomicBool,
     progress: impl FnMut(ModelProgress),
 ) -> Result<PathBuf, String> {
-    let result = ensure_selected_model_inner(selection, cancelled, progress);
+    let result = ensure_selected_model_inner(selection, cancelled, None, progress);
     #[cfg(target_os = "windows")]
     let result = report_model_result(selection, result, cancelled);
     result
@@ -173,6 +168,7 @@ pub(crate) fn report_model_result(
 fn ensure_selected_model_inner(
     selection: LocalModel,
     cancelled: &AtomicBool,
+    reserved: Option<downloads::Download>,
     mut progress: impl FnMut(ModelProgress),
 ) -> Result<PathBuf, String> {
     let manifest = selection.manifest()?;
@@ -204,6 +200,8 @@ fn ensure_selected_model_inner(
         progress(ModelProgress::Ready);
         return Ok(destination);
     }
+    let _download = reserved.or_else(|| downloads::reserve(selection).ok());
+    let mut progress = downloads::tracked(selection, progress);
     let asr = manifest_artifact(&manifest, ASR_ARTIFACT)?;
     let vad = manifest_artifact(&manifest, VAD_ARTIFACT)?;
     let parent = destination
@@ -243,7 +241,7 @@ fn ensure_selected_model_inner(
             cancelled,
             &mut progress,
         )?;
-        check_cancelled(cancelled)?;
+        downloads::check(cancelled)?;
         progress(ModelProgress::Installing);
         install_archive(
             &archive,
@@ -293,7 +291,7 @@ fn prepare_destination(
     progress: &mut impl FnMut(ModelProgress),
 ) -> Result<bool, String> {
     for _ in 0..10_u8 {
-        match validate_cached_model(destination, &manifest.files, manifest_sha256, cancelled) {
+        match compat::validate(destination, manifest, manifest_sha256, cancelled) {
             Ok(()) => return Ok(true),
             Err(error) if cancelled.load(Ordering::Acquire) => return Err(error),
             Err(_) if !destination.exists() => return Ok(false),
@@ -417,14 +415,14 @@ fn restore_cached_release(
     mut restore: impl FnMut(File) -> Result<(), String>,
 ) -> Result<bool, String> {
     for cached in caches.into_iter().filter(|path| path.is_file()) {
-        check_cancelled(cancelled)?;
+        downloads::check(cancelled)?;
         match File::open(cached)
             .map_err(|error| format!("could not open cached release: {error}"))
             .and_then(&mut restore)
         {
             Ok(()) => return Ok(true),
             Err(error) => {
-                check_cancelled(cancelled)?;
+                downloads::check(cancelled)?;
                 // These prefixes belong to write_verified_download's destination
                 // operations. Another source cannot fix a full or unwritable disk.
                 if ["could not create ", "could not write ", "could not finish "]
@@ -456,7 +454,7 @@ fn write_verified_download(
         let mut received = 0_u64;
         let mut buffer = [0_u8; 64 * 1024];
         loop {
-            check_cancelled(cancelled)?;
+            downloads::check(cancelled)?;
             let count = input
                 .read(&mut buffer)
                 .map_err(|error| format!("could not read the model download: {error}"))?;
@@ -582,7 +580,7 @@ fn install_archive(
             .entries()
             .map_err(|error| format!("could not read the model archive: {error}"))?;
         for entry in entries {
-            check_cancelled(cancelled)?;
+            downloads::check(cancelled)?;
             let mut entry =
                 entry.map_err(|error| format!("could not read a model archive entry: {error}"))?;
             let kind = entry.header().entry_type();
@@ -633,7 +631,7 @@ fn install_archive(
     match fs::rename(&extracted, destination) {
         Ok(()) => Ok(()),
         Err(rename_error) => {
-            match validate_cached_model(destination, &manifest.files, manifest_sha256, cancelled) {
+            match compat::validate(destination, manifest, manifest_sha256, cancelled) {
                 Ok(()) => Ok(()),
                 Err(winner_error) => Err(format!(
                     "could not promote the complete model transaction to {}: {rename_error}; the competing cache is not valid: {winner_error}",
@@ -646,7 +644,7 @@ fn install_archive(
 
 fn check_cancelled(cancelled: &AtomicBool) -> Result<(), String> {
     if cancelled.load(Ordering::Acquire) {
-        Err("model setup cancelled".to_string())
+        Err(downloads::STOPPED.to_string())
     } else {
         Ok(())
     }

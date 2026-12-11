@@ -233,3 +233,23 @@ A loader check or model self-test does not establish compositor/permission suppo
 Mac execution and native Windows acceptance are separate from Linux verification.
 
 Linux ARM64 archives pass native build and inference CI; ARM64 desktop use is untested.
+
+## Linux window commands
+
+These commands print one JSON object and never open or start Koett. An error
+returns `{"ok":false,"error":"plain sentence"}` and exit 1.
+
+- `koett history-delete ID`: delete one history sentence, including its search entry; works offline.
+- `koett fix-word ID WRONG RIGHT [--confirm]`: save a correction and teach the dictionary; quote phrases. The original transcript stays in history, as in Fix a word. An everyday-word warning returns `confirm:true` without changing anything; retry with `--confirm`.
+- `koett settings-set JSON`: change the settings named in a JSON object, e.g. `'{"pause_media":true}'`.
+- `koett settings-reload`: re-read settings, refresh the saved-settings callback and apply login startup. Shortcut backends pick up the file on their existing reload cycle.
+- `koett microphones`: list device `id` and `label`; works offline.
+- `koett models`: list models in Settings order, with `id`, `name`, download `size` (bytes including VAD), `downloaded`, `selected`, `downloading` (fraction or null), `recommended` and `languages` (or null).
+- `koett model-use ID`: select through the existing model setup path, downloading if needed.
+- `koett model-download ID`: download without selecting; use `models` for progress.
+- `koett model-cancel ID`: cancel that model's active setup or download.
+- `koett watch`: immediately print a JSON line, then changes (about 25/second while recording): `{"state":"recording","seconds":12.3,"level":0.6,"mode":"dictation"}`. Idle produces no repeated lines. A blocked reader is disconnected; closing stdout or quitting Koett ends the stream.
+
+Model IDs are `cohere_transcribe_2`, `cohere_transcribe_2_nano`, `parakeet_v3`,
+`compact` and `nemotron`. Except for history deletion, word correction and
+microphone listing, these commands require an already running app.

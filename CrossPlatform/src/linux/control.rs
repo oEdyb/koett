@@ -3,7 +3,6 @@ use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::mpsc::Sender;
-
 pub(super) fn path() -> Result<std::path::PathBuf, String> {
     let base = std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is unavailable")?;
     use std::os::unix::fs::MetadataExt;
@@ -28,21 +27,17 @@ pub(super) fn path() -> Result<std::path::PathBuf, String> {
     }
     Ok(directory.join(format!("koett-{session}-control.sock")))
 }
-
 // Allow JSON escaping of the bounded 2 KiB token plus its small envelope.
 pub(super) const MAX_REQUEST: usize = 8192;
-
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 enum ActivationRequest {
     Show { token: String },
     Settings { token: String },
 }
-
 fn valid_token(token: &str) -> bool {
     !token.is_empty() && token.len() <= 2048 && !token.chars().any(char::is_control)
 }
-
 fn encode(command: &str, token: Option<&str>) -> Result<Vec<u8>, String> {
     let request = match (command, token.filter(|token| valid_token(token))) {
         ("show", Some(token)) => Some(ActivationRequest::Show {
@@ -58,7 +53,6 @@ fn encode(command: &str, token: Option<&str>) -> Result<Vec<u8>, String> {
         None => Ok(command.as_bytes().to_vec()),
     }
 }
-
 // Only explicit window requests carry activation authority. Bare requests
 // remain best-effort: a Wayland compositor may refuse to focus an existing
 // window without a fresh token from a launcher or user interaction.
@@ -72,7 +66,6 @@ pub fn send(command: &str) -> Result<(), String> {
     let bytes = encode(command, token.as_deref())?;
     stream.write_all(&bytes).map_err(|e| e.to_string())
 }
-
 pub(super) fn startup_token() -> Option<String> {
     use gtk4::prelude::DisplayExt;
     if let Ok(token) = std::env::var("XDG_ACTIVATION_TOKEN") {
@@ -87,7 +80,6 @@ pub(super) fn startup_token() -> Option<String> {
         .startup_notification_id()
         .map(|id| id.to_string())
 }
-
 /// The Mac's `history` and `dictionary` commands. These are bare requests, so a
 /// Wayland compositor may refuse to raise a window that is already open.
 fn window_request(command: &[u8]) -> Option<&'static str> {
@@ -130,6 +122,14 @@ pub fn listen(sender: Sender<TrayAction>, ui: Sender<super::window::Update>) -> 
             let Some(bytes) = read_request(&mut stream) else {
                 continue;
             };
+            if bytes == b"watch" {
+                super::engine_watch::subscribe(stream);
+                continue;
+            }
+            if let Some(args) = bytes.strip_prefix(super::engine_commands::ROUTE) {
+                super::engine_commands::serve(&mut stream, args, &sender, &ui);
+                continue;
+            }
             if let Some(arguments) = bytes.strip_prefix(super::meeting_control::ROUTE) {
                 super::meeting_control::serve(&mut stream, arguments, &sender);
                 continue;

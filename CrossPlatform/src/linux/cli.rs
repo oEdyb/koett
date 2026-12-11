@@ -92,6 +92,9 @@ fn recovery_help() -> serde_json::Value {
     serde_json::json!({"commands":["copy-last","paste-last","paste-target-status","copy-unsaved","retry-unsaved","recovery-status","media-transcripts","failed-transcripts","failed-recordings","quit"],"paste_last":"Posts paste to the unchanged niri/KWin/X11 target; otherwise copies with an error. Success confirms key posting, not target consumption."})
 }
 pub(super) fn run_if_command() -> Result<bool, String> {
+    if super::engine_commands::cli(&std::env::args().skip(1).collect::<Vec<_>>()) {
+        return Ok(true);
+    }
     let mut command = std::env::args().nth(1).unwrap_or_else(|| "show".into());
     if command == "meeting" {
         std::process::exit(meeting_control::run(

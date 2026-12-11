@@ -39,6 +39,7 @@ pub(super) fn is_control_message(message: &str) -> bool {
     message.starts_with('@')
 }
 
+#[cfg_attr(not(feature = "ask"), allow(clippy::single_element_loop))]
 pub(super) fn button() -> gtk::MenuButton {
     let model = gtk::gio::Menu::new();
     for items in [

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
@@ -18,7 +18,7 @@ pub struct SettingsEdit {
     pub settings: Settings,
     path: PathBuf,
     opened_shared: sync::SharedSettings,
-    _guard: MutexGuard<'static, ()>,
+    _guard: sync::EditGuard,
 }
 
 impl SettingsEdit {
@@ -235,7 +235,7 @@ impl Settings {
     }
 
     pub fn edit_from(path: &Path) -> Result<SettingsEdit, String> {
-        let guard = EDIT_LOCK.lock().map_err(|error| error.to_string())?;
+        let guard = sync::lock(path)?;
         let settings = Self::load_from(path)?;
         Ok(SettingsEdit {
             opened_shared: sync::SharedSettings::from(&settings),
@@ -312,7 +312,7 @@ impl Settings {
     }
 
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
-        let _guard = EDIT_LOCK.lock().map_err(|error| error.to_string())?;
+        let _guard = sync::lock(path)?;
         self.save_unlocked(path, None)
     }
 

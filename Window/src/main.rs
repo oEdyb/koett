@@ -1,0 +1,751 @@
+//! Koett's window.
+
+mod daycard;
+mod days;
+mod engine;
+mod files;
+mod history;
+mod home;
+mod icons;
+mod look;
+mod paint;
+mod palette;
+mod picture;
+mod pill;
+mod scene;
+mod settings;
+mod shell;
+mod spelling;
+mod terrain;
+mod topics;
+mod transcribed;
+mod words;
+
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::Duration;
+
+use engine::{Ask, Engine, News};
+use history::{Day, History, Now, Sentence};
+use palette::{Moment, Weather};
+use rune::{App, AppSpec, FileDialogOptions, TextEdit, Tx, Waker, WindowOptions};
+use scene::{BACKDROP, Scene, Stage, Style};
+use serde_json::{Map, Value};
+use settings::Tab;
+use terrain::Noise2;
+use topics::Topics;
+use words::Word;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Page {
+    Today,
+    Past(Day),
+    Days,
+    Words,
+    Settings,
+}
+
+impl Page {
+    fn name(&self) -> &str {
+        match self {
+            Page::Today => "today",
+            Page::Past(day) => &day.date,
+            Page::Days => "days",
+            Page::Words => "words",
+            Page::Settings => "settings",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Panel {
+    Report,
+    Fix,
+}
+
+/// A short message at the bottom. A deleted sentence waits here until it is too late to undo.
+pub struct Note {
+    text: String,
+    deleted: Option<String>,
+    until: f64,
+}
+
+/// What only this window remembers.
+pub struct Prefs {
+    style: Style,
+    pill: Style,
+    light_days: bool,
+}
+
+impl Prefs {
+    fn load() -> Self {
+        let all = files::load(files::WINDOW).unwrap_or_default();
+        let style = shell::saved_style(&all, "look");
+        Prefs { style, pill: shell::saved_style(&all, "pill"), light_days: all.get("light_days").and_then(Value::as_bool).unwrap_or(true) }
+    }
+}
+
+pub struct State {
+    scene: Rc<RefCell<Scene>>,
+    engine: Engine,
+    now: Now,
+    page: Page,
+    listed: Vec<Sentence>,
+    newest: Vec<Sentence>,
+    shown: Vec<Sentence>,
+    open: Option<String>,
+    finding: bool,
+    query: TextEdit,
+    copied: bool,
+    copied_until: f64,
+    note: Option<Note>,
+    panel: Option<Panel>,
+    report: TextEdit,
+    fix_id: String,
+    fix_heard: TextEdit,
+    fix_said: TextEdit,
+    fix_sure: bool,
+    fix_problem: Option<String>,
+    days: Vec<Day>,
+    days_at: Rc<Cell<usize>>,
+    top_day: usize,
+    cards: days::Cards,
+    topics: Topics,
+    noise: Noise2,
+    words: Vec<Word>,
+    word_term: TextEdit,
+    word_heard: TextEdit,
+    editing: Option<String>,
+    settings: Map<String, Value>,
+    prefs: Prefs,
+    tab: Tab,
+    mics: Vec<(String, String)>,
+    mic_open: bool,
+    models: Vec<Value>,
+    seconds: u32,
+    clock: f64,
+    minute_due: f64,
+    /// When to ask again how far a model has downloaded.
+    models_due: Option<f64>,
+    /// The model asked for, until it is in use or its time runs out.
+    switching: Option<(String, f64)>,
+    changed: Option<Receiver<()>>,
+    /// Scenes freeze the clock so pictures repeat.
+    frozen: bool,
+}
+
+const MINUTE: f64 = 20.0;
+/// Seconds between looks at a model that is on its way.
+const MODELS: f64 = 1.0;
+/// How long a model may take to start.
+const SWITCH: f64 = 30.0;
+const UNDO: f64 = 6.0;
+const NEW_ISSUE: &str = "https://github.com/oEdyb/koett/issues/new";
+const ISSUE_TITLE: usize = 80;
+
+impl State {
+    fn new() -> Self {
+        let now = History::now().unwrap_or(Now {
+            weekday: 0,
+            date: String::new(),
+            moment: Moment { day_of_year: 1, minute: 720, utc_offset_minutes: 0, unix: 0 },
+        });
+        let prefs = Prefs::load();
+        let mut scene = Scene::new(now.moment);
+        scene.set_look(prefs.style, prefs.light_days);
+        let mut s = State {
+            scene: Rc::new(RefCell::new(scene)),
+            engine: Engine::new(),
+            now,
+            page: Page::Today,
+            listed: Vec::new(),
+            newest: Vec::new(),
+            shown: Vec::new(),
+            open: None,
+            finding: false,
+            query: TextEdit::new(""),
+            copied: false,
+            copied_until: 0.0,
+            note: None,
+            panel: None,
+            report: TextEdit::new(""),
+            fix_id: String::new(),
+            fix_heard: TextEdit::new(""),
+            fix_said: TextEdit::new(""),
+            fix_sure: false,
+            fix_problem: None,
+            days: Vec::new(),
+            days_at: Rc::default(),
+            top_day: 0,
+            cards: days::Cards::default(),
+            topics: Topics::default(),
+            noise: Noise2::new(),
+            words: Vec::new(),
+            word_term: TextEdit::new(""),
+            word_heard: TextEdit::new(""),
+            editing: None,
+            settings: files::load(files::SETTINGS).unwrap_or_default(),
+            prefs,
+            tab: Tab::Look,
+            mics: Vec::new(),
+            mic_open: false,
+            models: Vec::new(),
+            seconds: 0,
+            clock: 0.0,
+            minute_due: MINUTE,
+            models_due: None,
+            switching: None,
+            changed: None,
+            frozen: false,
+        };
+        s.reload();
+        s
+    }
+
+    /// Opens another page; the mountains move with it.
+    fn go(&mut self, page: Page, tx: &mut Tx) {
+        self.open_page(page);
+        tx.request_poll();
+    }
+
+    fn open_page(&mut self, page: Page) {
+        if page == self.page {
+            return;
+        }
+        self.find(false);
+        self.panel = None;
+        self.open = None;
+        self.page = page;
+        let stage = match &self.page {
+            Page::Today => Stage::Today,
+            Page::Past(day) => Stage::Past(day.moment),
+            _ => Stage::Page,
+        };
+        self.scene.borrow_mut().show(stage);
+        match self.page {
+            Page::Today | Page::Past(_) => self.reload(),
+            Page::Days => {
+                self.load_days();
+                self.days_at.set(0);
+                self.top_day = 0;
+            }
+            Page::Words | Page::Settings => {
+                self.stop_editing();
+                self.load_settings();
+            }
+        }
+    }
+
+    fn load_days(&mut self) {
+        let read = History::open().and_then(|h| {
+            let mut days = h.days()?;
+            self.topics.name(&h, &mut days)?;
+            Ok(days)
+        });
+        match read {
+            Ok(days) => self.days = days,
+            Err(e) => eprintln!("Koett: cannot read the days: {e}"),
+        }
+    }
+
+    fn load_settings(&mut self) {
+        match files::load(files::SETTINGS) {
+            Ok(all) => self.settings = all,
+            Err(e) => self.say(e),
+        }
+        self.words = words::list(&self.settings);
+        self.engine.ask(Ask::Microphones);
+        self.engine.ask(Ask::Models);
+    }
+
+    /// Reads the sentences on this page again.
+    fn reload(&mut self) {
+        let date = match &self.page {
+            Page::Past(day) => &day.date,
+            _ => &self.now.date,
+        };
+        match History::open().and_then(|h| Ok((h.day(date)?, h.newest(BACKDROP)?))) {
+            Ok((rows, newest)) => {
+                self.listed = rows;
+                self.newest = newest;
+            }
+            Err(e) => eprintln!("Koett: cannot read the history: {e}"),
+        }
+        self.scene.borrow_mut().set_backdrop(self.newest.iter().map(|x| (x.id.as_str(), x.text.as_str())));
+        self.search();
+    }
+
+    fn search(&mut self) {
+        let words = self.query.text.trim();
+        self.shown = if words.is_empty() {
+            self.listed.clone()
+        } else {
+            History::open().and_then(|h| h.search(words, &self.now.date)).unwrap_or_default()
+        };
+        if let Some(gone) = self.note.as_ref().and_then(|n| n.deleted.as_deref()) {
+            self.shown.retain(|x| x.id != gone);
+        }
+    }
+
+    fn find(&mut self, on: bool) {
+        self.finding = on;
+        self.scene.borrow_mut().finding = on;
+        if !on {
+            self.query.clear();
+            self.search();
+        }
+    }
+
+    fn target(&self) -> Option<String> {
+        self.scene.borrow().target().map(str::to_string)
+    }
+
+    fn copy(&mut self, tx: &mut Tx) {
+        let Some(id) = self.target() else { return };
+        if let Some(row) = self.shown.iter().find(|r| r.id == id) {
+            tx.copy(row.text.clone());
+            self.copied = true;
+            self.copied_until = self.clock + 1.3;
+            tx.wake_after(Duration::from_millis(1300));
+        }
+    }
+
+    fn say(&mut self, text: String) {
+        self.finish_delete();
+        self.note = Some(Note { text, deleted: None, until: self.clock + UNDO });
+    }
+
+    fn delete(&mut self, tx: &mut Tx) {
+        let Some(id) = self.target() else { return };
+        self.finish_delete();
+        self.note = Some(Note { text: "Deleted".into(), deleted: Some(id), until: self.clock + UNDO });
+        self.search();
+        tx.wake_after(Duration::from_secs_f64(UNDO));
+    }
+
+    fn undo(&mut self) {
+        self.note = None;
+        self.search();
+    }
+
+    /// Deletes for real the sentence whose undo has run out.
+    fn finish_delete(&mut self) {
+        if let Some(id) = self.note.take().and_then(|n| n.deleted) {
+            self.listed.retain(|x| x.id != id);
+            self.search();
+            self.engine.ask(Ask::Delete(id));
+        }
+    }
+
+    fn begin_fix(&mut self, tx: &mut Tx) {
+        let Some(id) = self.target() else { return };
+        self.fix_id = id;
+        self.fix_heard.clear();
+        self.fix_said.clear();
+        (self.fix_sure, self.fix_problem) = (false, None);
+        self.panel = Some(Panel::Fix);
+        tx.focus_when_shown("fix-heard", false);
+    }
+
+    fn fix(&mut self, _: &mut Tx) {
+        let (wrong, right) = (self.fix_heard.text.trim().to_string(), self.fix_said.text.trim().to_string());
+        if !wrong.is_empty() && !right.is_empty() {
+            self.engine.ask(Ask::Fix { id: self.fix_id.clone(), wrong, right, sure: self.fix_sure });
+        }
+    }
+
+    fn close_panel(&mut self, tx: &mut Tx) {
+        self.panel = None;
+        tx.blur();
+    }
+
+    /// The window is about to be gone; a sentence waiting to be deleted goes first.
+    fn closing(&mut self, _: &mut Tx) {
+        if let Some(id) = self.note.take().and_then(|n| n.deleted) {
+            self.engine.ask_now(&Ask::Delete(id));
+        }
+    }
+
+    fn post_report(&mut self, tx: &mut Tx) {
+        let words = self.report.text.trim();
+        if words.is_empty() {
+            return;
+        }
+        let title: String = words.lines().next().unwrap_or_default().chars().take(ISSUE_TITLE).collect();
+        let about = format!("Koett {} on Linux", env!("CARGO_PKG_VERSION"));
+        let link = format!("{NEW_ISSUE}?title={}&body={}", escape(&title), escape(&format!("{words}\n\n{about}")));
+        match tx.open_url(&link) {
+            Ok(()) => {
+                self.report.clear();
+                self.close_panel(tx);
+            }
+            Err(e) => self.say(format!("Could not open your browser: {e}")),
+        }
+    }
+
+    fn pick_file(&mut self, tx: &mut Tx) {
+        let options = FileDialogOptions { title: "Transcribe a file".into(), ..Default::default() };
+        tx.open_files(options, |s: &mut State, answer, _| match answer {
+            Ok(Some(paths)) => paths.into_iter().for_each(|p: PathBuf| s.engine.ask(Ask::File(p))),
+            Ok(None) => {}
+            Err(e) => s.say(e.to_string()),
+        });
+    }
+
+    fn shortcut(&self) -> String {
+        self.settings.get("shortcut").and_then(Value::as_str).unwrap_or("Ctrl+Shift+Space").to_string()
+    }
+
+    fn save_settings(&mut self, change: impl FnOnce(&mut Map<String, Value>)) {
+        let saved = if self.engine.on() {
+            files::load(files::SETTINGS).map(|old| {
+                let mut all = old.clone();
+                change(&mut all);
+                let changes: Map<String, Value> = all.iter().filter(|(k, v)| old.get(*k) != Some(*v)).map(|(k, v)| (k.clone(), v.clone())).collect();
+                self.engine.ask(Ask::Set(Value::Object(changes).to_string()));
+                all
+            })
+        } else {
+            files::edit(files::SETTINGS, change)
+        };
+        match saved {
+            Ok(all) => {
+                self.words = words::list(&all);
+                self.settings = all;
+            }
+            Err(e) => self.say(e),
+        }
+    }
+
+    fn set(&mut self, key: &str, value: Value) {
+        self.save_settings(|all| {
+            all.insert(key.into(), value);
+        });
+    }
+
+    fn set_look(&mut self, style: Style, light_days: bool, tx: &mut Tx) {
+        (self.prefs.style, self.prefs.light_days) = (style, light_days);
+        self.scene.borrow_mut().set_look(style, light_days);
+        let saved = files::edit(files::WINDOW, |all| {
+            all.insert("look".into(), shell::style_name(style).to_lowercase().into());
+            all.insert("light_days".into(), light_days.into());
+        });
+        if let Err(e) = saved {
+            self.say(e);
+        }
+        tx.request_poll();
+    }
+
+    /// The pill reads this the next time it comes up.
+    fn set_pill(&mut self, style: Style) {
+        self.prefs.pill = style;
+        let saved = files::edit(files::WINDOW, |all| {
+            all.insert("pill".into(), shell::style_name(style).to_lowercase().into());
+        });
+        if let Err(e) = saved {
+            self.say(e);
+        }
+    }
+
+    fn save_word(&mut self, tx: &mut Tx) {
+        let (term, heard) = (self.word_term.text.clone(), self.word_heard.text.clone());
+        if term.trim().is_empty() {
+            tx.focus_when_shown("word-term", false);
+            return;
+        }
+        let editing = self.editing.take();
+        self.save_settings(|all| words::put(all, editing.as_deref(), &term, &heard));
+        self.stop_editing();
+        tx.focus_when_shown("word-term", false);
+    }
+
+    fn edit_word(&mut self, word: &Word, tx: &mut Tx) {
+        self.word_term = TextEdit::new(&word.term);
+        self.word_heard = TextEdit::new(&word.heard);
+        self.editing = Some(word.term.clone());
+        tx.focus_when_shown("word-heard", false);
+    }
+
+    fn stop_editing(&mut self) {
+        self.editing = None;
+        self.word_term.clear();
+        self.word_heard.clear();
+    }
+
+    fn remove_word(&mut self) {
+        let Some(term) = self.target() else { return };
+        if self.editing.as_deref() == Some(term.as_str()) {
+            self.stop_editing();
+        }
+        self.save_settings(|all| words::remove(all, &term));
+    }
+
+    fn hear(&mut self, news: News, tx: &mut Tx) -> bool {
+        match news {
+            News::Voice(voice) => {
+                let mut scene = self.scene.borrow_mut();
+                let rebuild = scene.recording() != voice.recording || self.seconds != voice.seconds as u32;
+                self.seconds = voice.seconds as u32;
+                scene.hear(voice.recording, voice.level);
+                rebuild
+            }
+            News::Answer(ask, answer) => {
+                self.answered(ask, &answer, tx);
+                true
+            }
+        }
+    }
+
+    fn answered(&mut self, ask: Ask, answer: &Value, tx: &mut Tx) {
+        let ok = answer["ok"] != false;
+        let error = answer["error"].as_str().unwrap_or("That did not work").to_string();
+        match ask {
+            Ask::Microphones if ok => {
+                let device = |d: &Value| Some((d["id"].as_str()?.to_string(), d["label"].as_str()?.to_string()));
+                let all = answer["devices"].as_array().into_iter().flatten().filter_map(device);
+                // ALSA lists every microphone many times over; this is the one entry each card has.
+                let (cards, rest): (Vec<_>, Vec<_>) = all.partition(|(id, _)| id.starts_with("alsa:sysdefault:"));
+                let chosen = self.settings.get("microphone").and_then(Value::as_str);
+                let kept = rest.iter().find(|(id, _)| Some(id.as_str()) == chosen).cloned();
+                let short = |(id, label): (String, String)| (id, label.split(", ").next().unwrap_or_default().to_string());
+                self.mics = if cards.is_empty() { rest } else { cards.into_iter().map(short).chain(kept).collect() };
+            }
+            Ask::Set(_) if ok => self.engine.ask(Ask::Reload),
+            Ask::Set(_) => {
+                self.say(error);
+                self.load_settings();
+            }
+            Ask::Models if ok => {
+                self.models = answer["models"].as_array().cloned().unwrap_or_default();
+                let downloading = self.models.iter().any(|m| !m["downloading"].is_null());
+                let late = self.clock;
+                self.switching.take_if(|(id, until)| late > *until || self.models.iter().any(|m| m["id"] == id.as_str() && (m["selected"] == true || m["error"].is_string())));
+                self.models_due = (downloading || self.switching.is_some()).then_some(self.clock + MODELS);
+            }
+            Ask::UseModel(id) if ok => {
+                self.switching = Some((id, self.clock + SWITCH));
+                self.engine.ask(Ask::Models);
+            }
+            Ask::DownloadModel(_) | Ask::CancelModel(_) if ok => self.engine.ask(Ask::Models),
+            Ask::Fix { .. } if ok => {
+                self.close_panel(tx);
+                self.load_settings();
+                self.reload();
+            }
+            Ask::Fix { .. } => {
+                self.fix_sure = answer["confirm"] == true;
+                self.fix_problem = Some(error);
+            }
+            Ask::File(path) if ok => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                self.say(format!("Transcribing {name}"));
+            }
+            Ask::Delete(_) if !ok => {
+                self.say(error);
+                self.reload();
+            }
+            // Asked in passing; the page still works without an answer.
+            Ask::Microphones | Ask::Models => {}
+            _ if !ok => self.say(error),
+            _ => {}
+        }
+    }
+
+    /// Shows the window as it looks at `minute` of this day.
+    fn at(&mut self, minute: i32) {
+        self.frozen = true;
+        self.now.moment.minute = minute;
+        self.scene.borrow_mut().set_moment(self.now.moment);
+    }
+
+    fn weather(&mut self, w: Weather) {
+        self.scene.borrow_mut().weather = w;
+    }
+}
+
+/// Percent-encodes everything a link could trip over.
+fn escape(s: &str) -> String {
+    s.bytes().fold(String::new(), |mut out, b| {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+        out
+    })
+}
+
+fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
+    s.clock = t;
+    let mut rebuild = false;
+    for news in s.engine.news() {
+        rebuild |= s.hear(news, tx);
+    }
+    if s.changed.as_ref().is_some_and(|c| c.try_iter().count() > 0) {
+        s.reload();
+        if s.page == Page::Days {
+            s.load_days();
+        }
+        rebuild = true;
+    }
+    if !s.frozen && t >= s.minute_due {
+        s.minute_due = t + MINUTE;
+        if let Ok(now) = History::now()
+            && now != s.now
+        {
+            let new_day = now.date != s.now.date;
+            rebuild |= new_day || now.moment.minute != s.now.moment.minute;
+            s.now = now;
+            s.scene.borrow_mut().set_moment(s.now.moment);
+            if new_day {
+                s.reload();
+            }
+        }
+    }
+    if s.page == Page::Settings && s.models_due.is_some_and(|due| t >= due) {
+        s.models_due = None;
+        s.engine.ask(Ask::Models);
+    }
+    if s.copied && t >= s.copied_until {
+        s.copied = false;
+        rebuild = true;
+    }
+    if s.note.as_ref().is_some_and(|n| t >= n.until) {
+        s.finish_delete();
+        rebuild = true;
+    }
+    if s.page == Page::Days && s.days_at.get() != s.top_day {
+        s.top_day = s.days_at.get();
+        rebuild = true;
+    }
+    let mut scene = s.scene.borrow_mut();
+    let moving = scene.tick(t);
+    let mut wait = match (moving, scene.weather.moving()) {
+        (true, _) => Duration::ZERO,
+        (_, true) => Duration::from_millis(42),
+        _ => Duration::from_secs_f64(MINUTE),
+    };
+    if let Some(due) = s.models_due.filter(|_| s.page == Page::Settings) {
+        wait = wait.min(Duration::from_secs_f64((due - t).max(0.0)));
+    }
+    if let Some(note) = &s.note {
+        wait = wait.min(Duration::from_secs_f64((note.until - t).max(0.0)));
+    }
+    tx.wake_after(wait);
+    rebuild
+}
+
+/// Follows the database and the app for anything new.
+fn watch(s: &mut State, wake: Waker) {
+    s.engine.listen(wake.clone());
+    let (tell, changed) = channel();
+    s.changed = Some(changed);
+    std::thread::spawn(move || {
+        let history = loop {
+            match History::open() {
+                Ok(history) => break history,
+                Err(_) => std::thread::sleep(Duration::from_secs(1)),
+            }
+        };
+        if tell.send(()).is_err() {
+            return;
+        }
+        wake();
+        let version = || (history.version().ok(), history::corrected_at(), transcribed::version());
+        let mut seen = version();
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+            let now = version();
+            if now != seen {
+                seen = now;
+                if tell.send(()).is_err() {
+                    return;
+                }
+                wake();
+            }
+        }
+    });
+}
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let first = args.next();
+    if first.as_deref() == Some("strips") {
+        let all: Vec<String> = args.collect();
+        let dir = all.first().map_or(".", String::as_str);
+        let width = all.get(1).and_then(|w| w.parse().ok()).unwrap_or(600.0);
+        return pill::strips(dir, width, all.get(2).and_then(|c| c.parse().ok()).unwrap_or(31));
+    }
+    if first.as_deref() == Some("pill") {
+        return pill::run(args.collect());
+    }
+    let spec = AppSpec::<State> {
+        min_size: Some((640.0, 480.0)),
+        scenes: &[
+            ("home", |_| {}),
+            ("dawn", |s| s.at(505)),
+            ("day", |s| s.at(740)),
+            ("gold", |s| s.at(850)),
+            ("dusk", |s| s.at(915)),
+            ("night", |s| s.at(1300)),
+            ("snow", |s| {
+                s.at(915);
+                s.weather(Weather { clouds: 0.72, snow: 1.0, ..Weather::default() });
+            }),
+            ("find", |s| {
+                s.at(915);
+                s.find(true);
+                s.query = TextEdit::new("mouse");
+                s.search();
+            }),
+            ("recording", |s| {
+                s.at(915);
+                s.scene.borrow_mut().pretend_to_listen();
+            }),
+            ("days", |s| {
+                s.at(915);
+                s.open_page(Page::Days);
+            }),
+            ("past", |s| {
+                s.load_days();
+                if let Some(day) = s.days.get(2).cloned() {
+                    s.open_page(Page::Past(day));
+                }
+            }),
+            ("words", |s| {
+                s.at(915);
+                s.open_page(Page::Words);
+            }),
+            ("settings", |s| {
+                s.at(915);
+                s.open_page(Page::Settings);
+            }),
+            ("dictation", |s| {
+                s.at(915);
+                s.open_page(Page::Settings);
+                s.tab = Tab::Dictation;
+            }),
+            ("calm", |s| {
+                s.at(915);
+                s.scene.borrow_mut().set_look(Style::Calm, true);
+            }),
+            ("plain", |s| {
+                s.at(915);
+                s.scene.borrow_mut().set_look(Style::Plain, true);
+            }),
+            ("feedback", |s| s.panel = Some(Panel::Report)),
+        ],
+        fonts: &[include_bytes!("../assets/FamiljenGrotesk.ttf")],
+        families: ("Familjen Grotesk", "Familjen Grotesk"),
+        setup: Some(watch),
+        poll: Some(poll),
+        ..AppSpec::new("Koett", (1000.0, 660.0), State::new, shell::view)
+    };
+    App::new(spec)
+        .app_id("com.olledyberg.KoettWindow")
+        .on_quit(State::closing)
+        .window_options(WindowOptions::default().borderless(true).resizable(true))
+        .run();
+}

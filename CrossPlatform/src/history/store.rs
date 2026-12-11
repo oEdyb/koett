@@ -156,6 +156,26 @@ impl HistoryStore {
         }
         Ok(())
     }
+    pub fn delete(&self, id: &str) -> Result<bool, String> {
+        let transaction = self.connection.unchecked_transaction().map_err(error)?;
+        let deleted = transaction
+            .execute("DELETE FROM transcripts WHERE id=?1", [id])
+            .map_err(error)?;
+        transaction
+            .execute(
+                "DELETE FROM history_native_records WHERE transcript_id=?1",
+                [id],
+            )
+            .map_err(error)?;
+        transaction
+            .execute(
+                "DELETE FROM history_import_records WHERE transcript_id=?1",
+                [id],
+            )
+            .map_err(error)?;
+        transaction.commit().map_err(error)?;
+        Ok(deleted == 1)
+    }
     pub fn get(&self, id: &str) -> Result<Option<HistoryRecord>, String> {
         self.connection
             .query_row(
@@ -246,5 +266,42 @@ impl HistoryStore {
             .map_err(error)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(error)
+    }
+}
+
+#[cfg(test)]
+mod deletion_tests {
+    use super::*;
+    #[test]
+    fn deleting_one_sentence_updates_search_and_preserves_its_neighbor() {
+        let store = HistoryStore {
+            connection: Connection::open_in_memory().unwrap(),
+        };
+        store
+            .connection
+            .execute_batch(include_str!(
+                "../../../Sources/Koett/Resources/History/schema.sql"
+            ))
+            .unwrap();
+        for id in ["one", "two"] {
+            store
+                .save(&HistoryRecord {
+                    id: id.into(),
+                    created_at_ms: 1,
+                    model: "test".into(),
+                    text: "searchable sentence".into(),
+                    raw_text: Some("raw searchable".into()),
+                })
+                .unwrap();
+        }
+        assert_eq!(store.page("searchable", None, 10, None).unwrap().len(), 2);
+        assert!(store.delete("one").unwrap());
+        assert!(!store.delete("one").unwrap());
+        assert!(store.get("one").unwrap().is_none());
+        assert_eq!(
+            store.page("searchable", None, 10, None).unwrap()[0].id,
+            "two"
+        );
+        assert_eq!(store.page("raw", None, 10, None).unwrap().len(), 1);
     }
 }

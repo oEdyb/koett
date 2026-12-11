@@ -1,12 +1,7 @@
+use super::saved::save;
+pub(super) use super::saved::{Position, load};
 use super::stage::{self, PAD_TOP, PAD_X, RESTING, Stage};
 use super::*;
-
-#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
-pub(super) struct Position {
-    pub(super) connector: Option<String>,
-    x: u32,
-    y: u32,
-}
 
 const DRAG_THRESHOLD: f64 = 4.0;
 /// Invisible, yet not 0: a window with nothing to draw gets no render node, so GTK
@@ -14,39 +9,7 @@ const DRAG_THRESHOLD: f64 = 4.0;
 const HIDDEN: f64 = 1.0 / 255.0;
 const CARRIER_LINGER: std::time::Duration = std::time::Duration::from_millis(120);
 
-fn file() -> Option<std::path::PathBuf> {
-    Some(
-        crate::paths::settings_file()
-            .ok()?
-            .with_file_name("pill-position.json"),
-    )
-}
-
-thread_local! { static DRAGGING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; static STORED: RefCell<Option<Option<Position>>> = const { RefCell::new(None) }; }
-pub(super) fn load() -> Option<Position> {
-    STORED.with(|stored| {
-        stored
-            .borrow_mut()
-            .get_or_insert_with(|| serde_json::from_slice(&std::fs::read(file()?).ok()?).ok())
-            .clone()
-    })
-}
-
-fn save(position: &Position) {
-    STORED.with(|stored| *stored.borrow_mut() = Some(Some(position.clone())));
-    let result = (|| {
-        let path = file().ok_or("Position directory unavailable".to_string())?;
-        let parent = path.parent().ok_or("Position directory unavailable")?;
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        let temporary = path.with_extension("json.new");
-        let bytes = serde_json::to_vec(position).map_err(|e| e.to_string())?;
-        std::fs::write(&temporary, bytes).map_err(|e| e.to_string())?;
-        std::fs::rename(temporary, path).map_err(|e| e.to_string())
-    })();
-    if let Err(error) = result {
-        eprintln!("Could not remember pill position: {error}");
-    }
-}
+thread_local! { static DRAGGING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 
 pub(super) fn monitors(window: &gtk::Window) -> Vec<gtk::gdk::Monitor> {
     gtk::prelude::WidgetExt::display(window)

@@ -1,13 +1,11 @@
-use std::fs::File;
-use std::io::Write;
-use std::process::Command;
-use std::process::Stdio;
-use std::str::FromStr;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, PoisonError, RwLock, RwLockWriteGuard};
-use std::time::{Duration, Instant};
-
+use self::completion::{begin_completion, finish_completion, prepare_completion};
+use crate::history;
+use crate::meeting::{MeetingActivity, MeetingCall, MeetingRequest, MeetingUpdate, MeetingView};
+use crate::model::ModelProgress;
+use crate::runtime::{self, EngineCommand, EngineHandle, EngineUpdate};
+use crate::settings::{PasteShortcut, Settings, ShortcutAction};
+use crate::shortcut::Shortcut;
+use crate::state::{AppStatus, RecordingIntent, ShortcutLatch};
 use ashpd::desktop::clipboard::{Clipboard, SetSelectionOptions};
 use ashpd::desktop::global_shortcuts::{
     BindShortcutsOptions, GlobalShortcuts, ListShortcutsOptions, NewShortcut,
@@ -20,19 +18,19 @@ use futures_util::StreamExt;
 use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use ksni::blocking::TrayMethods as _;
+use std::fs::File;
+use std::io::Write;
+use std::process::Command;
+use std::process::Stdio;
+use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, PoisonError, RwLock, RwLockWriteGuard};
+use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{self, ConnectionExt as _};
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
-
-use self::completion::{begin_completion, finish_completion, prepare_completion};
-use crate::history;
-use crate::meeting::{MeetingActivity, MeetingCall, MeetingRequest, MeetingUpdate, MeetingView};
-use crate::model::ModelProgress;
-use crate::runtime::{self, EngineCommand, EngineHandle, EngineUpdate};
-use crate::settings::{PasteShortcut, Settings, ShortcutAction};
-use crate::shortcut::Shortcut;
-use crate::state::{AppStatus, RecordingIntent, ShortcutLatch};
 
 pub(crate) const MEETING_BUSY_MESSAGE: &str = "Finish or cancel the meeting first.";
 pub(crate) static MEETING_ACTIVITY: AtomicU8 = AtomicU8::new(MeetingActivity::Idle as u8);
@@ -377,6 +375,8 @@ mod clipboard_owner;
 mod completed_text;
 mod completion;
 mod control;
+mod engine_commands;
+mod engine_watch;
 mod escape;
 mod feedback;
 mod fix_word_view;

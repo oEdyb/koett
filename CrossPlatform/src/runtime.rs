@@ -569,7 +569,7 @@ fn run(
                             Some(error)
                         }
                     },
-                    Err(error) => Some(error),
+                    Err(error) => Some(model::downloads::failed(selection, error)),
                 };
                 if let Some(error) = failure {
                     let _ = updates.send(EngineUpdate::Notice(format!("@model-notice:{error}")));

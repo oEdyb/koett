@@ -1,6 +1,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::MutexGuard;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -8,10 +9,32 @@ use serde::{Deserialize, Serialize};
 use crate::dictionary::DictionaryEntry;
 use crate::replacements::{Replacement, Snippet, SnippetExpansion};
 
-use super::{Settings, app_modes::AppModeRule};
+use super::{EDIT_LOCK, Settings, app_modes::AppModeRule};
 
 const SHARED_FILE: &str = "koett-shared.json";
 const MAX_SHARED_BYTES: u64 = 4 * 1024 * 1024;
+
+/// One edit at a time, in this process and in the `koett` commands beside it.
+pub(super) struct EditGuard {
+    _file: Option<File>,
+    _process: MutexGuard<'static, ()>,
+}
+
+pub(super) fn lock(settings: &Path) -> Result<EditGuard, String> {
+    let process = EDIT_LOCK.lock().map_err(|error| error.to_string())?;
+    // A folder that cannot hold a lock still gets the process lock.
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(settings.with_extension("lock"))
+        .ok()
+        .filter(|file| file.lock().is_ok());
+    Ok(EditGuard {
+        _file: file,
+        _process: process,
+    })
+}
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(super) struct SharedSettings {
@@ -257,7 +280,7 @@ mod tests {
         SharedSettings::from(&settings).apply(&mut expected);
         assert_eq!(synced, expected);
 
-        let directory = sync_directory.unwrap();
+        let directory = folder.join("shared");
         let shared_path = directory.join(SHARED_FILE);
         let raw: serde_json::Value =
             serde_json::from_slice(&fs::read(shared_path).unwrap()).unwrap();

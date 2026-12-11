@@ -53,7 +53,7 @@ pub(super) struct Timeline {
 }
 
 /// Mac dB mapping: -50..0 dBFS to 0..1 with a 0.75 curve.
-pub(super) fn level(rms: f32) -> f64 {
+pub(in crate::linux) fn level(rms: f32) -> f64 {
     if rms.is_finite() && rms > 0.0 {
         ((20.0 * f64::from(rms).log10()).clamp(-50.0, 0.0) / 50.0 + 1.0).powf(0.75)
     } else {
@@ -62,6 +62,9 @@ pub(super) fn level(rms: f32) -> f64 {
 }
 
 impl Timeline {
+    pub fn current_level(&self) -> f64 {
+        self.levels.back().map_or(0.0, |column| column.level.you)
+    }
     pub fn reset(&mut self) {
         *self = Self::default();
     }

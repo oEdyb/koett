@@ -1,11 +1,13 @@
 //! Optional GTK layer-shell feedback. The shim must precede libwayland in the
 //! dynamic loader's symbol scope; late dlopen alone is insufficient. See
 //! https://github.com/wmww/gtk4-layer-shell/blob/main/linking.md.
+mod drawn;
 mod failure;
 mod glyph;
 mod meeting;
 mod paint;
 mod position;
+mod saved;
 mod stage;
 use super::meeting_confirm::{Choice, Press, Shown};
 use crate::meeting::capture::TrackLevel;
@@ -14,6 +16,7 @@ pub(super) use failure::FailurePanel;
 use gtk4::{self as gtk, glib::translate::ToGlibPtr, prelude::*};
 use libloading::Library;
 pub(super) use meeting::MeetingPill;
+use meeting::{saving_hold, with_meeting};
 use stage::{Light, Stage};
 use std::os::unix::process::CommandExt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,7 +24,7 @@ use std::time::{Duration, Instant};
 use std::{cell::RefCell, rc::Rc};
 
 #[path = "timeline.rs"]
-mod timeline;
+pub(super) mod timeline;
 
 const LIBRARY: &str = "libgtk4-layer-shell.so.0";
 const PREPARED: &str = "KOETT_LAYER_SHELL_PREPARED";
@@ -368,46 +371,6 @@ pub(super) fn phase(
     }
 }
 
-/// A live meeting owns the pill. Saving yields to any dictation, and stays
-/// until `saving_until` once the meeting has moved on to the tray. Returns the
-/// phase and the new `saving_until`.
-fn with_meeting(
-    meeting: Option<&MeetingPill>,
-    dictation: Phase,
-    saving_until: Option<Instant>,
-    now: Instant,
-) -> (Phase, Option<Instant>) {
-    match meeting {
-        Some(pill) if pill.confirming() => (Phase::MeetingConfirm, None),
-        Some(pill) if !pill.saving() => (Phase::Meeting, None),
-        _ if dictation != Phase::Hidden => (dictation, None),
-        Some(_) => {
-            let until = saving_until
-                .unwrap_or(now + SAVING_HOLD)
-                .max(now + SAVING_FADE);
-            (Phase::MeetingSaving, Some(until))
-        }
-        None => match saving_until {
-            Some(until) if now < until => (Phase::MeetingSaving, Some(until)),
-            _ => (dictation, None),
-        },
-    }
-}
-
-/// Saving's hold, started the moment a meeting closes into Saving. The pill
-/// polls views, so a close and the view after it can land in one poll; the
-/// hold must not wait to be seen.
-fn saving_hold(
-    meeting: Option<&MeetingPill>,
-    saving_until: Option<Instant>,
-    now: Instant,
-) -> Option<Instant> {
-    match meeting {
-        Some(pill) if pill.saving() => saving_until.or(Some(now + SAVING_HOLD)),
-        _ => saving_until,
-    }
-}
-
 /// What the pill is working on, for its light.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Task {
@@ -673,6 +636,7 @@ pub struct RecordingOverlay {
     saving_until: std::cell::Cell<Option<Instant>>,
     state: Rc<RefCell<Pill>>,
     tick: Rc<RefCell<Option<gtk::TickCallbackId>>>,
+    drawn: drawn::Drawn,
     layer_shell: PillLayer,
     closed: Rc<std::cell::Cell<bool>>,
     gnome_monitor: RefCell<Option<gtk::gdk::Monitor>>,
@@ -986,6 +950,7 @@ impl RecordingOverlay {
             saving_until: std::cell::Cell::new(None),
             state,
             tick,
+            drawn: drawn::Drawn::new(matches!(layer_shell, PillLayer::Layer(_))),
             layer_shell,
             closed,
             gnome_monitor: RefCell::new(None),
@@ -994,7 +959,12 @@ impl RecordingOverlay {
         })
     }
 
+    pub fn microphone_level(&self) -> f64 {
+        self.state.borrow().timeline.current_level()
+    }
+
     pub fn close(&self) {
+        self.drawn.restart();
         crate::sketch::set_recording_start(None);
         if let Some(id) = self.tick.borrow_mut().take() {
             id.remove();
@@ -1101,11 +1071,12 @@ impl RecordingOverlay {
     /// Off hides the light around the pill in every mode.
     pub fn set_glow(&self, on: bool) {
         self.stage.set_glow(on);
+        self.drawn.glow.set(on);
     }
 
     /// Up on screen, including a result still waiting to be read.
     pub fn is_shown(&self) -> bool {
-        self.window.is_visible()
+        self.window.is_visible() || self.drawn.driving()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1125,8 +1096,10 @@ impl RecordingOverlay {
         if self.closed.get() {
             return;
         }
+        self.hear_drawn();
         self.meeting.replace(meeting.cloned());
         if self.layout.borrow().changed() {
+            self.drawn.restart();
             let layout = super::monitor_layout::MonitorLayout::new();
             let previous = self
                 .window
@@ -1186,8 +1159,8 @@ impl RecordingOverlay {
         pill.started = started;
         if pill.phase != phase {
             // A surface that unmaps may never see its leave event; motion over
-            // the pill sets this again.
-            pill.hovered = false;
+            // the pill sets this again. The drawn pill keeps its own count.
+            pill.hovered = self.drawn.hovered();
         }
         if pill.phase == Phase::Transcribing
             && matches!(phase, Phase::Done | Phase::Recovery)
@@ -1376,15 +1349,14 @@ impl RecordingOverlay {
         self.stage.show_lane(notice, &chips);
         let kept = kept_task(self.task.get(), phase, task(state, ask_listening()));
         self.task.set(kept);
-        self.stage.set_light(
-            light(
-                phase,
-                kept.unwrap_or(Task::Dictation),
-                inked,
-                issue.is_some(),
-            ),
-            !reduced && phase.records(),
+        let light = light(
+            phase,
+            kept.unwrap_or(Task::Dictation),
+            inked,
+            issue.is_some(),
         );
+        self.stage.set_light(light, !reduced && phase.records());
+        let drawn = self.draw(phase, &text, notice, light, now);
         self.drawing.set_content_height(ROW);
         let (surface_width, surface_height) = self.stage.surface();
         self.window.set_default_size(surface_width, surface_height);
@@ -1405,7 +1377,8 @@ impl RecordingOverlay {
                 | Phase::MeetingConfirm
         );
         self.window.set_can_target(target);
-        let visible = phase != Phase::Hidden && self.registered_to_show(phase != Phase::Hidden);
+        let wanted = phase != Phase::Hidden && !drawn;
+        let visible = wanted && self.registered_to_show(wanted);
         if visible && !self.window.is_visible() && matches!(self.layer_shell, PillLayer::X11) {
             super::x11_surface::set_pill_origin(position::origin(
                 &self.window,

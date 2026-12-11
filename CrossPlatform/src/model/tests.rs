@@ -672,7 +672,7 @@ fn v3_catalog_is_distinct_valid_and_serializable_without_changing_default() {
     assert!(v3.model_id.ends_with("v3-int8"));
     assert_eq!(
         super::manifest_artifact(&v3, ASR_ARTIFACT).unwrap().bytes,
-        487170055
+        487211443
     );
     assert!(super::LocalModel::ParakeetV3.label().contains("Swedish"));
     assert_eq!(super::LocalModel::default(), super::LocalModel::Compact);

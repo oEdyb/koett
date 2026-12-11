@@ -321,7 +321,7 @@
       "assets": [
         {
           "bytes": 2322,
-          "path": "CrossPlatform/model-manifests/parakeet-tdt-600m-v2-int8.json",
+          "path": "CrossPlatform/model-manifests/parakeet-tdt-600m-v2-int8-legacy.json",
           "sha256": "b6cf2d507f81479466253d88603fa985a6582cf9b55ca8b81fb5692a23c4336d"
         }
       ],
@@ -346,8 +346,60 @@
     {
       "assets": [
         {
+          "bytes": 2322,
+          "path": "CrossPlatform/model-manifests/parakeet-tdt-600m-v2-int8.json",
+          "sha256": "60dbb5884fc8ba9f65eabf938777da7019f527d4c3a0ec88e775377e330f9a43"
+        }
+      ],
+      "group": "model",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714"
+        }
+      ],
+      "license": {
+        "expression": "CC-BY-4.0"
+      },
+      "license_files": [],
+      "name": "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8",
+      "notice_state": "missing",
+      "sbom_ref": "koett:model:sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8@6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714",
+      "source_url": "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2",
+      "type": "machine-learning-model",
+      "version": "sha256-6fc4426b54aa"
+    },
+    {
+      "assets": [
+        {
           "bytes": 2985,
           "path": "CrossPlatform/model-manifests/parakeet-tdt-600m-v3-int8.json",
+          "sha256": "c5278123bddfc0627f9a69976d9261b5e2c710ecd8f2de6a3aee0d7424f8c9e1"
+        }
+      ],
+      "group": "model",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "1495e91b59d7fc53ddca91f3431758ec99f8fa253fdb0e1e851be0f72b14b0f9"
+        }
+      ],
+      "license": {
+        "expression": "CC-BY-4.0"
+      },
+      "license_files": [],
+      "name": "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
+      "notice_state": "missing",
+      "sbom_ref": "koett:model:sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8@1495e91b59d7fc53ddca91f3431758ec99f8fa253fdb0e1e851be0f72b14b0f9",
+      "source_url": "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3",
+      "type": "machine-learning-model",
+      "version": "sha256-1495e91b59d7"
+    },
+    {
+      "assets": [
+        {
+          "bytes": 2985,
+          "path": "CrossPlatform/model-manifests/parakeet-tdt-600m-v3-int8-legacy.json",
           "sha256": "888f4d679b68ae531846bc80c0e6091ccf4f4795bb9a34525cc21e1cb784b498"
         }
       ],
@@ -12063,6 +12115,14 @@
     },
     {
       "dependsOn": [],
+      "ref": "koett:model:sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8@6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714"
+    },
+    {
+      "dependsOn": [],
+      "ref": "koett:model:sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8@1495e91b59d7fc53ddca91f3431758ec99f8fa253fdb0e1e851be0f72b14b0f9"
+    },
+    {
+      "dependsOn": [],
       "ref": "koett:model:sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8@5793d0fd397c5778d2cf2126994d58e9d56b1be7c04d13c7a15bb1b4eafb16bf"
     },
     {
@@ -12997,6 +13057,8 @@
     {
       "dependsOn": [
         "koett:model:sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8@157c157bc51155e03e37d2466522a3a737dd9c72bb25f36eb18912964161e1ad",
+        "koett:model:sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8@6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714",
+        "koett:model:sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8@1495e91b59d7fc53ddca91f3431758ec99f8fa253fdb0e1e851be0f72b14b0f9",
         "koett:model:sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8@5793d0fd397c5778d2cf2126994d58e9d56b1be7c04d13c7a15bb1b4eafb16bf",
         "koett:model:sherpa-onnx-nemo-parakeet-tdt-ctc-110m-int8@17f945007b52ccd8b7200ffc7c5652e9e8e961dfdf479cefcabd06cf5703630b",
         "koett:model:sherpa-onnx-nemotron-speech-streaming-en-0.6b-560ms-int8-2026-04-25@78e2b79fcf7271553a74402a76b771b09ea40117a39566a79f52235b23db6358",
@@ -14681,9 +14743,9 @@
       "sha256": "c654032d61ae8b3370914ac8f3c4434961306823b9da808dc6a28bd658fd0fe3"
     },
     {
-      "bytes": 20851,
+      "bytes": 22585,
       "path": "CrossPlatform/supply-chain/inventory-policy.json",
-      "sha256": "1b25de70770a1f35507894c22d305ae60710e4041e4331cda504aa67bf912db9"
+      "sha256": "66d4beaf989ff909d8079f60ee491300a6e392baeeebc6c4ae187b68fa7a9ee3"
     },
     {
       "bytes": 2501,
@@ -16097,10 +16159,10 @@
   "summary": {
     "blocked_control_components": 0,
     "bundled_javascript": 4,
-    "components": 362,
-    "models": 8,
+    "components": 364,
+    "models": 10,
     "native_libraries": 10,
-    "notice_gaps": 32,
+    "notice_gaps": 34,
     "rust_packages": 337,
     "swift_packages": 2
   }

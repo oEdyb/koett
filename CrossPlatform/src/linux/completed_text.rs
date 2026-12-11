@@ -46,23 +46,25 @@ mod tests {
 
     #[test]
     fn snippets_expand_and_missing_files_warn() {
-        let mut settings = Settings::default();
-        settings.snippets = vec![
-            Snippet {
-                phrase: "my sig".into(),
-                match_case: false,
-                expansion: SnippetExpansion::Text {
-                    replacement: "Best, Olle".into(),
+        let settings = Settings {
+            snippets: vec![
+                Snippet {
+                    phrase: "my sig".into(),
+                    match_case: false,
+                    expansion: SnippetExpansion::Text {
+                        replacement: "Best, Olle".into(),
+                    },
                 },
-            },
-            Snippet {
-                phrase: "the brief".into(),
-                match_case: false,
-                expansion: SnippetExpansion::File {
-                    file_path: "/nonexistent/koett-snippet.md".into(),
+                Snippet {
+                    phrase: "the brief".into(),
+                    match_case: false,
+                    expansion: SnippetExpansion::File {
+                        file_path: "/nonexistent/koett-snippet.md".into(),
+                    },
                 },
-            },
-        ];
+            ],
+            ..Settings::default()
+        };
         let (text, warning) =
             completed_text("my sig and the brief", Ok(settings), &Settings::default());
         assert!(text.contains("Best, Olle"), "{text}");

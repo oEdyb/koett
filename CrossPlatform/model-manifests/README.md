@@ -50,3 +50,14 @@ It automatically detects 25 European languages, including English and Swedish;
 there is no manual language prompt. The separate Silero VAD is MIT licensed.
 Archive metadata and independently measured full/per-file digests are recorded
 in `evidence/parakeet-v3-20261030`. Model support is not an accuracy comparison.
+
+The Parakeet v2/v3 GitHub archives were replaced upstream on 2026-11-07.
+The current manifests pin the replacement bytes and SHA-256; the `-legacy`
+manifests retain the old complete file sets. Existing caches are checked against
+either complete set, so an intact older cache does not need another download.
+The archive installer remains unchanged; its manifest format currently accepts
+one archive plus VAD, rather than a Hugging Face repository of individual files.
+Replacement ONNX hashes were cross-checked against immutable Hugging Face
+revisions `84b478d541cdbf0c296a7ab5f1e20a6f8f998114` (v2) and
+`ed5d745623472f97cfc2e6c2916ee248798fc5a8` (v3) in the corresponding
+`csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v*-int8` repositories.

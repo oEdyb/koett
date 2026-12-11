@@ -330,10 +330,7 @@ fn navigation(wide: &mut Vec<gtk::Widget>) -> (Vec<(Page, gtk::ToggleButton)>, g
     (tabs, nav)
 }
 
-fn main_area(
-    history: &HistoryView,
-    said: &gtk::Label,
-) -> (gtk::Box, gtk::Stack, gtk::Box) {
+fn main_area(history: &HistoryView, said: &gtk::Label) -> (gtk::Box, gtk::Stack, gtk::Box) {
     let main = gtk::Box::new(gtk::Orientation::Vertical, 0);
     main.set_hexpand(true);
     let header = gtk::HeaderBar::new();

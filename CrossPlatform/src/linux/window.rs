@@ -7,20 +7,19 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DrawingRequest {
     Status,
     Undo,
     ToggleLock,
 }
-
 pub enum Update {
     Meeting(crate::meeting::MeetingView),
     MeetingFailed(crate::meeting::failure::MeetingFailure),
     MeetingSketch(crate::meeting::SketchScope),
     DrawingCommand(DrawingRequest, Sender<serde_json::Value>, Instant),
     RecordingStatus(Sender<serde_json::Value>),
+    ReloadSettings(Sender<serde_json::Value>),
     MediaCommand(bool, Sender<serde_json::Value>),
     PrepareAsk(Sender<()>),
     Status(String),
@@ -39,7 +38,6 @@ pub enum Update {
     Shortcut(String),
     Levels(crate::audio::AudioLevels),
 }
-
 pub fn run(actions: Sender<TrayAction>, updates: Receiver<Update>, visible: bool) {
     let application = gtk::Application::builder()
         .application_id(super::APP_ID)
@@ -57,7 +55,6 @@ pub fn run(actions: Sender<TrayAction>, updates: Receiver<Update>, visible: bool
     });
     application.run_with_args::<&str>(&[]);
 }
-
 fn build_window(
     application: &gtk::Application,
     actions: Sender<TrayAction>,
@@ -84,21 +81,22 @@ fn build_window(
     ));
     let x11 = std::env::var_os("WAYLAND_DISPLAY").is_none();
     let saved_shortcut = Rc::new(RefCell::new(None::<String>));
+    let settings_saved: Rc<dyn Fn(&Settings)> = Rc::new({
+        let pill_glow = pill_glow.clone();
+        let saved_shortcut = saved_shortcut.clone();
+        move |settings: &Settings| {
+            pill_glow.set(settings.pill_glow);
+            if x11 {
+                saved_shortcut.replace(Some(settings.shortcut.clone()));
+            }
+        }
+    });
     let shell = Shell::new(
         Context {
             window: window.clone(),
             models: models.clone(),
             formatting: formatting.clone(),
-            saved: Rc::new({
-                let pill_glow = pill_glow.clone();
-                let saved_shortcut = saved_shortcut.clone();
-                move |settings| {
-                    pill_glow.set(settings.pill_glow);
-                    if x11 {
-                        saved_shortcut.replace(Some(settings.shortcut.clone()));
-                    }
-                }
-            }),
+            saved: settings_saved.clone(),
         },
         &actions,
     );
@@ -302,7 +300,6 @@ fn build_window(
         }
     });
     window.add_controller(keys);
-
     // A hidden window remains reachable through the launcher, tray and compositor commands.
     let hold = Rc::new(RefCell::new(Some(application.hold())));
     window.connect_close_request({
@@ -321,7 +318,6 @@ fn build_window(
     });
     application.add_action(&quit);
     application.set_accels_for_action("app.quit", &["<Control>q"]);
-
     #[cfg(feature = "ask")]
     let ask = super::ask_view::AskView::new(application, actions.clone());
     let overlay = super::recording_overlay::RecordingOverlay::new(
@@ -372,7 +368,7 @@ fn build_window(
     let mut stopped_at_limit = None::<String>;
     let mut feedback = super::feedback::CaptureFeedback::default();
     let mut audio_levels = None::<crate::audio::AudioLevels>;
-    gtk::glib::timeout_add_local(Duration::from_millis(80), {
+    gtk::glib::timeout_add_local(Duration::from_millis(40), {
         let window = window.clone();
         move || {
             if let Some(shortcut) = saved_shortcut.take() {
@@ -425,6 +421,9 @@ fn build_window(
                     }
                 }
                 match update {
+                    Update::ReloadSettings(reply) => {
+                        let _ = reply.send(super::engine_commands::reload(settings_saved.as_ref()));
+                    }
                     Update::RecordingStatus(reply) => {
                         let _ = reply.send(super::menu_preferences::recording_status());
                     }
@@ -559,6 +558,7 @@ fn build_window(
                         }
                     }
                     Update::Meeting(view) => {
+                        super::engine_watch::meeting(&view);
                         meeting_pill = super::recording_overlay::MeetingPill::from_view(&view);
                         if let Some(overlay) = &overlay {
                             overlay.meeting_view(meeting_pill.as_ref());
@@ -864,6 +864,13 @@ fn build_window(
                     "Save failed · {unsaved_count} unsaved transcript(s) in memory"
                 ));
             }
+            super::engine_watch::update(
+                &state,
+                recording_started,
+                audio_levels.as_ref(),
+                meeting_scope.as_ref(),
+                overlay.as_ref().map(|overlay| overlay.microphone_level()),
+            );
             let recovering = recovery_until.is_some();
             delivery_label.set_text(if media_result {
                 "Media transcript"
@@ -968,7 +975,6 @@ fn build_window(
         application.activate_action("first-run", None);
     }
 }
-
 /// Done stays this long after a successful paste, unless hovered.
 const PILL_MESSAGE_DURATION: Duration = Duration::from_secs(5);
 const DONE_DURATION: Duration = Duration::from_millis(1_750);
@@ -980,7 +986,6 @@ const FADE: Duration = Duration::from_millis(260);
 const HOVER_GRACE: Duration = Duration::from_millis(800);
 /// Not pasted has no timeout; this only keeps the Instant arithmetic finite.
 const UNTIL_ACTED: Duration = Duration::from_secs(60 * 60 * 24 * 365);
-
 // Count interactive windows together: deactivation of History must not clear
 // the paste guard while Settings is active. The layer surface never participates.
 pub(super) fn update_active(window: &gtk::Window) {
@@ -991,7 +996,6 @@ pub(super) fn update_active(window: &gtk::Window) {
     });
     super::output::WINDOW_ACTIVE.store(active, std::sync::atomic::Ordering::Release);
 }
-
 // GTK 4.6's Wayland startup-id property is a no-op. Its supported display
 // API supplies the next focus request; GTK >=4.10 uses the per-window ID.
 // https://gitlab.gnome.org/GNOME/gtk/-/blob/4.6.9/gdk/wayland/gdksurface-wayland.c

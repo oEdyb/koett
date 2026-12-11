@@ -118,12 +118,13 @@ mod tests {
     use std::path::PathBuf;
 
     fn replacing(phrase: &str, replacement: &str) -> Settings {
-        let mut settings = Settings::default();
-        settings.replacements = vec![Replacement {
-            phrase: phrase.into(),
-            replacement: replacement.into(),
-        }];
-        settings
+        Settings {
+            replacements: vec![Replacement {
+                phrase: phrase.into(),
+                replacement: replacement.into(),
+            }],
+            ..Settings::default()
+        }
     }
 
     fn ready(text: &str, raw: Option<&str>) -> PreparedCompletion {

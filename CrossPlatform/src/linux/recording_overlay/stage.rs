@@ -46,6 +46,14 @@ impl Light {
         Self::Issue,
     ];
 
+    /// As the drawn pill calls it.
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::MeetingDrawing => "meeting_drawing",
+            other => other.class().trim_start_matches("koett-light-"),
+        }
+    }
+
     pub(super) fn class(self) -> &'static str {
         match self {
             Self::Calm => "koett-light-calm",

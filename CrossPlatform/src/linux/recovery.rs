@@ -186,6 +186,31 @@ fn capture_target() -> Option<u32> {
 pub(super) fn x11_window(focus: u32) -> Option<u32> {
     (focus > 1).then_some(focus)
 }
+
+pub fn ask_before_quitting(window: &gtk::ApplicationWindow, actions: &Sender<TrayAction>) {
+    let dialog = gtk::MessageDialog::builder().transient_for(window).modal(true).text("Unsaved transcripts remain in memory").secondary_text("Saving failed. Retry Save or Copy Unsaved before quitting. Quit Anyway discards these records.").build();
+    dialog.add_button("Keep open", gtk::ResponseType::Cancel);
+    dialog.add_button("Copy Unsaved", gtk::ResponseType::Other(1));
+    dialog.add_button("Retry Save", gtk::ResponseType::Other(2));
+    dialog.add_button("Quit Anyway", gtk::ResponseType::Other(3));
+    dialog.connect_response({
+        let actions = actions.clone();
+        move |dialog, response| {
+            let action = match response {
+                gtk::ResponseType::Other(1) => Some(TrayAction::Recovery("copy-unsaved".into())),
+                gtk::ResponseType::Other(2) => Some(TrayAction::Recovery("retry-unsaved".into())),
+                gtk::ResponseType::Other(3) => Some(TrayAction::QuitAnyway),
+                _ => None,
+            };
+            if let Some(action) = action {
+                let _ = actions.send(action);
+            }
+            dialog.close();
+        }
+    });
+    dialog.present();
+}
+
 #[cfg(test)]
 mod paste_tests {
     use super::*;
@@ -221,28 +246,4 @@ mod paste_tests {
             "Copied · paste into your target application"
         );
     }
-}
-
-pub fn ask_before_quitting(window: &gtk::ApplicationWindow, actions: &Sender<TrayAction>) {
-    let dialog = gtk::MessageDialog::builder().transient_for(window).modal(true).text("Unsaved transcripts remain in memory").secondary_text("Saving failed. Retry Save or Copy Unsaved before quitting. Quit Anyway discards these records.").build();
-    dialog.add_button("Keep open", gtk::ResponseType::Cancel);
-    dialog.add_button("Copy Unsaved", gtk::ResponseType::Other(1));
-    dialog.add_button("Retry Save", gtk::ResponseType::Other(2));
-    dialog.add_button("Quit Anyway", gtk::ResponseType::Other(3));
-    dialog.connect_response({
-        let actions = actions.clone();
-        move |dialog, response| {
-            let action = match response {
-                gtk::ResponseType::Other(1) => Some(TrayAction::Recovery("copy-unsaved".into())),
-                gtk::ResponseType::Other(2) => Some(TrayAction::Recovery("retry-unsaved".into())),
-                gtk::ResponseType::Other(3) => Some(TrayAction::QuitAnyway),
-                _ => None,
-            };
-            if let Some(action) = action {
-                let _ = actions.send(action);
-            }
-            dialog.close();
-        }
-    });
-    dialog.present();
 }
