@@ -9,7 +9,7 @@ use crate::paint::Grid;
 use crate::palette::pixel;
 use crate::scene::Style;
 use crate::shell::style_name;
-use crate::{State, engine::Ask, icons};
+use crate::{Setup, State, engine::Ask, icons};
 
 const PAD: f32 = 14.0;
 
@@ -61,7 +61,13 @@ pub fn page(s: &State, look: &Look, (w, h): (f32, f32), top: f32) -> El {
         Tab::Drawing => d.drawing(),
         Tab::General => d.general(),
     };
-    col().key(format!("settings:{:?}", s.tab)).w_full().pl(LEFT).pt(PAD).gap(14.0).child(tabs).child(body).child(below_list())
+    let big = rune::TextStyle { size: 28.0 * k, weight: 600.0, ..plain(k) };
+    let head = match s.setup {
+        Setup::Needed => Some(text("Pick a speech model").font(big).color(look.ink)),
+        Setup::Ready => Some(text(format!("Ready. Press {} to talk.", s.shortcut())).font(big).color(look.ink)),
+        _ => None,
+    };
+    col().key(format!("settings:{:?}", s.tab)).w_full().pl(LEFT).pt(PAD).gap(14.0).children(head).child(tabs).child(body).child(below_list())
         .pin(Some(0.0), Some(top), Some(0.0), Some(0.0))
         .scroll(ScrollSpec::default())
         .mask_fade_y(PAD / (h - top).max(PAD), 0.0)
@@ -224,7 +230,9 @@ impl Draw<'_> {
                 (None, false, false) => ask("Download", Ask::DownloadModel(id.into())),
             };
             let words = col().grow(1.0).min_w(0.0)
-                .child(text(name.to_string()).font(rune::TextStyle { weight: 600.0, ..plain(self.k) }).color(self.look.ink))
+                .child(row().gap(8.0).center_y()
+                    .child(text(name.to_string()).font(rune::TextStyle { weight: 600.0, ..plain(self.k) }).color(self.look.ink))
+                    .children((m["recommended"] == true).then(|| text("Recommended").font(LABEL).color(self.look.quiet()))))
                 .child(match m["error"].as_str().filter(|_| !selected) {
                     Some(error) => text(problem(error)).w_full().font(LABEL).color(self.look.hot),
                     None => text(about).font(LABEL).color(self.look.quiet()),

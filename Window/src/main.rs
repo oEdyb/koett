@@ -124,6 +124,8 @@ pub struct State {
     mics: Vec<(String, String)>,
     mic_open: bool,
     models: Vec<Value>,
+    /// No model was there when the window opened: Settings opens on the model list until one is in use.
+    pub setup: Setup,
     seconds: u32,
     clock: f64,
     minute_due: f64,
@@ -192,6 +194,7 @@ impl State {
             mics: Vec::new(),
             mic_open: false,
             models: Vec::new(),
+            setup: Setup::Unknown,
             seconds: 0,
             clock: 0.0,
             minute_due: MINUTE,
@@ -519,10 +522,18 @@ impl State {
             }
             Ask::Models if ok => {
                 self.models = answer["models"].as_array().cloned().unwrap_or_default();
+                self.models.sort_by_key(|m| m["recommended"] != true);
+                let any = self.models.iter().any(|m| m["downloaded"] == true);
+                let in_use = self.models.iter().any(|m| m["selected"] == true && m["downloaded"] == true);
+                self.setup = self.setup.next(any, in_use);
+                if self.setup == Setup::Needed && self.page != Page::Settings {
+                    self.open_page(Page::Settings);
+                    self.tab = Tab::Model;
+                }
                 let downloading = self.models.iter().any(|m| !m["downloading"].is_null());
                 let late = self.clock;
                 self.switching.take_if(|(id, until)| late > *until || self.models.iter().any(|m| m["id"] == id.as_str() && (m["selected"] == true || m["error"].is_string())));
-                self.models_due = (downloading || self.switching.is_some()).then_some(self.clock + MODELS);
+                self.models_due = (downloading || self.switching.is_some() || self.setup == Setup::Needed).then_some(self.clock + MODELS);
             }
             Ask::UseModel(id) if ok => {
                 self.switching = Some((id, self.clock + SWITCH));
@@ -638,8 +649,41 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
 }
 
 /// Follows the database and the app for anything new.
+/// The first time Koett opens there is no speech model yet.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Setup {
+    Unknown,
+    /// No model yet: the model list stays open.
+    Needed,
+    /// A model came into use during this setup.
+    Ready,
+    Done,
+}
+
+impl Setup {
+    fn next(self, any: bool, in_use: bool) -> Setup {
+        match self {
+            Setup::Unknown if !any => Setup::Needed,
+            Setup::Unknown => Setup::Done,
+            Setup::Needed if in_use => Setup::Ready,
+            other => other,
+        }
+    }
+}
+
 fn watch(s: &mut State, wake: Waker) {
     s.engine.listen(wake.clone());
+    s.engine.ask(Ask::Models);
+    let page = std::env::var("KOETT_OPEN").unwrap_or_default();
+    match page.as_str() {
+        "settings" => s.open_page(Page::Settings),
+        "words" => s.open_page(Page::Words),
+        "model" => {
+            s.open_page(Page::Settings);
+            s.tab = Tab::Model;
+        }
+        _ => {}
+    }
     let (tell, changed) = channel();
     s.changed = Some(changed);
     std::thread::spawn(move || {
