@@ -24,19 +24,12 @@ pub fn focused_window() -> Option<u32> {
 }
 
 pub fn deliver(text: &str, target: Option<u32>, shortcut: PasteShortcut) -> Result<(), String> {
-    let mut copy = Command::new("wl-copy")
+    let copy = Command::new("wl-copy")
         .args(["--type", "text/plain;charset=utf-8"])
         .stdin(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Copy failed: {e}"))?;
-    copy.stdin
-        .take()
-        .ok_or("Clipboard input unavailable")?
-        .write_all(text.as_bytes())
-        .map_err(|e| e.to_string())?;
-    if !copy.wait().map_err(|e| e.to_string())?.success() {
-        return Err("Copy failed; recover from History".into());
-    }
+    finish_copy(copy, text)?;
     if !target_unchanged(target) {
         return Err("Copied · paste into your target application".into());
     }
@@ -89,5 +82,43 @@ pub fn target_unchanged(target: Option<u32>) -> bool {
         Some(id) if id == u32::MAX => true,
         Some(id) => focused_window() == Some(id),
         None => false,
+    }
+}
+
+pub(super) fn finish_copy(mut copy: std::process::Child, text: &str) -> Result<(), String> {
+    let write = copy
+        .stdin
+        .take()
+        .ok_or("Clipboard input unavailable".to_string())
+        .and_then(|mut input| input.write_all(text.as_bytes()).map_err(|e| e.to_string()));
+    if write.is_err() {
+        let _ = copy.kill();
+    }
+    let status = copy.wait().map_err(|e| e.to_string())?;
+    write?;
+    if !status.success() {
+        return Err("Copy failed; recover from History".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn broken_clipboard_pipe_reaps_the_helper() {
+        let child = Command::new("/bin/false")
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = child.id() as i32;
+        assert!(finish_copy(child, &"ö".repeat(1_000_000)).is_err());
+        let result = unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
+        assert_eq!(result, -1, "clipboard process was left for us to reap");
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ECHILD)
+        );
     }
 }

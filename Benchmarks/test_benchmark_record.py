@@ -138,6 +138,35 @@ class BenchmarkRecordTests(unittest.TestCase):
         self.assertEqual(result["final_word_expected"], "KILOHERTZ")
         self.assertTrue(result["final_word_match"])
 
+    def test_sparse_trace_cannot_put_visible_text_before_paste(self) -> None:
+        with self.assertRaisesRegex(ValueError, "stable_text_ns.*paste_post_ns"):
+            benchmark_record.score_record(
+                run_record(paste_post_ns=200, stable_text_ns=100), fixture()
+            )
+
+    def test_equivalent_swedish_spelling_keeps_terms_and_word_boundaries(self) -> None:
+        text = "Åsa äter smörgås"
+        result = benchmark_record.score_record(
+            run_record(
+                hypothesis="A\u030asa a\u0308ter smo\u0308rga\u030as",
+                normalizer_revision="koett-words-v2",
+            ),
+            fixture(reference=text, protected_terms=["smörgås"]),
+        )
+        self.assertEqual(result["errors"], 0)
+        self.assertEqual(result["character_errors"], 0)
+        self.assertTrue(result["safety_passed"])
+
+    def test_legacy_scores_remain_separate_from_nfc_scores(self) -> None:
+        item = fixture(reference="ö", protected_terms=[])
+        old = benchmark_record.score_record(run_record(hypothesis="o\u0308"), item)
+        self.assertEqual(old["errors"], 1)
+        new = benchmark_record.score_record(
+            run_record(hypothesis="o\u0308", normalizer_revision="koett-words-v2"), item
+        )
+        with self.assertRaisesRegex(ValueError, "normalizer_revision"):
+            benchmark_record.compare_configurations([old], [new])
+
     def test_visible_latencies_are_derived_from_one_monotonic_trace(self) -> None:
         result = benchmark_record.score_record(
             run_record(

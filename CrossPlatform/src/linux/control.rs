@@ -88,13 +88,34 @@ pub(super) fn startup_token() -> Option<String> {
         .map(|id| id.to_string())
 }
 
-fn read_request(stream: &mut UnixStream) -> Option<Vec<u8>> {
+fn read_frame(
+    stream: &mut UnixStream,
+    limit: usize,
+    timeout: std::time::Duration,
+) -> Result<Vec<u8>, String> {
+    let deadline = std::time::Instant::now() + timeout;
     let mut bytes = Vec::new();
-    Read::by_ref(stream)
-        .take(MAX_REQUEST as u64 + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    (bytes.len() <= MAX_REQUEST).then_some(bytes)
+    let mut buf = [0; 4096];
+    loop {
+        let remaining = deadline
+            .checked_duration_since(std::time::Instant::now())
+            .ok_or("Control read timed out")?;
+        stream
+            .set_read_timeout(Some(remaining))
+            .map_err(|e| e.to_string())?;
+        let n = stream.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Ok(bytes);
+        }
+        if bytes.len() + n > limit {
+            return Err("Control message exceeds the size limit".into());
+        }
+        bytes.extend_from_slice(&buf[..n]);
+    }
+}
+
+fn read_request(stream: &mut UnixStream) -> Option<Vec<u8>> {
+    read_frame(stream, MAX_REQUEST, std::time::Duration::from_millis(200)).ok()
 }
 
 pub fn listen(sender: Sender<TrayAction>, ui: Sender<super::window::Update>) -> Result<(), String> {
@@ -116,7 +137,12 @@ pub fn listen(sender: Sender<TrayAction>, ui: Sender<super::window::Update>) -> 
                 break;
             };
             // Filesystem mode and the private, per-user runtime directory authenticate peers.
-            let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(200)));
+            if stream
+                .set_write_timeout(Some(std::time::Duration::from_millis(200)))
+                .is_err()
+            {
+                continue;
+            }
             let Some(bytes) = read_request(&mut stream) else {
                 continue;
             };
@@ -260,38 +286,30 @@ pub fn listen(sender: Sender<TrayAction>, ui: Sender<super::window::Update>) -> 
 pub fn ask_status() -> Result<String, String> {
     let mut stream = UnixStream::connect(path()?).map_err(|_| "Koett is not running")?;
     stream
-        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
-        .map_err(|_| "Cannot set Ask status deadline")?;
-    stream
         .write_all(b"ask-status")
         .map_err(|_| "Cannot request Ask status")?;
     stream
         .shutdown(std::net::Shutdown::Write)
         .map_err(|_| "Cannot finish Ask status request")?;
-    let mut value = String::new();
-    stream
-        .take(8192)
-        .read_to_string(&mut value)
-        .map_err(|_| "Cannot read Ask status")?;
-    Ok(value)
+    read_response(stream, 8192, 2)
 }
 
 pub fn request(command: &str) -> Result<String, String> {
     let mut stream = UnixStream::connect(path()?).map_err(|e| e.to_string())?;
-    stream
-        .set_read_timeout(Some(std::time::Duration::from_secs(10)))
-        .map_err(|e| e.to_string())?;
     stream
         .write_all(command.as_bytes())
         .map_err(|e| e.to_string())?;
     stream
         .shutdown(std::net::Shutdown::Write)
         .map_err(|e| e.to_string())?;
-    let mut response = String::new();
-    stream
-        .take(65536)
-        .read_to_string(&mut response)
-        .map_err(|e| e.to_string())?;
+    read_response(stream, 65536, 10)
+}
+
+fn read_response(mut stream: UnixStream, limit: usize, seconds: u64) -> Result<String, String> {
+    let bytes = read_frame(&mut stream, limit, std::time::Duration::from_secs(seconds))?;
+    let response = String::from_utf8(bytes).map_err(|e| e.to_string())?;
+    serde_json::from_str::<serde_json::Value>(&response)
+        .map_err(|e| format!("Invalid control reply: {e}"))?;
     Ok(response)
 }
 
@@ -328,6 +346,40 @@ mod tests {
             serde_json::from_slice::<ActivationRequest>(br#"{"command":"start","token":"token"}"#)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn replies_must_be_complete_json_within_the_byte_limit() {
+        for (payload, valid) in [
+            ("{}", true),
+            (r#"{"ö":1}"#, true),
+            ("{}       ", false),
+            (r#"{"key":1}"#, false),
+            ("", false),
+            (r#"{"a":"#, false),
+        ] {
+            let (reader, mut writer) = UnixStream::pair().unwrap();
+            writer.write_all(payload.as_bytes()).unwrap();
+            drop(writer);
+            assert_eq!(read_response(reader, 8, 1).is_ok(), valid, "{payload}");
+        }
+    }
+
+    #[test]
+    fn slowly_fragmented_command_cannot_occupy_the_listener_indefinitely() {
+        use std::time::Duration;
+        let (mut reader, mut writer) = UnixStream::pair().unwrap();
+        let write = std::thread::spawn(move || {
+            for part in [b"st".as_slice(), b"ar", b"t"] {
+                if writer.write_all(part).is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(90));
+            }
+        });
+        let result = read_request(&mut reader);
+        write.join().unwrap();
+        assert!(result.is_none());
     }
 
     #[test]

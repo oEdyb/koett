@@ -1,5 +1,4 @@
 use crate::{history::recovery, paths};
-use std::io::Write;
 use std::process::{Command, Stdio};
 
 pub fn operation(command: &str) -> Result<serde_json::Value, String> {
@@ -23,20 +22,12 @@ pub fn operation(command: &str) -> Result<serde_json::Value, String> {
                     } else {
                         ("xclip", &["-selection", "clipboard"])
                     };
-                let mut child = Command::new(program)
+                let child = Command::new(program)
                     .args(args)
                     .stdin(Stdio::piped())
                     .spawn()
                     .map_err(|e| e.to_string())?;
-                child
-                    .stdin
-                    .take()
-                    .ok_or("Clipboard input unavailable")?
-                    .write_all(text.as_bytes())
-                    .map_err(|e| e.to_string())?;
-                if !child.wait().map_err(|e| e.to_string())?.success() {
-                    return Err("Clipboard write failed".into());
-                }
+                super::output::finish_copy(child, &text)?;
             }
             if command == "paste-last" {
                 return Err("Copied · paste into your target application".into());

@@ -285,11 +285,8 @@ fn overlapping_word_counts(existing: &[&str], next: &[&str]) -> Option<(usize, u
         .collect::<Vec<_>>();
     let mut best = None;
     for existing_count in 2..=existing.len() {
-        for next_count in 2..=next.len() {
-            let distance = word_distance(
-                &existing[existing.len() - existing_count..],
-                &next[..next_count],
-            );
+        let distances = prefix_distances(&existing[existing.len() - existing_count..], &next);
+        for (next_count, &distance) in distances.iter().enumerate().skip(2) {
             let compared = existing_count.max(next_count);
             if distance * 3 > compared {
                 continue;
@@ -354,26 +351,33 @@ fn shortest_common_words(left: &[&str], right: &[&str]) -> Vec<String> {
     merged
 }
 
-fn word_distance(left: &[String], right: &[String]) -> usize {
+fn prefix_distances(left: &[String], right: &[String]) -> Vec<usize> {
     let mut previous = (0..=right.len()).collect::<Vec<_>>();
+    let mut current = vec![0; right.len() + 1];
     for (left_index, left_word) in left.iter().enumerate() {
-        let mut current = vec![left_index + 1; right.len() + 1];
+        current[0] = left_index + 1;
         for (right_index, right_word) in right.iter().enumerate() {
             let substitution = previous[right_index] + usize::from(left_word != right_word);
             let insertion = current[right_index] + 1;
             let deletion = previous[right_index + 1] + 1;
             current[right_index + 1] = substitution.min(insertion).min(deletion);
         }
-        previous = current;
+        std::mem::swap(&mut previous, &mut current);
     }
-    previous[right.len()]
+    previous
 }
 
 fn normalize_word(word: &str) -> String {
-    word.chars()
-        .filter(|character| character.is_alphanumeric() || *character == '\'')
+    let normalized: String = word
+        .chars()
+        .filter(|&c| c.is_alphanumeric() || matches!(c, '\'' | '\u{0300}'..='\u{036f}'))
         .flat_map(char::to_lowercase)
-        .collect()
+        .collect();
+    if normalized.is_empty() {
+        word.to_owned()
+    } else {
+        normalized
+    }
 }
 
 fn required_file(directory: &Path, name: &str) -> Result<PathBuf, String> {
@@ -468,6 +472,19 @@ mod tests {
         merge_overlapping_text(&mut text, "alpha beta important gamma new");
 
         assert_eq!(text, "alpha beta important gamma new");
+    }
+
+    #[test]
+    fn overlap_keeps_distinct_symbols_and_swedish_words() {
+        let mut text = "Åsa räknar + =".to_string();
+        merge_overlapping_text(&mut text, "€ % ökar");
+        assert_eq!(text, "Åsa räknar + = € % ökar");
+        let mut text = "a\u{30a} a\u{308}".to_string();
+        merge_overlapping_text(&mut text, "a a ö");
+        assert_eq!(text, "a\u{30a} a\u{308} a a ö");
+        let mut text = "Nu är det vår".to_string();
+        merge_overlapping_text(&mut text, "DET VÅR, ÄNTLIGEN!");
+        assert_eq!(text, "Nu är det vår ÄNTLIGEN!");
     }
 
     #[test]

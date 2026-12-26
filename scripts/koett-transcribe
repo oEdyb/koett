@@ -4,13 +4,13 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
 import time
+from pathlib import Path
 from urllib.parse import urlsplit
 
 REPO = Path(__file__).resolve().parent.parent
@@ -26,13 +26,13 @@ def run(args, timeout=1800):
                                    stdin=subprocess.DEVNULL, start_new_session=True)
         try:
             code = process.wait(timeout=timeout)
-        except BaseException:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            process.wait()
-            raise
+        finally:
+            if process.returncode != 0:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait()
         if code:
             log.seek(0, 2)
             log.seek(max(0, log.tell() - 3000))
@@ -50,8 +50,12 @@ def require(name):
 def source_identity(source):
     parts = urlsplit(source)
     if parts.scheme in ('http', 'https') and parts.hostname:
-        if parts.username or parts.password:
+        if any(ord(c) < 32 or ord(c) == 127 for c in source) or any(c.isspace() for c in parts.netloc):
+            raise ValueError('Invalid video URL.')
+        if parts.username is not None or parts.password is not None:
             raise ValueError('URLs with embedded credentials are not supported.')
+        if parts.port == 0:
+            raise ValueError('Invalid video URL port.')
         return source, True
     path = Path(source).expanduser()
     if not path.is_file():
@@ -63,7 +67,7 @@ def cache_path(source, model, remote):
     identity = [1, source, model, 'FluidAudio-0.15.6']
     if not remote:
         stat = Path(source).stat()
-        identity += [stat.st_size, stat.st_mtime_ns]
+        identity += [stat.st_size, stat.st_mtime_ns, stat.st_dev, stat.st_ino, stat.st_ctime_ns]
     key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
     return CACHE / f'{key}.json'
 
@@ -80,19 +84,101 @@ def download_args(url, folder, ffmpeg):
             str(folder / 'metadata.json'), '--', url]
 
 
+def valid_timing(duration, *timings):
+    return (type(duration) in (int, float) and 0 < duration <= MAX_SECONDS
+            and all(type(t) in (int, float) and 0 <= t <= sys.float_info.max for t in timings))
+
+
+def check_text(value):
+    try:
+        value.encode('utf-8')
+    except (AttributeError, UnicodeEncodeError) as error:
+        raise ValueError('Expected UTF-8 text in transcription data.') from error
+
+
+def check_metadata(title, source_id):
+    check_text(title)
+    if source_id is not None:
+        check_text(source_id)
+
+
+def read_cache(path, source, model):
+    try:
+        result = json.loads(path.read_text(encoding='utf-8'))
+        if result['source'] != source or result['model'] != f'Parakeet {model}':
+            return None
+        check_text(result['text'])
+        if result.keys() == {'source', 'model', 'text'}:
+            return result
+        check_metadata(result['title'], result['source_id'])
+        if (type(result['schema_version']) is not int or result['schema_version'] != 1
+                or result['engine'] != 'FluidAudio 0.15.6'
+                or result['transcript_status'] != 'raw_asr_unverified'
+                or result['cached'] is not False
+                or not valid_timing(result['duration_seconds'], result['asr_seconds'], result['elapsed_seconds'])):
+            return None
+        if result.keys() - {'schema_version', 'source', 'source_id', 'title', 'text', 'model',
+                            'engine', 'transcript_status', 'duration_seconds', 'asr_seconds',
+                            'cached', 'elapsed_seconds'}:
+            return None
+        return result
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return None
+
+
+def write_cache(path, result):
+    staging = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as handle:
+                staging = Path(handle.name)
+                json.dump(result, handle, ensure_ascii=False, allow_nan=False)
+            staging.replace(path)
+        finally:
+            if staging is not None:
+                staging.unlink(missing_ok=True)
+    except OSError as error:
+        print(f'Warning: transcript succeeded but cache write failed: {error}', file=sys.stderr)
+
+
+def check_probe(info):
+    if not isinstance(info, dict) or not isinstance(info.get('streams'), list) or not info['streams']:
+        raise ValueError('Invalid media probe result.')
+    if not any(isinstance(s, dict) and s.get('codec_type') == 'audio' for s in info['streams']):
+        raise ValueError('This media has no audio stream.')
+    try:
+        raw = info['format']['duration']
+        if isinstance(raw, bool):
+            raise TypeError('Expected a numeric duration.')
+        duration = float(raw)
+    except (KeyError, TypeError, ValueError, OverflowError) as error:
+        raise ValueError('Invalid media duration.') from error
+    if not 0 < duration <= MAX_SECONDS:
+        raise ValueError('Media duration must be known and between 0 and 10800 seconds.')
+
+
+def read_record(output):
+    records = json.loads(output.read_text(encoding='utf-8'))
+    if not isinstance(records, list) or len(records) != 1:
+        raise ValueError('Expected exactly one transcription result.')
+    record = records[0]
+    if (not isinstance(record, dict)
+            or not valid_timing(record.get('audioSeconds'), record.get('engineMilliseconds'))):
+        raise ValueError('Invalid transcription result.')
+    check_text(record.get('text'))
+    return record
+
+
 def transcribe(source, model, refresh=False, no_cache=False):
     started = time.monotonic()
     source, remote = source_identity(source)
-    cached = cache_path(source, model, remote)
-    if not no_cache and not refresh:
-        try:
-            result = json.loads(cached.read_text())
-            if result['source'] == source and result['model'] == f'Parakeet {model}' and isinstance(result['text'], str):
-                result['cached'] = True
-                result['elapsed_seconds'] = round(time.monotonic() - started, 3)
-                return result
-        except (OSError, ValueError, KeyError, TypeError):
-            pass
+    if not no_cache:
+        cached = cache_path(source, model, remote)
+        if not refresh and (result := read_cache(cached, source, model)) is not None:
+            result['cached'] = True
+            result['elapsed_seconds'] = round(time.monotonic() - started, 3)
+            return result
     ffmpeg = require('ffmpeg')
     ffprobe = require('ffprobe')
     binary = REPO / '.build/release/parakeet-baseline'
@@ -109,24 +195,23 @@ def transcribe(source, model, refresh=False, no_cache=False):
             if len(files) != 1 or not (folder / 'metadata.json').is_file():
                 raise RuntimeError('No single video downloaded. It may be live, over 3 hours/2 GiB, unavailable, or require login. Supply a video permalink or a local file.')
             media = files[0]
-            metadata = json.loads((folder / 'metadata.json').read_text())
+            metadata = json.loads((folder / 'metadata.json').read_text(encoding='utf-8'))
+            if not isinstance(metadata, dict):
+                raise ValueError('Invalid downloader metadata.')
+            title = metadata.get('title')
+            check_metadata(media.name if title is None else title, metadata.get('id'))
         # Probe actual downloaded media, including sources with missing duration metadata.
         probe = subprocess.run([ffprobe, '-v', 'error', '-show_entries',
                                 'format=duration:stream=codec_type', '-of', 'json', str(media)],
                                capture_output=True, text=True, timeout=30, check=True)
-        info = json.loads(probe.stdout)
-        if not any(s.get('codec_type') == 'audio' for s in info.get('streams', [])):
-            raise ValueError('This media has no audio stream.')
-        duration = float(info.get('format', {}).get('duration', 'nan'))
-        if not 0 < duration <= MAX_SECONDS:
-            raise ValueError('Media duration must be known and between 0 and 10800 seconds.')
+        check_probe(json.loads(probe.stdout))
         audio = folder / 'audio.wav'
-        run([ffmpeg, '-v', 'error', '-nostdin', '-i', media, '-map', '0:a:0',
-             '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_f32le', audio])
+        run([ffmpeg, '-v', 'error', '-nostdin', '-xerror', '-abort_on', 'empty_output',
+             '-i', media, '-map', '0:a:0', '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_f32le', audio])
         print(f'Transcribing locally with Parakeet {model}…', file=sys.stderr)
         output = folder / 'result.json'
         run([binary, '--model-version', model, '--results-json', output, audio])
-        record, = json.loads(output.read_text())
+        record = read_record(output)
         result = {'schema_version': 1, 'source': source,
                   'title': metadata.get('title') or media.name,
                   'source_id': metadata.get('id'),
@@ -137,17 +222,7 @@ def transcribe(source, model, refresh=False, no_cache=False):
                   'text': record['text'], 'cached': False,
                   'elapsed_seconds': round(time.monotonic() - started, 3)}
     if not no_cache:
-        try:
-            CACHE.mkdir(parents=True, exist_ok=True, mode=0o700)
-            with tempfile.NamedTemporaryFile(mode='w', dir=CACHE, delete=False) as handle:
-                staging = Path(handle.name)
-                json.dump(result, handle, ensure_ascii=False)
-            try:
-                staging.replace(cached)
-            finally:
-                staging.unlink(missing_ok=True)
-        except OSError as error:
-            print(f'Warning: transcript succeeded but cache write failed: {error}', file=sys.stderr)
+        write_cache(cached, result)
     return result
 
 

@@ -413,7 +413,7 @@ def base_record(
         "formatter": "none",
         "formatter_revision": "none",
         "formatting_profile": "none",
-        "normalizer_revision": "koett-words-v1",
+        "normalizer_revision": benchmark_record.NORMALIZER_REVISION,
         **identity,
         "target": "engine-batch",
         "fixture_id": fixture.fixture_id,

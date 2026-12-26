@@ -26,18 +26,16 @@ from benchmark_schema import (
     TRACE_FIELDS,
 )
 
+NORMALIZER_REVISION = "koett-words-v2"
 
-def normalize_words(text: str) -> list[str]:
+
+def normalize_words(text: str, revision: str = NORMALIZER_REVISION) -> list[str]:
+    if revision == NORMALIZER_REVISION:
+        text = unicodedata.normalize("NFC", text)
+    elif revision != "koett-words-v1":
+        raise ValueError("unsupported normalizer_revision")
     text = text.upper().replace("’", "'")
-    normalized = []
-    for character in text:
-        if character == "'" or character.isalnum() or character.isspace():
-            normalized.append(character)
-        elif unicodedata.category(character).startswith("P"):
-            normalized.append(" ")
-        else:
-            normalized.append(" ")
-    return "".join(normalized).split()
+    return "".join(c if c == "'" or c.isalnum() else " " for c in text).split()
 
 
 def alignment(reference: list[str], hypothesis: list[str]) -> dict[str, int]:
@@ -145,8 +143,9 @@ def score_record(record: dict[str, Any], fixture: dict[str, Any]) -> dict[str, A
 
     reference = str(fixture["reference"])
     hypothesis = str(record["hypothesis"])
-    reference_tokens = normalize_words(reference)
-    hypothesis_tokens = normalize_words(hypothesis)
+    revision = record["normalizer_revision"]
+    reference_tokens = normalize_words(reference, revision)
+    hypothesis_tokens = normalize_words(hypothesis, revision)
     errors = alignment(reference_tokens, hypothesis_tokens)
     reference_characters = list(" ".join(reference_tokens))
     hypothesis_characters = list(" ".join(hypothesis_tokens))
@@ -155,7 +154,7 @@ def score_record(record: dict[str, Any], fixture: dict[str, Any]) -> dict[str, A
     protected_missing = [
         term
         for term in protected_terms
-        if not _contains_words(hypothesis_tokens, normalize_words(term))
+        if not _contains_words(hypothesis_tokens, normalize_words(term, revision))
     ]
     first_expected = reference_tokens[0] if reference_tokens else ""
     first_actual = hypothesis_tokens[0] if hypothesis_tokens else ""
@@ -322,8 +321,6 @@ def _validate_input_record(record: dict[str, Any]) -> None:
         raise ValueError("a raw_asr run must use the none formatting identity")
     if record["stage"] == "formatting" and "none" in formatting_identity:
         raise ValueError("a formatting run requires its full formatting identity")
-    if record["normalizer_revision"] != "koett-words-v1":
-        raise ValueError("normalizer_revision must be koett-words-v1")
     if not isinstance(record["success"], bool):
         raise ValueError("success must be a boolean")
     if record.get("failure_stage") is not None and not isinstance(
@@ -469,11 +466,16 @@ def _validate_trace_causality(record: dict[str, Any]) -> None:
         ("model_final_result_ns", "stable_text_ns"),
         ("last_audio_callback_ns", "stable_text_ns"),
     )
+    latest = {field: field for field in TRACE_FIELDS if record[field] is not None}
     for start_field, end_field in causal_edges:
-        start = record[start_field]
-        end = record[end_field]
-        if start is not None and end is not None and end < start:
-            raise ValueError(f"{end_field} is before {start_field}")
+        if start_field not in latest:
+            continue
+        predecessor = latest[start_field]
+        if record[end_field] is not None:
+            if record[end_field] < record[predecessor]:
+                raise ValueError(f"{end_field} is before {predecessor}")
+        elif end_field not in latest or record[predecessor] > record[latest[end_field]]:
+            latest[end_field] = predecessor
 
 
 def _elapsed_ms(

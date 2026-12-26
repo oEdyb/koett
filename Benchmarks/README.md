@@ -46,7 +46,10 @@ batch time across files or record model-reload time as warm inference latency.
 The scorer reports substitutions, deletions, insertions, normalized WER and CER,
 protected-term misses, first-word retention, final-word retention, expected
 silence, and failures. A protected term can contain more than one word. Terms
-use the same deterministic `koett-words-v1` normalization as WER. Aggregate WER
+use the same normalization as WER. New Swedish runs and the WER CLI use
+`koett-words-v2`, which applies Unicode NFC before splitting words. Historical
+`koett-words-v1` runs retain their original scoring. Comparisons require
+matching normalizer revisions. Aggregate WER
 is total edits divided by total reference words. It is not the mean of per-file
 WER. Latency summaries use linear p50, p95, and p99 interpolation. They include
 missing counts, reject impossible causal order, and reject an explicit duration
