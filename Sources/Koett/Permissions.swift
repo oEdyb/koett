@@ -156,11 +156,17 @@ final class PermissionCenter {
         return row
     }
 
-    func perform(_ action: PermissionRow.Action, for kind: PermissionKind) {
+    func perform(
+        _ action: PermissionRow.Action,
+        for kind: PermissionKind,
+        onPromptFinished: (@MainActor @Sendable () -> Void)? = nil
+    ) {
         defaults.set(true, forKey: kind.askedDefaultsKey)
         switch (action, kind) {
         case (.allow, .microphone):
-            AVCaptureDevice.requestAccess(for: .audio) { _ in }
+            AVCaptureDevice.requestAccess(for: .audio) { _ in
+                Task { @MainActor in onPromptFinished?() }
+            }
         case (.allow, .accessibility):
             let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
             _ = AXIsProcessTrustedWithOptions(options)

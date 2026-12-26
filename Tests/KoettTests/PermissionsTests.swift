@@ -56,6 +56,70 @@ final class PermissionsTests: XCTestCase {
         XCTAssertFalse(center.asked(.accessibility))
     }
 
+    func testRefreshReportsOnlyNewlyGrantedPermissions() {
+        var granted: Set<PermissionKind> = [.microphone]
+        let center = PermissionCenter(granted: { granted.contains($0) })
+        let model = PermissionsModel(center: center)
+        XCTAssertFalse(model.refresh())
+        granted.insert(.accessibility)
+        XCTAssertTrue(model.refresh())
+        XCTAssertFalse(model.refresh())
+        granted.remove(.accessibility)
+        XCTAssertFalse(model.refresh())
+    }
+
+    func testOnboardingReopensOnceAfterPermissionsRelaunch() throws {
+        let name = "koett-onboarding-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        addTeardownBlock { UserDefaults(suiteName: name)?.removePersistentDomain(forName: name) }
+
+        XCTAssertTrue(PermissionOnboarding.shouldShowOnLaunch(
+            defaults: defaults,
+            allGranted: false,
+            requiredGranted: true
+        ))
+        XCTAssertFalse(PermissionOnboarding.shouldShowOnLaunch(
+            defaults: defaults,
+            allGranted: false,
+            requiredGranted: true
+        ))
+
+        defaults.set(true, forKey: PermissionOnboarding.reopenAfterRelaunchKey)
+        XCTAssertTrue(PermissionOnboarding.shouldShowOnLaunch(
+            defaults: defaults,
+            allGranted: true,
+            requiredGranted: true
+        ))
+        XCTAssertFalse(PermissionOnboarding.shouldShowOnLaunch(
+            defaults: defaults,
+            allGranted: true,
+            requiredGranted: true
+        ))
+    }
+
+    func testTerminationMarksReopenOnlyWhenWaitingForScreenRecording() {
+        XCTAssertTrue(PermissionOnboarding.shouldReopenAfterTermination(
+            windowVisible: true,
+            screenRecordingAsked: true,
+            screenRecordingGranted: false
+        ))
+        XCTAssertFalse(PermissionOnboarding.shouldReopenAfterTermination(
+            windowVisible: false,
+            screenRecordingAsked: true,
+            screenRecordingGranted: false
+        ))
+        XCTAssertFalse(PermissionOnboarding.shouldReopenAfterTermination(
+            windowVisible: true,
+            screenRecordingAsked: false,
+            screenRecordingGranted: false
+        ))
+        XCTAssertFalse(PermissionOnboarding.shouldReopenAfterTermination(
+            windowVisible: true,
+            screenRecordingAsked: true,
+            screenRecordingGranted: true
+        ))
+    }
+
     /// Writes the window in each state when KOETT_PERMISSIONS_SNAPSHOT_DIR is set.
     func testRenderPermissionStates() throws {
         guard let directory = ProcessInfo.processInfo.environment["KOETT_PERMISSIONS_SNAPSHOT_DIR"] else {
