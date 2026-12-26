@@ -225,9 +225,15 @@ private final class KoettDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        controller.notePermissionsBeforeTermination()
         controller.meeting.shutdown()
         controller.controlServer?.stop()
         controller.stopS1Mini()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        controller.handleReopen()
+        return false
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

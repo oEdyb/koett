@@ -8,22 +8,35 @@ final class PermissionsModel: ObservableObject {
     @Published private(set) var isChecking = false
     let center: PermissionCenter
     var onRelaunch: () -> Void = {}
+    var onReturnToFront: () -> Void = {}
+    var onOpenedExternalPrompt: () -> Void = {}
 
     init(center: PermissionCenter) {
         self.center = center
         refresh()
     }
 
-    func refresh() {
+    @discardableResult
+    func refresh() -> Bool {
+        let previous = rows
         let next = PermissionKind.allCases.map(center.row)
+        let newlyGranted = zip(previous, next).contains { !$0.allowed && $1.allowed }
         if next != rows { rows = next }
+        return newlyGranted
     }
 
     func perform(_ action: PermissionRow.Action, for kind: PermissionKind) {
         if action == .check {
             Task { await checkCapabilities([kind]) }
         } else {
-            center.perform(action, for: kind)
+            if action == .openSettings || (action == .allow && kind != .microphone) {
+                onOpenedExternalPrompt()
+            }
+            center.perform(action, for: kind) { [weak self] in
+                guard let self else { return }
+                self.refresh()
+                self.onReturnToFront()
+            }
             refresh()
         }
     }
@@ -45,6 +58,8 @@ final class PermissionsWindowController: NSObject, NSWindowDelegate {
     let model: PermissionsModel
     private let window: NSWindow
     private var timer: Timer?
+    private var openedSystemSettings = false
+    private var settingsTerminationObserver: NSObjectProtocol?
 
     init(model: PermissionsModel) {
         self.model = model
@@ -65,6 +80,8 @@ final class PermissionsWindowController: NSObject, NSWindowDelegate {
         window.setContentSize(content.fittingSize)
         window.delegate = self
         window.center()
+        model.onReturnToFront = { [weak self] in self?.bringToFrontIfVisible() }
+        model.onOpenedExternalPrompt = { [weak self] in self?.openedSystemSettings = true }
     }
 
     var isVisible: Bool { window.isVisible }
@@ -74,23 +91,56 @@ final class PermissionsWindowController: NSObject, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
         startTimer()
+        observeSystemSettingsTermination()
+    }
+
+    func bringToFrontIfVisible() {
+        guard window.isVisible else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
     }
 
     func windowWillClose(_ notification: Notification) {
         timer?.invalidate()
         timer = nil
+        openedSystemSettings = false
+        if let settingsTerminationObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(settingsTerminationObserver)
+            self.settingsTerminationObserver = nil
+        }
     }
 
     private func startTimer() {
         guard timer == nil else { return }
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let model = self?.model else { return }
-                model.refresh()
+                guard let self else { return }
+                if self.model.refresh() {
+                    self.openedSystemSettings = false
+                    self.bringToFrontIfVisible()
+                }
             }
         }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
+    }
+
+    private func observeSystemSettingsTermination() {
+        guard settingsTerminationObserver == nil else { return }
+        settingsTerminationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didTerminateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            guard app?.bundleIdentifier == "com.apple.systempreferences" else { return }
+            MainActor.assumeIsolated {
+                guard let self, self.openedSystemSettings else { return }
+                self.openedSystemSettings = false
+                self.model.refresh()
+                self.bringToFrontIfVisible()
+            }
+        }
     }
 }
 
@@ -103,6 +153,9 @@ struct PermissionsView: View {
             ForEach(model.rows, id: \.kind) { row in
                 PermissionRowView(row: row, perform: { model.perform($0, for: row.kind) }, relaunch: model.onRelaunch)
             }
+            Text("Koett runs from the menu bar icon.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
             HStack {
                 Button(model.isChecking ? "Checking…" : "Check Permissions") {
                     Task { await model.checkCapabilities() }
