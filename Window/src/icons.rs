@@ -23,6 +23,7 @@ icons! {
     FIX = r#"<path d="m14.5 5.5 4 4L8 20H4v-4z"/>"#;
     DELETE = r#"<path d="M5 7h14M10 7V5h4v2M7 7l1 13h8l1-13"/>"#;
     FIND = r#"<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/>"#;
+    FEEDBACK = r#"<path d="M5 5.5h14a1.5 1.5 0 0 1 1.5 1.5v9a1.5 1.5 0 0 1-1.5 1.5h-7l-4.5 3.5v-3.5H5A1.5 1.5 0 0 1 3.5 16V7A1.5 1.5 0 0 1 5 5.5z"/>"#;
     FILE = r#"<path d="M12 15V4m0 0L8 8m4-4 4 4M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3"/>"#;
 }
 

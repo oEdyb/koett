@@ -1,6 +1,5 @@
 //! Koett's window.
 
-mod daycard;
 mod days;
 mod engine;
 mod files;
@@ -16,6 +15,7 @@ mod scene;
 mod settings;
 mod shell;
 mod spelling;
+mod swell;
 mod terrain;
 mod topics;
 mod transcribed;
@@ -76,6 +76,8 @@ pub struct Note {
 pub struct Prefs {
     style: Style,
     pill: Style,
+    /// How the full pill draws the sound.
+    wave: pill::Wave,
     light_days: bool,
 }
 
@@ -83,7 +85,7 @@ impl Prefs {
     fn load() -> Self {
         let all = files::load(files::WINDOW).unwrap_or_default();
         let style = shell::saved_style(&all, "look");
-        Prefs { style, pill: shell::saved_style(&all, "pill"), light_days: all.get("light_days").and_then(Value::as_bool).unwrap_or(true) }
+        Prefs { style, pill: shell::saved_style(&all, "pill"), wave: pill::Wave::saved(&all), light_days: all.get("light_days").and_then(Value::as_bool).unwrap_or(true) }
     }
 }
 
@@ -98,7 +100,8 @@ pub struct State {
     open: Option<String>,
     finding: bool,
     query: TextEdit,
-    copied: bool,
+    /// The sentence just copied, until its tick goes away.
+    copied: Option<String>,
     copied_until: f64,
     note: Option<Note>,
     panel: Option<Panel>,
@@ -111,7 +114,7 @@ pub struct State {
     days: Vec<Day>,
     days_at: Rc<Cell<usize>>,
     top_day: usize,
-    cards: days::Cards,
+    cards: Rc<days::Cards>,
     topics: Topics,
     noise: Noise2,
     words: Vec<Word>,
@@ -168,7 +171,7 @@ impl State {
             open: None,
             finding: false,
             query: TextEdit::new(""),
-            copied: false,
+            copied: None,
             copied_until: 0.0,
             note: None,
             panel: None,
@@ -181,7 +184,7 @@ impl State {
             days: Vec::new(),
             days_at: Rc::default(),
             top_day: 0,
-            cards: days::Cards::default(),
+            cards: Rc::default(),
             topics: Topics::default(),
             noise: Noise2::new(),
             words: Vec::new(),
@@ -232,6 +235,7 @@ impl State {
             Page::Days => {
                 self.load_days();
                 self.days_at.set(0);
+                self.cards.scrolled(0.0);
                 self.top_day = 0;
             }
             Page::Words | Page::Settings => {
@@ -301,15 +305,10 @@ impl State {
         }
     }
 
-    fn target(&self) -> Option<String> {
-        self.scene.borrow().target().map(str::to_string)
-    }
-
-    fn copy(&mut self, tx: &mut Tx) {
-        let Some(id) = self.target() else { return };
+    fn copy(&mut self, id: &str, tx: &mut Tx) {
         if let Some(row) = self.shown.iter().find(|r| r.id == id) {
             tx.copy(row.text.clone());
-            self.copied = true;
+            self.copied = Some(id.to_string());
             self.copied_until = self.clock + 1.3;
             tx.wake_after(Duration::from_millis(1300));
         }
@@ -320,10 +319,9 @@ impl State {
         self.note = Some(Note { text, deleted: None, until: self.clock + UNDO });
     }
 
-    fn delete(&mut self, tx: &mut Tx) {
-        let Some(id) = self.target() else { return };
+    fn delete(&mut self, id: &str, tx: &mut Tx) {
         self.finish_delete();
-        self.note = Some(Note { text: "Deleted".into(), deleted: Some(id), until: self.clock + UNDO });
+        self.note = Some(Note { text: "Deleted".into(), deleted: Some(id.to_string()), until: self.clock + UNDO });
         self.search();
         tx.wake_after(Duration::from_secs_f64(UNDO));
     }
@@ -342,9 +340,8 @@ impl State {
         }
     }
 
-    fn begin_fix(&mut self, tx: &mut Tx) {
-        let Some(id) = self.target() else { return };
-        self.fix_id = id;
+    fn begin_fix(&mut self, id: &str, tx: &mut Tx) {
+        self.fix_id = id.to_string();
         self.fix_heard.clear();
         self.fix_said.clear();
         (self.fix_sure, self.fix_problem) = (false, None);
@@ -452,6 +449,17 @@ impl State {
         }
     }
 
+    /// The pill reads this too the next time it comes up.
+    fn set_wave(&mut self, wave: pill::Wave) {
+        self.prefs.wave = wave;
+        let saved = files::edit(files::WINDOW, |all| {
+            all.insert(pill::Wave::KEY.into(), wave.id().into());
+        });
+        if let Err(e) = saved {
+            self.say(e);
+        }
+    }
+
     fn save_word(&mut self, tx: &mut Tx) {
         let (term, heard) = (self.word_term.text.clone(), self.word_heard.text.clone());
         if term.trim().is_empty() {
@@ -477,12 +485,11 @@ impl State {
         self.word_heard.clear();
     }
 
-    fn remove_word(&mut self) {
-        let Some(term) = self.target() else { return };
-        if self.editing.as_deref() == Some(term.as_str()) {
+    fn remove_word(&mut self, term: &str) {
+        if self.editing.as_deref() == Some(term) {
             self.stop_editing();
         }
-        self.save_settings(|all| words::remove(all, &term));
+        self.save_settings(|all| words::remove(all, term));
     }
 
     fn hear(&mut self, news: News, tx: &mut Tx) -> bool {
@@ -624,8 +631,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         s.models_due = None;
         s.engine.ask(Ask::Models);
     }
-    if s.copied && t >= s.copied_until {
-        s.copied = false;
+    if s.copied.is_some() && t >= s.copied_until {
+        s.copied = None;
         rebuild = true;
     }
     if s.note.as_ref().is_some_and(|n| t >= n.until) {
@@ -638,6 +645,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     }
     let mut scene = s.scene.borrow_mut();
     let moving = scene.tick(t);
+    if s.page == Page::Days {
+        s.cards.follow(scene.swell());
+    }
     let mut wait = match (moving, scene.weather.moving()) {
         (true, _) => Duration::ZERO,
         (_, true) => Duration::from_millis(42),

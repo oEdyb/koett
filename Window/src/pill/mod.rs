@@ -33,6 +33,7 @@ use crate::scene::Style;
 use crate::shell::saved_style;
 use crate::terrain::Noise2;
 use art::{Art, Show, Voice};
+pub use art::Wave;
 use carry::{Carry, Ghost};
 pub use face::HEIGHT;
 use face::{Face, SMALL, WIDTH, body};
@@ -226,6 +227,7 @@ impl Pill {
     fn refresh(&mut self) {
         let chosen = files::load(files::WINDOW).unwrap_or_default();
         self.face.style = saved_style(&chosen, "pill");
+        self.art.borrow_mut().wave = Wave::saved(&chosen);
         self.wordy = chosen.get("pill_words").and_then(|v| v.as_bool()).unwrap_or(true);
         let sky = chosen.get("pill_sky").and_then(|v| v.as_bool()).unwrap_or(true) || self.demo.is_some();
         self.face.sky = sky.then(|| self.words.looks.clone());
@@ -530,10 +532,11 @@ fn talk(count: usize) -> Vec<f32> {
     (0..count).map(|i| crate::terrain::sample(&shape, 20.0 + i as f32 / count as f32 * 58.0) * 0.9).collect()
 }
 
-/// The pill's picture in one look.
-pub fn preview(style: Style, moment: Moment, width: f32) -> Pixels {
+/// The pill's picture in one look, drawing the sound as `wave`.
+pub fn preview(style: Style, wave: Wave, moment: Moment, width: f32) -> Pixels {
     let mine = talk((width / art::SIZE) as usize - art::CLOCK);
     let mut art = Art::new();
+    art.wave = wave;
     art.paint(width, style, moment, &Show::Listening(Voice { mine: &mine, theirs: None, amp: 0.5 }), 0.0, 0.0);
     let pixels = Pixels::new();
     pixels.set(art.grid.w as u32, art.grid.h as u32, art.grid.bytes());

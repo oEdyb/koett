@@ -1,4 +1,4 @@
-//! Pixel drawing: sky, mountains, weather and the cursor's light, on a coarse grid.
+//! Pixel drawing: sky, mountains and weather, on a coarse grid.
 
 use crate::palette::{Palette, Rgb, Weather, hot, lerp, mix, pixel, unpixel};
 use crate::terrain::Noise2;
@@ -189,18 +189,6 @@ pub struct Ridge<'a> {
     pub rock: Option<Rgb>,
 }
 
-/// The light the cursor carries, in points. Its centre is the cursor itself, never eased.
-#[derive(Clone, Copy)]
-pub struct Lantern {
-    pub x: f32,
-    pub y: f32,
-    pub rx: f32,
-    pub ry: f32,
-    pub strength: f32,
-    /// Below this height there is text, so the light gets weaker.
-    pub text_from: f32,
-}
-
 struct Shades {
     flat: [u32; 7],
     lit: [u32; 7],
@@ -239,9 +227,7 @@ impl Shades {
 }
 
 /// Draws `ridges` (nearest first) and clears everything above them.
-/// `edges` collects where each ridge's skyline shows, for the lights.
-pub fn land(g: &mut Grid, p: &Palette, w: &Weather, ridges: &[Ridge], edges: &mut Vec<(u32, u32)>) {
-    edges.clear();
+pub fn land(g: &mut Grid, p: &Palette, w: &Weather, ridges: &[Ridge]) {
     let size = g.size;
     let shades: Vec<Shades> = ridges.iter().map(|r| Shades::new(r, p, w)).collect();
     let mut glowing = Vec::new();
@@ -276,7 +262,6 @@ pub fn land(g: &mut Grid, p: &Palette, w: &Weather, ridges: &[Ridge], edges: &mu
                 let high = (g.h.saturating_sub(top + 1) as f32 / 4.0).min(1.0);
                 glowing.push((x, top, r.hot * high, r.halo));
             }
-            edges.push((x as u32, top as u32));
             floor = top;
         }
         for y in 0..floor {
@@ -300,50 +285,6 @@ fn glow_edge(g: &mut Grid, x: usize, top: usize, k: f32, halo: usize) {
         if k * 0.75 * (1.0 - d as f32 / (halo + 1) as f32).powf(1.6) > dither(x, y) {
             let o = &mut g.px[y * g.w + x];
             *o = if *o >> 24 < 255 { pixel(c) & 0xff_ffff | 0x9c00_0000 } else { pixel(c) };
-        }
-    }
-}
-
-/// Lights the land around the cursor: rock warms, skylines inside catch the voice colours.
-pub fn lantern(g: &mut Grid, p: &Palette, l: &Lantern, edges: &[(u32, u32)]) {
-    if l.strength < 0.01 {
-        return;
-    }
-    let size = g.size;
-    let text = |y: f32| lerp(1.0, 0.42, ((y - l.text_from) / 90.0).clamp(0.0, 1.0));
-    let reach = |x: usize, y: usize| {
-        let (dx, dy) = ((x as f32 + 0.5) * size - l.x, (y as f32 + 0.5) * size - l.y);
-        let d = (dx / l.rx).powi(2) + (dy / l.ry).powi(2);
-        if d >= 1.0 { 0.0 } else { (1.0 - d) * l.strength }
-    };
-    let span = |c: f32, r: f32, max: usize| {
-        let a = ((c - r) / size).floor().max(0.0) as usize;
-        let b = ((c + r) / size).ceil().max(0.0) as usize;
-        a.min(max)..b.min(max)
-    };
-    let tint = mix(p.sun, hot(l.x / (g.w as f32 * size)), 0.4);
-    for y in span(l.y, l.ry, g.h) {
-        let soft = text(y as f32 * size);
-        for x in span(l.x, l.rx, g.w) {
-            let k = reach(x, y) * soft;
-            let o = &mut g.px[y * g.w + x];
-            if k <= 0.0 || *o >> 24 < 255 {
-                continue;
-            }
-            let step = (k * 4.0 + dither(x, y)).floor() / 4.0;
-            if step > 0.0 {
-                *o = pixel(mix(unpixel(*o), tint, step * 0.34));
-            }
-        }
-    }
-    for &(x, y) in edges {
-        let k = reach(x as usize, y as usize);
-        if k > 0.04 {
-            let at = y as f32 * size;
-            // Far skylines stand close together, so each takes less light.
-            let far = lerp(0.3, 1.0, ((at - l.text_from + 110.0) / 90.0).clamp(0.0, 1.0));
-            let strength = (k * 1.2).min(1.0) * lerp(0.55, 1.0, text(at)) * far;
-            glow_edge(g, x as usize, y as usize, strength, 4);
         }
     }
 }

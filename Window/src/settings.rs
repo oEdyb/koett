@@ -4,9 +4,10 @@ use rune::{Color, El, ImageFilter, Pixels, ScrollSpec, Tx, col, el, icon, row, t
 use serde_json::Value;
 
 use crate::days::postcard;
-use crate::look::{COLUMN, LABEL, LEFT, Look, RIGHT, below_list, choice, keys, pill_button, plain, switch, type_scale};
+use crate::look::{LABEL, Look, below_list, choice, frame, keys, pill_button, plain, switch, type_scale};
 use crate::paint::Grid;
 use crate::palette::pixel;
+use crate::pill::Wave;
 use crate::scene::Style;
 use crate::shell::style_name;
 use crate::{Setup, State, engine::Ask, icons};
@@ -45,7 +46,8 @@ struct Draw<'a> {
 
 pub fn page(s: &State, look: &Look, (w, h): (f32, f32), top: f32) -> El {
     let k = type_scale(w, h);
-    let d = Draw { s, look, k, width: (w - LEFT - RIGHT).min(COLUMN * k) };
+    let (left, width) = frame(w, h);
+    let d = Draw { s, look, k, width };
     let tabs = Tab::ALL.iter().filter(|(t, _)| *t != Tab::Model || s.engine.on()).fold(row().key("tabs").gap(4.0).ml(-12.0), |r, &(tab, name)| {
         let on = tab == s.tab;
         let b = row().key(name).label(name).role("tab").h(34.0).px(13.0).radius(17.0).center().focusable(true)
@@ -67,7 +69,7 @@ pub fn page(s: &State, look: &Look, (w, h): (f32, f32), top: f32) -> El {
         Setup::Ready => Some(text(format!("Ready. Press {} to talk.", s.shortcut())).font(big).color(look.ink)),
         _ => None,
     };
-    col().key(format!("settings:{:?}", s.tab)).w_full().pl(LEFT).pt(PAD).gap(14.0).children(head).child(tabs).child(body).child(below_list())
+    col().key(format!("settings:{:?}", s.tab)).w_full().pl(left).pt(PAD).gap(14.0).children(head).child(tabs).child(body).child(below_list())
         .pin(Some(0.0), Some(top), Some(0.0), Some(0.0))
         .scroll(ScrollSpec::default())
         .mask_fade_y(PAD / (h - top).max(PAD), 0.0)
@@ -109,23 +111,29 @@ impl Draw<'_> {
 
     fn look(&self) -> El {
         let light = switch(self.look, "Light in the daytime", self.s.prefs.light_days, |s, on, tx| s.set_look(s.prefs.style, on, tx));
-        let window = self.looks("Window", self.s.prefs.style, 0.0, |style, w| el().size(w, 112.0 * self.k).pixels(&self.preview(style, w)).image_filter(ImageFilter::Nearest), |s, style, tx| s.set_look(style, s.prefs.light_days, tx));
-        let pill = self.looks("Pill", self.s.prefs.pill, 150.0, |style, w| self.pill_preview(style, w), |s, style, _| s.set_pill(style));
+        let styles = [Style::Full, Style::Calm, Style::Plain].map(|style| (style, style_name(style)));
+        let window = self.looks("Window", self.s.prefs.style, &styles, 0.0, |style, w| el().size(w, 112.0 * self.k).pixels(&self.preview(style, w)).image_filter(ImageFilter::Nearest), |s, style, tx| s.set_look(style, s.prefs.light_days, tx));
+        let pill = self.looks("Pill", self.s.prefs.pill, &styles, 150.0, |style, w| self.pill_preview(style, self.s.prefs.wave, w), |s, style, _| s.set_pill(style));
+        // Only the full landscape draws the sound in more than one way.
+        let waves = (self.s.prefs.pill == Style::Full).then(|| {
+            let all = Wave::ALL.map(|wave| (wave, wave.name()));
+            self.looks("Waveform", self.s.prefs.wave, &all, 150.0, |wave, w| self.pill_preview(Style::Full, wave, w), |s, wave, _| s.set_wave(wave))
+        });
         col().gap(14.0)
             .child(window)
             .child(self.card(vec![self.row("Light in the daytime", light)]))
             .child(pill.mt(10.0))
+            .children(waves)
     }
 
-    /// The three looks of one thing, as pictures at least this wide to choose from.
-    fn looks(&self, what: &'static str, now: Style, least: f32, picture: impl Fn(Style, f32) -> El, pick: impl Fn(&mut State, Style, &mut Tx) + Copy + 'static) -> El {
+    /// A few looks of one thing, as pictures at least this wide to choose from.
+    fn looks<T: Copy + PartialEq + 'static>(&self, what: &'static str, now: T, all: &[(T, &'static str)], least: f32, picture: impl Fn(T, f32) -> El, pick: impl Fn(&mut State, T, &mut Tx) + Copy + 'static) -> El {
         let gap = 12.0;
         let third = (self.width - 2.0 * gap) / 3.0;
         let stacked = third < least;
         let w = if stacked { self.width } else { third };
-        let cards = [Style::Full, Style::Calm, Style::Plain].into_iter().fold(if stacked { col() } else { row() }.gap(gap), |r, style| {
+        let cards = all.iter().fold(if stacked { col() } else { row() }.gap(gap), |r, &(style, name)| {
             let on = now == style;
-            let name = style_name(style);
             r.child(
                 if stacked { row().center_y() } else { col() }.key(format!("{what}:{name}")).label(format!("{what} {name}")).w(w).radius(16.0).clip_rounded(16.0).fill(self.look.card()).focusable(true).press_scale(0.98)
                     .child(picture(style, if stacked { 0.7 * w } else { w }))
@@ -137,9 +145,9 @@ impl Draw<'_> {
         col().gap(10.0).child(text(what).font(LABEL).color(self.look.quiet())).child(cards)
     }
 
-    fn pill_preview(&self, style: Style, w: f32) -> El {
+    fn pill_preview(&self, style: Style, wave: Wave, w: f32) -> El {
         let size = ((w - 24.0) / 2.0).floor() * 2.0;
-        let pixels = crate::pill::preview(style, self.s.now.moment, size);
+        let pixels = crate::pill::preview(style, wave, self.s.now.moment, size);
         let height = crate::pill::HEIGHT;
         let clock = text("0:12").font(LABEL).color(Color::WHITE);
         row().size(w, height + 26.0).center().child(

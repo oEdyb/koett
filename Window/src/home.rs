@@ -1,29 +1,36 @@
 //! One day's sentences standing in the landscape.
 
 use rune::text::measure_lines;
-use rune::{Cursor, El, ScrollSpec, TextStyle, Transition, Tx, col, el, icon, row, text};
+use rune::{Cursor, El, ScrollSpec, TextStyle, Tx, col, el, icon, row, text};
 
-use crate::look::{LABEL, LEFT, Look, body, icon_button, keys, pill_button, type_scale};
+use crate::look::{LABEL, Look, body, frame, icon_button, keys, pill_button, type_scale};
 use crate::scene::{ACTIONS_H, GROUND, Placed};
-use crate::shell::FEEDBACK;
 use crate::{Page, State, icons};
 
 const TIME_W: f32 = 46.0;
 const GAP: f32 = 18.0;
+/// How far a row's light reaches past its words.
+const HALO: f32 = 14.0;
 const ROW_PAD: f32 = 18.0;
 const LINES: usize = 3;
 /// Longest text one row lays out; the rest is a copy away.
 const ROW_CHARS: usize = 6000;
 
-fn text_width(w: f32, k: f32) -> f32 {
-    (w - LEFT - TIME_W * k - GAP - 190.0).min(600.0 * k).max(220.0)
+/// Room the buttons of a row take: Copy, and Fix and Delete while the app runs.
+fn actions_width(s: &State) -> f32 {
+    ACTIONS_H * if s.engine.on() { 3.0 } else { 1.0 }
+}
+
+/// The time, the words and the row's buttons, filling the page column.
+fn text_width(s: &State, w: f32, h: f32) -> f32 {
+    let k = type_scale(w, h);
+    (frame(w, h).1 - TIME_W * k - 2.0 * GAP - actions_width(s)).min(660.0 * k).max(200.0)
 }
 
 /// Gives every sentence its place in the picture; returns their heights.
 pub fn place(s: &State, (w, h): (f32, f32)) -> Vec<f32> {
-    let k = type_scale(w, h);
-    let body = body(k);
-    let text_w = text_width(w, k);
+    let body = body(type_scale(w, h));
+    let text_w = text_width(s, w, h);
     let placed: Vec<Placed> = s
         .shown
         .iter()
@@ -34,14 +41,17 @@ pub fn place(s: &State, (w, h): (f32, f32)) -> Vec<f32> {
         })
         .collect();
     let heights = placed.iter().map(|p| p.height).collect();
-    s.scene.borrow_mut().place((w, h), placed);
+    let words_at = frame(w, h).0 + TIME_W * type_scale(w, h) + GAP;
+    s.scene.borrow_mut().place((w, h), placed, words_at);
     heights
 }
 
-pub fn page(s: &State, look: &Look, (w, h): (f32, f32), heights: Vec<f32>, over: bool, page: El) -> El {
+pub fn page(s: &State, look: &Look, (w, h): (f32, f32), heights: Vec<f32>, page: El) -> El {
     let scene = s.scene.borrow();
     let k = type_scale(w, h);
-    let (text_w, time_w, body) = (text_width(w, k), TIME_W * k, body(k));
+    let left = frame(w, h).0;
+    let (text_w, time_w, body) = (text_width(s, w, h), TIME_W * k, body(k));
+    let row_w = time_w + text_w + 2.0 * GAP + actions_width(s) + 2.0 * HALO;
     let mut list = col().key(format!("list:{}", s.page.name())).w_full().child(el().h(scene.pad));
     for ((r, live), height) in s.shown.iter().zip(scene.live()).zip(heights) {
         let open = s.open.as_deref() == Some(r.id.as_str());
@@ -54,9 +64,12 @@ pub fn page(s: &State, look: &Look, (w, h): (f32, f32), heights: Vec<f32>, over:
             let title = text(r.title.clone()).font(TextStyle::new(17.5 * k, 600.0).lh(body.line_px())).color(look.ink).w(text_w).max_lines(1);
             words = col().child(title).child(words);
         }
+        // The light behind the row under the pointer says which one its buttons act on.
+        let light = el().pin(Some(0.0), Some(5.0), Some(0.0), Some(5.0)).radius(16.0).fill(rune::Color::TRANSPARENT).group_fill(look.ink(0.07));
         list = list.child(
-            row().key(r.id.clone()).h(height).w_full().pl(LEFT).pt(ROW_PAD).gap(GAP)
+            row().key(r.id.clone()).h(height).w(row_w).ml(left - HALO).px(HALO).pt(ROW_PAD).gap(GAP).hover_group()
                 .live_opacity(&live.opacity)
+                .child(light)
                 .child(
                     text(r.when.clone())
                         .font(TextStyle::new(14.0 * k, 400.0).lh(26.5 * k).features("'tnum' 1"))
@@ -66,12 +79,13 @@ pub fn page(s: &State, look: &Look, (w, h): (f32, f32), heights: Vec<f32>, over:
                         .live_opacity(&live.time),
                 )
                 .child(words)
+                .child(actions(s, look, &r.id).self_start().mt((body.line_px() - ACTIONS_H) / 2.0))
                 .cursor(Cursor::Default)
                 .on_press(move |s: &mut State| s.open = if open { None } else { Some(id.clone()) }),
         );
     }
     if s.shown.is_empty() && s.finding {
-        list = list.child(text("Nothing found").font(body).color(look.ink).pl(LEFT).pt(ROW_PAD));
+        list = list.child(text("Nothing found").font(body).color(look.ink).pl(left).pt(ROW_PAD));
     }
     let follow = s.scene.clone();
     let list = list
@@ -80,34 +94,32 @@ pub fn page(s: &State, look: &Look, (w, h): (f32, f32), heights: Vec<f32>, over:
         .scroll(ScrollSpec::stick_bottom())
         .mask_fade_y(0.0, 26.0 / (h - GROUND))
         .on_scroll_offset(move |at| follow.borrow_mut().scrolled(at.offset[1], at.max[1]));
-    let page = page.child(list).child(ground(s, look, w));
-    if !over {
-        return page;
-    }
-    let actions = actions(s, look);
-    let x = (w - 24.0 - if s.engine.on() { 114.0 } else { 38.0 }).min(LEFT + time_w + GAP + text_w + 28.0);
-    page.child(actions.pin(Some(x), Some(0.0), None, None).live_offset(&scene.actions_at))
+    page.child(list).child(ground(s, look, (w, h)))
 }
 
 fn clip(text: &str) -> &str {
     text.char_indices().nth(ROW_CHARS).map_or(text, |(i, _)| &text[..i])
 }
 
-fn actions(s: &State, look: &Look) -> El {
+/// A row's own buttons, shown while the pointer or the keyboard is on it.
+fn actions(s: &State, look: &Look, id: &str) -> El {
     let button = |glyph, name| icon_button(look.ink, look.ink(0.12), glyph, name, ACTIONS_H);
-    let copy = if s.copied { &icons::DONE } else { &icons::COPY };
-    let row = row().key("actions").radius(13.0).fill(look.pop).transition(Transition::opacity())
-        .child(button(copy, "Copy").on_press(State::copy));
+    let copy = if s.copied.as_deref() == Some(id) { &icons::DONE } else { &icons::COPY };
+    let (copied, fixed, deleted) = (id.to_string(), id.to_string(), id.to_string());
+    let row = row().key(format!("actions:{id}")).radius(13.0).fill(look.pop).border(1.0, look.ink(0.14))
+        .shadow(4.0, 14.0, rune::Color::BLACK.alpha(0.25)).group_opacity(0.0, 1.0)
+        .child(button(copy, "Copy").on_press(move |s: &mut State, tx: &mut Tx| s.copy(&copied, tx)));
     if !s.engine.on() {
         return row;
     }
-    row.child(button(&icons::FIX, "Fix a word").on_press(State::begin_fix))
-        .child(button(&icons::DELETE, "Delete").on_press(State::delete))
+    row.child(button(&icons::FIX, "Fix a word").on_press(move |s: &mut State, tx: &mut Tx| s.begin_fix(&fixed, tx)))
+        .child(button(&icons::DELETE, "Delete").on_press(move |s: &mut State, tx: &mut Tx| s.delete(&deleted, tx)))
 }
 
 /// The bar at the bottom: how to talk, or what is happening now.
-fn ground(s: &State, look: &Look, w: f32) -> El {
-    let bar = row().key("ground").pin(Some(LEFT), None, Some(FEEDBACK), Some(20.0)).h(56.0).gap(6.0).center_y();
+fn ground(s: &State, look: &Look, (w, h): (f32, f32)) -> El {
+    let (left, width) = frame(w, h);
+    let bar = row().key("ground").pin(Some(left), None, Some((w - left - width).max(24.0)), Some(20.0)).h(56.0).gap(6.0).center_y();
     let line = |t: String| text(t).font(TextStyle::new(17.0, 400.0).features("'tnum' 1")).color(look.ink).nowrap();
     if let Some(note) = &s.note {
         let bar = bar.child(line(note.text.clone()));

@@ -6,11 +6,10 @@ use crate::State;
 use crate::palette::{Palette, Rgb};
 use crate::scene::zoom;
 
-/// Where text starts, clear of the rail.
-pub const LEFT: f32 = 92.0;
-pub const RIGHT: f32 = 24.0;
-/// Widest column of controls.
-pub const COLUMN: f32 = 620.0;
+/// Room always kept at the window's sides.
+pub const EDGE: f32 = 48.0;
+/// The widest the page column grows: it fills a big screen without making lines too long to read.
+pub const COLUMN: f32 = 880.0;
 pub const LABEL: TextStyle = TextStyle::new(15.0, 500.0).lh(20.0);
 
 /// The sentences' type: 17.5 points, larger on a full screen.
@@ -25,6 +24,12 @@ pub fn plain(k: f32) -> TextStyle {
 
 pub fn type_scale(w: f32, h: f32) -> f32 {
     zoom(w, h).clamp(1.0, 1.25)
+}
+
+/// The one column every page and its title stand in, in the middle of the window: (left, width).
+pub fn frame(w: f32, h: f32) -> (f32, f32) {
+    let width = (w - 2.0 * EDGE).min(COLUMN * type_scale(w, h)).max(0.0).floor();
+    (((w - width) / 2.0).floor(), width)
 }
 
 pub fn color(c: Rgb, a: f32) -> Color {

@@ -1,9 +1,9 @@
-//! The window around every page: the landscape, the title, the rail and the buttons on top.
+//! The window around every page: the landscape, the title, the page switcher and the buttons on top.
 
 use rune::{Cursor, Cx, El, Icon, ImageFilter, Side, Spring, SpringPair, TextStyle, Transition, Tx, col, el, icon, row, text, text_input};
 
 use crate::history::{MONTHS, WEEKDAYS};
-use crate::look::{LABEL, LEFT, Look, boxed, icon_button, pill_button};
+use crate::look::{LABEL, Look, boxed, frame, icon_button, pill_button};
 use crate::scene::{Style, zoom};
 use crate::{Page, Panel, State, days, home, icons, settings, spelling};
 
@@ -15,10 +15,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         spelling::place(s, (w, h));
     }
     let heights = if list { home::place(s, (w, h)) } else { Vec::new() };
-    let (look, over, plain) = {
+    let (look, plain) = {
         let mut scene = s.scene.borrow_mut();
+        scene.keep_still(cx.system_reduced_motion());
         scene.paint();
-        (Look::new(&scene.palette()), scene.cursor_in_list(), scene.plain())
+        (Look::new(&scene.palette()), scene.plain())
     };
     let scene = s.scene.borrow();
     let (sky_w, sky_h) = scene.sky_size();
@@ -27,12 +28,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     cx.help_look(look.tip());
     let mut root = el().w_full().h_full().fill(look.near).clip_soft(0.0)
         .on_pointer_move_local(|s: &mut State, p, tx: &mut Tx| {
-            let was = s.scene.borrow().cursor_in_list();
             s.scene.borrow_mut().point(p.x, p.y);
             tx.request_poll();
-            if was == s.scene.borrow().cursor_in_list() {
-                tx.live_only();
-            }
+            tx.live_only();
         })
         .on_hover_change(|s: &mut State, inside, tx: &mut Tx| {
             if !inside {
@@ -44,7 +42,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         root = root.child(el().key("sky").pin(Some(0.0), Some(0.0), None, None).size(sky_w, sky_h).pixels(&scene.sky).image_filter(ImageFilter::Nearest));
     }
     root = root.child(
-        el().key("title").pin(Some(if plain { LEFT } else { 86.0 }), Some(0.0), None, None).live_offset(&scene.title_at).live_scale(&scene.title_scale).origin(0.0, 0.0)
+        el().key("title").pin(Some(frame(w, h).0), Some(0.0), None, None).live_offset(&scene.title_at).live_scale(&scene.title_scale).origin(0.0, 0.0)
             .child(title(s, &look, (w, h), plain)),
     );
     if !plain {
@@ -52,12 +50,12 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     let page = el().key(format!("page:{}", s.page.name())).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).transition(page_change());
     let page = match &s.page {
-        Page::Today | Page::Past(_) => home::page(s, &look, (w, h), heights, over, page),
+        Page::Today | Page::Past(_) => home::page(s, &look, (w, h), heights, page),
         Page::Days => page.child(days::page(s, &look, (w, h), scene.page_top((w, h)))),
-        Page::Words => spelling::page(s, &look, (w, h), scene.page_top((w, h)), over, page),
+        Page::Words => spelling::page(s, &look, (w, h), scene.page_top((w, h)), page),
         Page::Settings => page.child(settings::page(s, &look, (w, h), scene.page_top((w, h)))),
     };
-    root = root.child(page).child(rail(s, &look)).child(top(s, &look)).child(feedback(&look));
+    root = root.child(page).child(switcher(s, &look, (w, h))).child(top(s, &look));
     match s.panel {
         Some(Panel::Report) => root.child(report_panel(s, &look)),
         Some(Panel::Fix) => root.child(fix_panel(s, &look)),
@@ -81,6 +79,10 @@ fn title_change() -> Transition {
 }
 
 fn title(s: &State, look: &Look, (w, h): (f32, f32), plain: bool) -> El {
+    // A search spans every day, so the day's name would mislead; it sets while the search is open and rises when it closes.
+    if s.finding && matches!(s.page, Page::Today | Page::Past(_)) {
+        return el();
+    }
     let (name, size) = match &s.page {
         Page::Today => (WEEKDAYS[s.now.weekday.min(6)], 140.0),
         Page::Past(day) => (WEEKDAYS[day.weekday], 140.0),
@@ -88,13 +90,15 @@ fn title(s: &State, look: &Look, (w, h): (f32, f32), plain: bool) -> El {
         Page::Words => ("Words", 118.0),
         Page::Settings => ("Settings", 118.0),
     };
+    // The name keeps clear of the page switcher beside it.
+    let room = (nav(s, (w, h)).left - 28.0 - frame(w, h).0).min(w * 0.6).max(120.0);
     let (size, weight, at) = if plain {
         (40.0, 600.0, 24.0)
     } else {
         let full = size * zoom(w, h);
         let style = TextStyle::new(full, 700.0).lh(full).tracking(-0.045 * full);
         let natural = rune::text::measure(name, &[], style, None).0;
-        (full * (w * 0.56 / natural.max(1.0)).min(1.0), 700.0, full * 0.02)
+        (full * (room / natural.max(1.0)).min(1.0), 700.0, full * 0.02)
     };
     let tracking = if plain { -0.02 } else { -0.045 };
     text(name).key(format!("title:{name}")).font(TextStyle::new(size, weight).lh(size * 1.2).tracking(tracking * size)).color(look.big).nowrap()
@@ -102,40 +106,90 @@ fn title(s: &State, look: &Look, (w, h): (f32, f32), plain: bool) -> El {
         .transition(title_change())
 }
 
-fn rail(s: &State, look: &Look) -> El {
-    const STEP: f32 = 44.0;
-    let pages: [(&'static Icon, &'static str, Page); 4] = [
-        (&icons::TODAY, "Today", Page::Today),
-        (&icons::DAYS, "Days", Page::Days),
-        (&icons::WORDS, "Words", Page::Words),
-        (&icons::SETTINGS, "Settings", Page::Settings),
-    ];
-    let current = match s.page {
+const PAGES: [(&Icon, &str); 4] = [(&icons::TODAY, "Today"), (&icons::DAYS, "Days"), (&icons::WORDS, "Words"), (&icons::SETTINGS, "Settings")];
+/// Distance of the top bar from the window's edge.
+const BAR: f32 = 12.0;
+const ITEM_H: f32 = 36.0;
+const NAV_PAD: f32 = 4.0;
+const NAV_GAP: f32 = 2.0;
+/// Narrower than this, the switcher shows icons instead of names.
+const NAMED: f32 = 820.0;
+
+/// Where the page switcher stands and how wide each of its pages is.
+struct Nav {
+    left: f32,
+    widths: [f32; 4],
+    named: bool,
+}
+
+impl Nav {
+    fn at(&self, i: usize) -> f32 {
+        self.widths[..i].iter().map(|w| w + NAV_GAP).sum()
+    }
+
+    fn width(&self) -> f32 {
+        self.at(3) + self.widths[3] + 2.0 * NAV_PAD
+    }
+}
+
+/// The switcher ends where the column ends, short of the buttons in the corner.
+fn nav(s: &State, (w, h): (f32, f32)) -> Nav {
+    let named = w >= NAMED;
+    let widths = PAGES.map(|(_, name)| if named { (rune::text::measure(name, &[], LABEL, None).0 + 30.0).ceil() } else { ITEM_H + 4.0 });
+    // Room for Search, Feedback and Close on every page, so the switcher stays put; an open search takes more.
+    let corner = if s.finding { 14.0 + 220.0 + 42.0 + 2.0 } else { 42.0 + 2.0 } + 2.0 * (42.0 + 2.0);
+    let (left, width) = frame(w, h);
+    let end = (left + width).min(w - BAR - corner - 10.0);
+    let mut nav = Nav { left: 0.0, widths, named };
+    nav.left = (end - nav.width()).max(BAR);
+    nav
+}
+
+fn current(page: &Page) -> usize {
+    match page {
         Page::Today => 0,
         Page::Days | Page::Past(_) => 1,
         Page::Words => 2,
         Page::Settings => 3,
-    };
+    }
+}
+
+fn target(i: usize) -> Page {
+    [Page::Today, Page::Days, Page::Words, Page::Settings][i].clone()
+}
+
+/// The pages by name, at the top; a dark mark slides to the one open.
+fn switcher(s: &State, look: &Look, size: (f32, f32)) -> El {
+    let nav = nav(s, size);
+    let now = current(&s.page);
     let slide = Spring::new(0.38, 0.15);
-    let at = STEP * current as f32;
-    // The marker carries its own copy of the icons, held still behind it, so each shows on both colours.
-    let inked = pages.iter().fold(col().key("inked").pin(Some(0.0), Some(-at), None, None).gap(2.0).motion(slide), |c, (glyph, _, _)| {
-        c.child(row().size(42.0, 42.0).center().child(icon(glyph, 21.0).color(look.near)))
-    });
-    let marker = el().key("marker").pin(Some(6.0), Some(6.0 + at), None, None).size(42.0, 42.0).radius(13.0).clip_rounded(13.0)
+    let face = |i: usize, ink: rune::Color| {
+        let (glyph, name) = PAGES[i];
+        let face = row().w(nav.widths[i]).h(ITEM_H).center();
+        if nav.named { face.child(text(name).font(LABEL).color(ink).nowrap()) } else { face.child(icon(glyph, 20.0).color(ink)) }
+    };
+    let at = nav.at(now);
+    // The mark carries its own copy of the names, held still behind it, so each reads on both colours.
+    let inked = (0..4).fold(row().key("inked").pin(Some(-at), Some(0.0), None, None).gap(NAV_GAP).motion(slide), |r, i| r.child(face(i, look.near)));
+    let mark = el().key("mark").pin(Some(NAV_PAD + at), Some(NAV_PAD), None, None).size(nav.widths[now], ITEM_H).radius(ITEM_H / 2.0).clip_rounded(ITEM_H / 2.0)
         .fill(look.ink).motion(slide).child(inked);
-    let rail = col().key("rail").pin(Some(14.0), None, None, Some(20.0)).gap(2.0).padding(6.0).radius(19.0)
+    let bar = row().key("nav").label("Pages").pin(Some(nav.left), Some(BAR - 1.0), None, None).gap(NAV_GAP).padding(NAV_PAD).radius(ITEM_H / 2.0 + NAV_PAD)
         .fill(look.near).border(1.0, look.ink(0.12));
-    pages.into_iter().fold(rail, |rail, (glyph, name, page)| {
-        rail.child(icon_button(look.ink, look.ink(0.12), glyph, name, 42.0).help_side(Side::Right).on_press(
-            move |s: &mut State, tx: &mut Tx| s.go(page.clone(), tx),
-        ))
+    (0..4).fold(bar, |bar, i| {
+        let (_, name) = PAGES[i];
+        let mut item = face(i, look.ink).key(format!("nav:{name}")).label(name).role("tab").checked(i == now).radius(ITEM_H / 2.0).focusable(true)
+            .hover_fill(look.ink(0.1)).press_scale(0.96)
+            .on_press(move |s: &mut State, tx: &mut Tx| s.go(target(i), tx));
+        if !nav.named {
+            item = item.help(name).help_side(Side::Bottom);
+        }
+        bar.child(item)
     })
-    .child(marker)
+    .child(mark)
 }
 
 fn top(s: &State, look: &Look) -> El {
-    let bar = row().key("top").pin(None, Some(12.0), Some(12.0), None).gap(2.0).center_y();
+    let bar = row().key("top").pin(None, Some(BAR), Some(BAR), None).gap(2.0).center_y();
     let hover = look.top.alpha(0.14);
     let find = match (&s.page, s.finding) {
         (Page::Today | Page::Past(_), true) => row().h(42.0).pl(14.0).radius(13.0).fill(look.pop).center_y()
@@ -153,18 +207,12 @@ fn top(s: &State, look: &Look) -> El {
         }),
         _ => el(),
     };
-    bar.child(find).child(icon_button(look.top, hover, &icons::CLOSE, "Close", 42.0).on_press(|_: &mut State, tx: &mut Tx| tx.close_window()))
-}
-
-/// Width kept clear at the bottom right for the feedback button.
-pub const FEEDBACK: f32 = 132.0;
-
-fn feedback(look: &Look) -> El {
-    pill_button(look, "Feedback", false).fill(look.pop).pin(None, None, Some(24.0), Some(29.0))
-        .on_press(|s: &mut State, tx: &mut Tx| {
-            s.panel = if s.panel == Some(Panel::Report) { None } else { Some(Panel::Report) };
-            tx.focus_when_shown("report-text", false);
-        })
+    // Feedback rides with the corner buttons, so it never covers a page's own buttons as they scroll by.
+    let feedback = icon_button(look.top, hover, &icons::FEEDBACK, "Feedback", 42.0).on_press(|s: &mut State, tx: &mut Tx| {
+        s.panel = if s.panel == Some(Panel::Report) { None } else { Some(Panel::Report) };
+        tx.focus_when_shown("report-text", false);
+    });
+    bar.child(find).child(feedback).child(icon_button(look.top, hover, &icons::CLOSE, "Close", 42.0).on_press(|_: &mut State, tx: &mut Tx| tx.close_window()))
 }
 
 fn panel(look: &Look, key: &'static str, name: &'static str) -> El {
@@ -178,7 +226,7 @@ fn panel(look: &Look, key: &'static str, name: &'static str) -> El {
 fn report_panel(s: &State, look: &Look) -> El {
     let words = text_input(&s.report, LABEL.lh(22.0)).key("report-text").label("What should be better?").w_full().h_full()
         .color(look.ink).on_edit(|s: &mut State| &mut s.report);
-    panel(look, "report-panel", "What should be better?")
+    panel(look, "report-panel", "What should be better?").pin(None, Some(BAR + 42.0 + 10.0), Some(BAR), None)
         .child(el().h(92.0).w_full().padding(11.0).radius(12.0).fill(look.field()).clip_rounded(12.0).child(words))
         .child(row().justify_end().child(pill_button(look, "Post on GitHub", true).on_press(State::post_report)))
 }
