@@ -406,33 +406,31 @@ fn transcribe_media_pcm(
         return Err("invalid or oversized media audio".into());
     }
     let mut bytes = vec![0; 16000 * 2 * 30];
+    let mut remaining = size as usize;
     let mut parts = Vec::new();
-    loop {
+    while remaining > 0 {
         if cancelled.load(Ordering::Acquire) {
             return Err("Media cancelled".into());
         }
-        let mut count = 0;
-        while count < bytes.len() {
-            let n = file.read(&mut bytes[count..]).map_err(|e| e.to_string())?;
-            if n == 0 {
-                break;
-            }
-            count += n;
-        }
-        if count == 0 {
-            break;
-        }
+        let count = remaining.min(bytes.len());
+        file.read_exact(&mut bytes[..count])
+            .map_err(|e| e.to_string())?;
+        remaining -= count;
         let samples = bytes[..count]
             .as_chunks::<2>()
             .0
             .iter()
             .map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0)
             .collect();
-        parts.push(
-            transcriber
-                .transcribe(&AudioRecording::new(16000, samples)?)?
-                .text,
-        );
+        let audio = AudioRecording::new(MODEL_SAMPLE_RATE, samples)?;
+        let part = match transcriber {
+            #[cfg(target_os = "linux")]
+            SpeechTranscriber::Cohere(engine) => {
+                engine.transcribe_audio(&audio, super::cohere::Purpose::Media)
+            }
+            _ => transcriber.transcribe(&audio),
+        }?;
+        parts.push(part.text);
     }
     if cancelled.load(Ordering::Acquire) {
         return Err("Media cancelled".into());

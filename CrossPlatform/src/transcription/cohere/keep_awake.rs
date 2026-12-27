@@ -32,7 +32,7 @@ impl CohereTranscriber {
         if started < *rest_until || !self.backend.starts_with("CUDA") {
             return;
         }
-        let _ = self.run_once(&SILENCE, TranscriptStyle::Clean, false);
+        let _ = self.run_once(&SILENCE, TranscriptStyle::Clean, false, std::ptr::null());
         *rest_until = Instant::now() + started.elapsed();
     }
 }

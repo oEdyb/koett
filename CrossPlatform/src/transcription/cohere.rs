@@ -28,6 +28,8 @@ use crate::audio::AudioRecording;
 mod keep_awake;
 #[cfg(target_os = "linux")]
 mod log;
+#[cfg(target_os = "linux")]
+mod retry;
 
 /// Output style for Cohere Transcribe 2.0 models.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -387,7 +389,7 @@ impl CohereTranscriber {
             DecodeOptions {
                 style,
                 want_words,
-                strict_offline: true,
+                purpose: Purpose::Offline,
             },
         )?;
         Ok(Transcript {
@@ -415,6 +417,7 @@ impl CohereTranscriber {
         sample_rate: i32,
         samples: &[f32],
         offset: f32,
+        purpose: Purpose,
     ) -> Result<(String, Vec<TimedWord>), String> {
         self.decode_with_options(
             sample_rate,
@@ -423,7 +426,7 @@ impl CohereTranscriber {
             DecodeOptions {
                 style: TranscriptStyle::Clean,
                 want_words: true,
-                strict_offline: false,
+                purpose,
             },
         )
     }
@@ -461,69 +464,12 @@ impl CohereTranscriber {
                 .collect();
             sanitized.as_slice()
         };
-        if options.strict_offline && is_all_zero_pcm(pcm) {
+        if options.purpose == Purpose::Offline && is_all_zero_pcm(pcm) {
             return Ok((String::new(), Vec::new()));
         }
 
-        let status = self.run_once(pcm, options.style, options.want_words)?;
-        let status = if status == TRANSCRIBE_ERR_BACKEND && !self.using_cpu_fallback {
-            eprintln!("cohere_backend_error=reloading_on_cpu");
-            let (session, backend) = open_session(
-                &self.session.api,
-                &self.model_file,
-                self.threads,
-                TRANSCRIBE_BACKEND_CPU,
-            )?;
-            self.session = session;
-            self.backend = backend;
-            self.using_cpu_fallback = true;
-            self.run_once(pcm, options.style, options.want_words)?
-        } else {
-            status
-        };
-
-        let is_partial =
-            status == TRANSCRIBE_ERR_OUTPUT_TRUNCATED || status == TRANSCRIBE_ERR_OUTPUT_REPETITION;
-        if status != TRANSCRIBE_OK && (options.strict_offline || !is_partial) {
-            return Err(format!(
-                "Cohere transcription failed: {}",
-                status_message(&self.session.api, status)
-            ));
-        }
-        if is_partial {
-            eprintln!(
-                "cohere_partial_result={}",
-                status_message(&self.session.api, status)
-            );
-        }
-
-        let duration = pcm.len() as f32 / MODEL_SAMPLE_RATE as f32;
-        let text = unsafe {
-            let raw = (self.session.api.full_text)(self.session.ptr);
-            if raw.is_null() {
-                String::new()
-            } else {
-                CStr::from_ptr(raw).to_string_lossy().trim().to_string()
-            }
-        };
-        if text.is_empty() {
-            return Ok((String::new(), Vec::new()));
-        }
-        let words = if options.want_words {
-            if options.strict_offline {
-                verify_segment_alignment(&self.session)?;
-            }
-            extract_words(
-                &self.session,
-                offset,
-                duration,
-                &text,
-                options.strict_offline,
-            )?
-        } else {
-            Vec::new()
-        };
-        Ok((text, words))
+        let result = self.decode_pcm(pcm, offset, options)?;
+        Ok((result.text, result.words))
     }
 
     #[cfg(target_os = "linux")]
@@ -532,6 +478,7 @@ impl CohereTranscriber {
         pcm: &[f32],
         style: TranscriptStyle,
         want_words: bool,
+        language: *const c_char,
     ) -> Result<c_int, String> {
         let n_samples = i32::try_from(pcm.len())
             .map_err(|_| "audio is too long for transcribe.cpp".to_string())?;
@@ -543,7 +490,7 @@ impl CohereTranscriber {
             TRANSCRIBE_TIMESTAMPS_NONE
         };
         params.transcript_style = style.as_c_int();
-        params.language = super::language_route::cohere_language(pcm.len());
+        params.language = language;
         Ok(unsafe { (self.session.api.run)(self.session.ptr, pcm.as_ptr(), n_samples, &params) })
     }
 
@@ -552,14 +499,19 @@ impl CohereTranscriber {
         &mut self,
         samples: &[f32],
         offset: f32,
+        purpose: Purpose,
     ) -> Result<(String, Vec<TimedWord>, usize), String> {
         let mut text = String::new();
         let mut words = None;
         let ranges = bounded_decode_ranges(samples.len());
         let duration = samples.len() as f32 / MODEL_SAMPLE_RATE as f32;
         for range in &ranges {
-            let (decoded, timed) =
-                self.decode_timed_text(MODEL_SAMPLE_RATE, &samples[range.clone()], offset)?;
+            let (decoded, timed) = self.decode_timed_text(
+                MODEL_SAMPLE_RATE,
+                &samples[range.clone()],
+                offset,
+                purpose,
+            )?;
             if ranges.len() == 1 {
                 words = Some(timed);
             }
@@ -677,7 +629,7 @@ impl CohereTranscriber {
         }
         for (start, samples) in segments {
             let offset = start as f32 / MODEL_SAMPLE_RATE as f32;
-            let (text, words, _) = self.decode_timed(&samples, offset)?;
+            let (text, words, _) = self.decode_timed(&samples, offset, Purpose::Dictation)?;
             progress_step();
             super::hear(&text);
             parts.push(&text, words);
@@ -686,15 +638,20 @@ impl CohereTranscriber {
     }
 }
 
-impl Transcriber for CohereTranscriber {
-    #[cfg(target_os = "linux")]
-    fn transcribe(&mut self, audio: &AudioRecording) -> Result<Transcript, String> {
+#[cfg(target_os = "linux")]
+impl CohereTranscriber {
+    pub(super) fn transcribe_audio(
+        &mut self,
+        audio: &AudioRecording,
+        purpose: Purpose,
+    ) -> Result<Transcript, String> {
         let audio_duration = audio.duration();
         if !needs_segmentation(audio_duration) {
             progress_reset();
             progress_plan(1);
             let started = Instant::now();
-            let (text, words) = self.decode_timed_text(audio.sample_rate, &audio.samples, 0.0)?;
+            let (text, words) =
+                self.decode_timed_text(audio.sample_rate, &audio.samples, 0.0, purpose)?;
             let transcription = started.elapsed();
             progress_step();
             return Ok(Transcript {
@@ -741,14 +698,14 @@ impl Transcriber for CohereTranscriber {
             progress_plan(segments.len());
             for (start, seg_samples) in segments {
                 let offset = start as f32 / MODEL_SAMPLE_RATE as f32;
-                let (text, words, _) = self.decode_timed(&seg_samples, offset)?;
+                let (text, words, _) = self.decode_timed(&seg_samples, offset, purpose)?;
                 progress_step();
                 parts.push(&text, words);
             }
         } else {
             progress_reset();
             progress_plan(1);
-            let (text, words, _) = self.decode_timed(samples, 0.0)?;
+            let (text, words, _) = self.decode_timed(samples, 0.0, purpose)?;
             progress_step();
             parts.push(&text, words);
         }
@@ -760,6 +717,13 @@ impl Transcriber for CohereTranscriber {
             audio_duration,
             transcription: started.elapsed(),
         })
+    }
+}
+
+impl Transcriber for CohereTranscriber {
+    #[cfg(target_os = "linux")]
+    fn transcribe(&mut self, audio: &AudioRecording) -> Result<Transcript, String> {
+        self.transcribe_audio(audio, Purpose::Dictation)
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -843,7 +807,15 @@ fn status_message(api: &TranscribeApi, status: c_int) -> String {
 struct DecodeOptions {
     style: TranscriptStyle,
     want_words: bool,
-    strict_offline: bool,
+    purpose: Purpose,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Purpose {
+    Dictation,
+    Media,
+    Offline,
 }
 
 #[cfg(target_os = "linux")]
