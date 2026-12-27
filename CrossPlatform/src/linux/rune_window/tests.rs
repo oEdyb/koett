@@ -249,6 +249,7 @@ fn isolated_launch_probe() {
         let count = count.clone();
         move || count.set(count.get() + 1)
     };
+    let latest = Rc::new(Cell::new(0));
     let opened = open(Page::Words, None, fallback);
     if matches!(mode.as_str(), "missing" | "forced" | "spawn-failed") {
         assert!(!opened);
@@ -266,9 +267,11 @@ fn isolated_launch_probe() {
         )));
     }
     if mode == "focus" {
-        assert!(open(Page::Model, None, || panic!(
-            "a running process keeps its original fallback"
-        )));
+        let latest_fallback = {
+            let latest = latest.clone();
+            move || latest.set(latest.get() + 1)
+        };
+        assert!(open(Page::Model, None, latest_fallback));
         let log = std::env::var_os("KOETT_TEST_NIRI_LOG").expect("compositor log");
         let started = Instant::now();
         loop {
@@ -287,6 +290,7 @@ fn isolated_launch_probe() {
             State::Running(run) => {
                 assert_eq!(run.child.id(), pid, "focusing must not spawn a new window");
                 assert_eq!(count.get(), 0);
+                assert_eq!(latest.get(), 0);
                 run.child.kill().expect("stop test process");
             }
             _ => panic!("the existing test process must still be running"),
@@ -298,15 +302,13 @@ fn isolated_launch_probe() {
         tick();
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(
-        count.get(),
-        usize::from(!matches!(mode.as_str(), "close" | "reopen"))
-    );
+    let expected_original = usize::from(mode == "crash");
+    let expected_latest = usize::from(mode == "focus");
+    assert_eq!(count.get(), expected_original);
+    assert_eq!(latest.get(), expected_latest);
     tick();
-    assert_eq!(
-        count.get(),
-        usize::from(!matches!(mode.as_str(), "close" | "reopen"))
-    );
+    assert_eq!(count.get(), expected_original);
+    assert_eq!(latest.get(), expected_latest);
     let pid = i32::try_from(pid).expect("Linux child pid");
     // SAFETY: this queries only our already-exited test child, without blocking.
     assert_eq!(
