@@ -11,6 +11,7 @@ mod paint;
 mod palette;
 mod picture;
 mod pill;
+mod reopen;
 mod scene;
 mod settings;
 mod shell;
@@ -134,6 +135,8 @@ pub struct State {
     minute_due: f64,
     /// When to ask again how far a model has downloaded.
     models_due: Option<f64>,
+    model_failures: u8,
+    querying_models: bool,
     /// The model asked for, until it is in use or its time runs out.
     switching: Option<(String, f64)>,
     changed: Option<Receiver<()>>,
@@ -144,6 +147,7 @@ pub struct State {
 const MINUTE: f64 = 20.0;
 /// Seconds between looks at a model that is on its way.
 const MODELS: f64 = 1.0;
+const MODEL_ATTEMPTS: u8 = 3;
 /// How long a model may take to start.
 const SWITCH: f64 = 30.0;
 const UNDO: f64 = 6.0;
@@ -202,6 +206,8 @@ impl State {
             clock: 0.0,
             minute_due: MINUTE,
             models_due: None,
+            model_failures: 0,
+            querying_models: false,
             switching: None,
             changed: None,
             frozen: false,
@@ -224,6 +230,9 @@ impl State {
         self.panel = None;
         self.open = None;
         self.page = page;
+        if self.page == Page::Settings && self.needs_picker() {
+            self.tab = Tab::Model;
+        }
         let stage = match &self.page {
             Page::Today => Stage::Today,
             Page::Past(day) => Stage::Past(day.moment),
@@ -264,7 +273,72 @@ impl State {
         }
         self.words = words::list(&self.settings);
         self.engine.ask(Ask::Microphones);
-        self.engine.ask(Ask::Models);
+        if self.model_failures == 0 {
+            self.query_models();
+        }
+    }
+
+    fn needs_picker(&self) -> bool {
+        self.setup == Setup::Needed || (self.setup == Setup::Unknown && self.model_failures >= MODEL_ATTEMPTS)
+    }
+
+    fn retry_models(&mut self) {
+        self.model_failures = 0;
+        self.query_models();
+    }
+
+    fn query_models(&mut self) {
+        if self.engine.on() && !self.querying_models {
+            self.querying_models = true;
+            self.models_due = None;
+            self.engine.ask(Ask::Models);
+        }
+    }
+
+    // A query started before a download or cancellation may still report the old state.
+    fn models_changed(&mut self) {
+        if self.querying_models {
+            self.models_due = Some(self.clock);
+        } else {
+            self.query_models();
+        }
+    }
+
+    fn received_models(&mut self, answer: &Value) {
+        if self.querying_models && self.models_due.is_some() {
+            self.querying_models = false;
+            self.query_models();
+            return;
+        }
+        let models = answer["models"].as_array().filter(|list| answer["ok"] != false && !list.is_empty());
+        let Some(models) = models else {
+            self.querying_models = false;
+            self.model_failures = self.model_failures.saturating_add(1);
+            self.models_due = (self.model_failures < MODEL_ATTEMPTS).then_some(self.clock + MODELS);
+            if self.setup == Setup::Unknown && self.models_due.is_none() {
+                self.request_page("model");
+            }
+            return;
+        };
+        self.model_failures = 0;
+        self.models.clone_from(models);
+        self.models.sort_by_key(|m| m["recommended"] != true);
+        let any = self.models.iter().any(|m| m["downloaded"] == true);
+        let in_use = self.models.iter().any(|m| m["selected"] == true && m["downloaded"] == true);
+        let initial = self.setup == Setup::Unknown;
+        self.setup = self.setup.next(any, in_use);
+        if initial && self.setup == Setup::Needed {
+            self.request_page("model");
+        }
+        self.querying_models = false;
+        let downloading = self.models.iter().any(|m| !m["downloading"].is_null());
+        let late = self.clock;
+        self.switching.take_if(|(id, until)| late > *until || self.models.iter().any(|m| m["id"] == id.as_str() && (m["selected"] == true || m["error"].is_string())));
+        self.models_due = (downloading || self.switching.is_some() || self.setup == Setup::Needed).then_some(self.clock + MODELS);
+    }
+
+    fn next_model_check(&self) -> Option<f64> {
+        self.models_due.filter(|_| !self.querying_models && (self.page == Page::Settings || self.setup == Setup::Unknown))
     }
 
     /// Reads the sentences on this page again.
@@ -527,31 +601,17 @@ impl State {
                 self.say(error);
                 self.load_settings();
             }
-            Ask::Models if ok => {
-                self.models = answer["models"].as_array().cloned().unwrap_or_default();
-                self.models.sort_by_key(|m| m["recommended"] != true);
-                let any = self.models.iter().any(|m| m["downloaded"] == true);
-                let in_use = self.models.iter().any(|m| m["selected"] == true && m["downloaded"] == true);
-                self.setup = self.setup.next(any, in_use);
-                if self.setup == Setup::Needed && self.page != Page::Settings {
-                    self.open_page(Page::Settings);
-                    self.tab = Tab::Model;
-                }
-                let downloading = self.models.iter().any(|m| !m["downloading"].is_null());
-                let late = self.clock;
-                self.switching.take_if(|(id, until)| late > *until || self.models.iter().any(|m| m["id"] == id.as_str() && (m["selected"] == true || m["error"].is_string())));
-                self.models_due = (downloading || self.switching.is_some() || self.setup == Setup::Needed).then_some(self.clock + MODELS);
-            }
+            Ask::Models => self.received_models(answer),
             Ask::UseModel(id) if ok => {
                 self.switching = Some((id, self.clock + SWITCH));
-                self.engine.ask(Ask::Models);
+                self.models_changed();
             }
             Ask::CancelModel(id) if ok => {
                 // A setup download is a switch too; cancelled, its row must offer Download again at once.
                 self.switching.take_if(|(to, _)| *to == id);
-                self.engine.ask(Ask::Models);
+                self.models_changed();
             }
-            Ask::DownloadModel(_) if ok => self.engine.ask(Ask::Models),
+            Ask::DownloadModel(_) if ok => self.models_changed(),
             Ask::Fix { .. } if ok => {
                 self.close_panel(tx);
                 self.load_settings();
@@ -570,7 +630,7 @@ impl State {
                 self.reload();
             }
             // Asked in passing; the page still works without an answer.
-            Ask::Microphones | Ask::Models => {}
+            Ask::Microphones => {}
             _ if !ok => self.say(error),
             _ => {}
         }
@@ -627,9 +687,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             }
         }
     }
-    if s.page == Page::Settings && s.models_due.is_some_and(|due| t >= due) {
-        s.models_due = None;
-        s.engine.ask(Ask::Models);
+    if s.next_model_check().is_some_and(|due| t >= due) {
+        s.query_models();
     }
     if s.copied.is_some() && t >= s.copied_until {
         s.copied = None;
@@ -653,7 +712,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         (_, true) => Duration::from_millis(42),
         _ => Duration::from_secs_f64(MINUTE),
     };
-    if let Some(due) = s.models_due.filter(|_| s.page == Page::Settings) {
+    if let Some(due) = s.next_model_check() {
         wait = wait.min(Duration::from_secs_f64((due - t).max(0.0)));
     }
     if let Some(note) = &s.note {
@@ -696,16 +755,9 @@ impl Setup {
 
 fn watch(s: &mut State, wake: Waker) {
     s.engine.listen(wake.clone());
-    s.engine.ask(Ask::Models);
-    let page = std::env::var("KOETT_OPEN").unwrap_or_default();
-    match page.as_str() {
-        "settings" => s.open_page(Page::Settings),
-        "words" => s.open_page(Page::Words),
-        "model" => {
-            s.open_page(Page::Settings);
-            s.tab = Tab::Model;
-        }
-        _ => {}
+    s.query_models();
+    if let Ok(page) = std::env::var("KOETT_OPEN") {
+        s.request_page(&page);
     }
     let (tell, changed) = channel();
     s.changed = Some(changed);
@@ -804,16 +856,48 @@ fn main() {
         poll: Some(poll),
         ..AppSpec::new("Koett", (1000.0, 660.0), State::new, shell::view)
     };
-    App::new(spec)
+    let app = App::new(spec)
         .app_id("com.olledyberg.KoettWindow")
         .on_quit(State::closing)
-        .window_options(WindowOptions::default().borderless(true).resizable(true))
-        .run();
+        .window_options(WindowOptions::default().borderless(true).resizable(true));
+    reopen::listen(app.handle());
+    app.run();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setup_retries_on_home_and_recovers_to_the_picker() {
+        let mut s = State::new();
+        s.clock = 4.0;
+        s.received_models(&serde_json::json!({"ok":false}));
+        assert_eq!(s.page, Page::Today);
+        assert_eq!(s.next_model_check(), Some(5.0));
+        s.clock = 5.0;
+        s.received_models(&serde_json::json!({"models":[{"id":"compact","downloaded":false}]}));
+        assert_eq!(s.setup, Setup::Needed);
+        assert_eq!((s.page.clone(), s.tab), (Page::Settings, Tab::Model));
+        assert_eq!(s.model_failures, 0);
+        assert_eq!(s.next_model_check(), Some(6.0));
+    }
+
+    #[test]
+    fn setup_stops_after_three_failures_and_manual_retry_can_recover() {
+        let mut s = State::new();
+        for bad in [serde_json::json!({"ok":false}), serde_json::json!({}), serde_json::json!({"models":[]})] {
+            s.received_models(&bad);
+        }
+        assert_eq!(s.model_failures, MODEL_ATTEMPTS);
+        assert_eq!(s.next_model_check(), None);
+        assert_eq!((s.page.clone(), s.tab), (Page::Settings, Tab::Model));
+        s.retry_models();
+        assert_eq!(s.model_failures, 0);
+        s.received_models(&serde_json::json!({"models":[{"id":"compact","selected":true,"downloaded":true}]}));
+        assert_eq!(s.setup, Setup::Done);
+        assert_eq!(s.next_model_check(), None);
+    }
 
     #[test]
     fn setup_download_uses_the_model_and_later_downloads_only() {

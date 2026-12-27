@@ -209,6 +209,13 @@ impl Draw<'_> {
     }
 
     fn model(&self) -> El {
+        if self.s.model_failures >= crate::MODEL_ATTEMPTS {
+            let retry = pill_button(self.look, "Retry", false).on_press(|s: &mut State| s.retry_models());
+            return self.card(vec![self.row("Couldn’t load speech models", retry)]);
+        }
+        if self.s.models.is_empty() {
+            return text("Loading speech models…").font(plain(self.k)).color(self.look.ink);
+        }
         let busy = self.s.switching.is_some() || self.s.models.iter().any(|m| !m["downloading"].is_null());
         self.s.models.iter().fold(col().w(self.width).gap(4.0), |c, m| {
             let id = m["id"].as_str().unwrap_or_default();
