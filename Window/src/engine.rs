@@ -15,6 +15,16 @@ pub enum Ask {
     /// Saves these settings, as JSON.
     Set(String),
     Delete(String),
+    Versions(String),
+    Retranscribe {
+        id: String,
+        model: Option<String>,
+        reformat: bool,
+    },
+    Restore {
+        id: String,
+        version_id: Option<i64>,
+    },
     Fix {
         id: String,
         wrong: String,
@@ -38,6 +48,28 @@ impl Ask {
             Ask::Reload => &["settings-reload"],
             Ask::Set(changes) => &["settings-set", changes],
             Ask::Delete(id) => &["history-delete", id],
+            Ask::Versions(id) => &["history-versions", id],
+            Ask::Retranscribe {
+                id,
+                model,
+                reformat,
+            } => {
+                let mut out = vec!["history-retranscribe".into(), id.clone()];
+                if *reformat {
+                    out.push("--reformat".into());
+                } else if let Some(model) = model {
+                    out.push("--model".into());
+                    out.push(model.clone());
+                }
+                return out;
+            }
+            Ask::Restore { id, version_id } => {
+                let mut out = vec!["history-restore".into(), id.clone()];
+                if let Some(vid) = version_id {
+                    out.push(vid.to_string());
+                }
+                return out;
+            }
             Ask::Fix {
                 id,
                 wrong,

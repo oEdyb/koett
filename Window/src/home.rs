@@ -3,6 +3,7 @@
 use rune::text::measure_lines;
 use rune::{Cursor, El, ScrollSpec, TextStyle, Tx, col, el, icon, row, text};
 
+use crate::history::Sentence;
 use crate::look::{LABEL, Look, body, frame, icon_button, keys, pill_button, type_scale};
 use crate::scene::{ACTIONS_H, GROUND, Placed};
 use crate::{Page, State, icons};
@@ -16,9 +17,18 @@ const LINES: usize = 3;
 /// Longest text one row lays out; the rest is a copy away.
 const ROW_CHARS: usize = 6000;
 
-/// Room the buttons of a row take: Copy, and Fix and Delete while the app runs.
+/// Room the buttons of a row take: Copy, and Retry/Undo/Fix/Delete while the app runs.
 fn actions_width(s: &State) -> f32 {
-    ACTIONS_H * if s.engine.on() { 3.0 } else { 1.0 }
+    let count = if !s.engine.on() {
+        1.0
+    } else if s.shown.iter().any(|r| r.version_count > 1) {
+        5.0
+    } else if s.shown.iter().any(|r| r.has_audio) {
+        4.0
+    } else {
+        3.0
+    };
+    ACTIONS_H * count
 }
 
 /// The time, the words and the row's buttons, filling the page column.
@@ -120,7 +130,7 @@ pub fn page(s: &State, look: &Look, (w, h): (f32, f32), heights: Vec<f32>, page:
                 )
                 .child(words)
                 .child(
-                    actions(s, look, &r.id)
+                    actions(s, look, r)
                         .self_start()
                         .mt((body.line_px() - ACTIONS_H) / 2.0),
                 )
@@ -154,7 +164,8 @@ fn clip(text: &str) -> &str {
 }
 
 /// A row's own buttons, shown while the pointer or the keyboard is on it.
-fn actions(s: &State, look: &Look, id: &str) -> El {
+fn actions(s: &State, look: &Look, sentence: &Sentence) -> El {
+    let id = sentence.id.as_str();
     let button = |glyph, name| icon_button(look.ink, look.ink(0.12), glyph, name, ACTIONS_H);
     let copy = if s.copied.as_deref() == Some(id) {
         &icons::DONE
@@ -162,7 +173,7 @@ fn actions(s: &State, look: &Look, id: &str) -> El {
         &icons::COPY
     };
     let (copied, fixed, deleted) = (id.to_string(), id.to_string(), id.to_string());
-    let row = row()
+    let mut row = row()
         .key(format!("actions:{id}"))
         .radius(13.0)
         .fill(look.pop)
@@ -174,6 +185,20 @@ fn actions(s: &State, look: &Look, id: &str) -> El {
         );
     if !s.engine.on() {
         return row;
+    }
+    if sentence.has_audio || sentence.version_count > 1 {
+        let retried = id.to_string();
+        row = row.child(
+            button(&icons::RETRY, "Retry")
+                .on_press(move |s: &mut State, tx: &mut Tx| s.begin_retry(&retried, tx)),
+        );
+    }
+    if sentence.version_count > 1 {
+        let undone = id.to_string();
+        row = row.child(
+            button(&icons::UNDO, "Undo")
+                .on_press(move |s: &mut State, _: &mut Tx| s.restore_version(&undone, None)),
+        );
     }
     row.child(
         button(&icons::FIX, "Fix a word")

@@ -103,8 +103,13 @@ pub(super) fn finish_completion(
     outcome: super::Outcome,
 ) {
     let delivered = super::report_outcome(tray, outcome);
-    let saved = crate::history::append_transcript_with_raw_resilient(model, text, raw)
-        .inspect(|_| crate::transcription::recovery::transcript_saved(session));
+    let saved =
+        crate::history::append_transcript_with_raw_resilient(model, text, raw).inspect(|outcome| {
+            crate::transcription::recovery::transcript_saved_for_record(
+                session,
+                outcome.record_id.as_deref(),
+            )
+        });
     if let Err(error) = delivered {
         super::update_tray_status(tray, &format!("@error:{error}"));
     }
@@ -241,6 +246,7 @@ mod tests {
             Ok(SaveOutcome {
                 fallback: fallback.map(PathBuf::from),
                 last_warning: last_warning.map(Into::into),
+                record_id: None,
             })
         };
         let cases = [

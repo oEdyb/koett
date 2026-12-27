@@ -5,17 +5,35 @@ extension Notification.Name {
     static let transcriptHistoryChanged = Notification.Name("KoettTranscriptHistoryChanged")
 }
 
+enum RetranscribeOption: Equatable, Sendable {
+    case engine(SpeechEngine)
+    case reapplyDictionary
+}
+
+struct RetranscribeResult: Equatable, Sendable {
+    let model: String
+    let text: String
+    let rawText: String?
+    let asrMS: Int64
+}
+
 @MainActor
 final class HistoryModel: ObservableObject {
     @Published var query = ""
     @Published private(set) var rows: [HistorySummary] = []
     @Published private(set) var selected: TranscriptRecord?
     @Published private(set) var selectedID: String?
+    @Published private(set) var selectedAudio: TranscriptAudio?
+    @Published private(set) var selectedVersions: [TranscriptVersion] = []
+    @Published private(set) var isRetranscribing = false
+    @Published var showDiff = false
     @Published private(set) var isLoading = false
     @Published private(set) var error: String?
     @Published private(set) var hasLegacyArchive = false
     @Published private(set) var hasPreviousPage = false
     @Published private(set) var hasNextPage = false
+    @Published private(set) var availableEngines: [SpeechEngine]
+    var retranscribe: (@MainActor (TranscriptRecord, TranscriptAudio?, RetranscribeOption) async throws -> RetranscribeResult)?
     private let store: TranscriptStore
     private var pageTask: Task<Void, Never>?
     private var detailTask: Task<Void, Never>?
@@ -26,9 +44,26 @@ final class HistoryModel: ObservableObject {
     /// Where meeting bundles live; a meeting row opens its note from there.
     let meetingRoot: URL?
 
-    init(store: TranscriptStore, meetingRoot: URL? = nil) {
+    init(
+        store: TranscriptStore,
+        meetingRoot: URL? = nil,
+        availableEngines: [SpeechEngine] = [],
+        retranscribe: (@MainActor (TranscriptRecord, TranscriptAudio?, RetranscribeOption) async throws -> RetranscribeResult)? = nil
+    ) {
         self.store = store
         self.meetingRoot = meetingRoot
+        self.availableEngines = availableEngines
+        self.retranscribe = retranscribe
+    }
+
+    func updateAvailableEngines(_ engines: [SpeechEngine]) {
+        availableEngines = engines
+    }
+
+    func comparisonBaseline(for current: TranscriptRecord) -> TranscriptVersion? {
+        selectedVersions.first {
+            $0.model != current.model || $0.text != current.text || $0.rawText != current.rawText
+        }
     }
 
     /// The meeting's exported note, else its transcript in the bundle.
@@ -66,6 +101,9 @@ final class HistoryModel: ObservableObject {
         detailGeneration += 1
         selectedID = nil
         selected = nil
+        selectedAudio = nil
+        selectedVersions = []
+        showDiff = false
     }
 
     func select(_ id: String?) {
@@ -75,17 +113,86 @@ final class HistoryModel: ObservableObject {
         let version = detailGeneration
         selectedID = id
         selected = nil
+        selectedAudio = nil
+        selectedVersions = []
+        showDiff = false
         error = nil
         let store = store
         detailTask = Task {
             do {
-                let record = try await Task.detached(priority: .userInitiated) { try store.get(id) }.value
+                let loaded = try await Task.detached(priority: .userInitiated) {
+                    (try store.get(id), try store.audio(for: id), try store.versions(for: id))
+                }.value
                 guard !Task.isCancelled, version == detailGeneration else { return }
-                guard let record else { throw HistoryFailure(message: "Transcript is no longer available.") }
+                guard let record = loaded.0 else { throw HistoryFailure(message: "Transcript is no longer available.") }
+                selectedAudio = loaded.1
+                selectedVersions = loaded.2
                 selected = record
             } catch {
                 guard !Task.isCancelled, version == detailGeneration else { return }
                 self.error = "Could not load transcript: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    @discardableResult
+    func retranscribeSelected(with option: RetranscribeOption) -> Task<Void, Never>? {
+        guard !isRetranscribing, let record = selected, let retranscribe else { return nil }
+        if case .engine = option, selectedAudio == nil {
+            error = "Original audio is no longer available for this transcript."
+            return nil
+        }
+        isRetranscribing = true
+        error = nil
+        let recordID = record.id
+        let audio = selectedAudio
+        let store = store
+        return Task {
+            do {
+                let result = try await retranscribe(record, audio, option)
+                let updated = try await Task.detached(priority: .userInitiated) {
+                    _ = try store.recordRetranscription(
+                        transcriptID: recordID,
+                        model: result.model,
+                        text: result.text,
+                        rawText: result.rawText,
+                        asrMS: result.asrMS
+                    )
+                    return (try store.get(recordID), try store.versions(for: recordID))
+                }.value
+                if selectedID == recordID {
+                    selected = updated.0
+                    selectedVersions = updated.1
+                }
+                isRetranscribing = false
+                NotificationCenter.default.post(name: .transcriptHistoryChanged, object: nil)
+            } catch {
+                self.error = "Could not retranscribe: \(error.localizedDescription)"
+                isRetranscribing = false
+            }
+        }
+    }
+
+    @discardableResult
+    func restoreVersion(_ versionID: Int64? = nil) -> Task<Void, Never>? {
+        guard !isRetranscribing, let record = selected else { return nil }
+        let recordID = record.id
+        let store = store
+        error = nil
+        return Task {
+            do {
+                let updated = try await Task.detached(priority: .userInitiated) {
+                    let restored = try store.restoreVersion(transcriptID: recordID, versionID: versionID)
+                    let versions = try store.versions(for: recordID)
+                    return (restored, versions)
+                }.value
+                if selectedID == recordID {
+                    selected = updated.0
+                    selectedVersions = updated.1
+                }
+                NotificationCenter.default.post(name: .transcriptHistoryChanged, object: nil)
+            } catch {
+                self.error = "Could not restore version: \(error.localizedDescription)"
             }
         }
     }

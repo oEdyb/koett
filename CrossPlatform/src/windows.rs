@@ -2330,8 +2330,13 @@ impl WindowsApp {
         let failed = delivery_error.is_some();
         let storage = history::append_transcript_with_raw_resilient(model, text, raw);
         let saved = storage.is_ok();
-        if saved && let Some(session) = self.delivering.take() {
-            crate::transcription::recovery::transcript_saved(session);
+        if let Ok(outcome) = &storage
+            && let Some(session) = self.delivering.take()
+        {
+            crate::transcription::recovery::transcript_saved_for_record(
+                session,
+                outcome.record_id.as_deref(),
+            );
         }
         let history_error = storage.map_or_else(Some, |outcome| {
             outcome.warning_with_fallback(|path| {

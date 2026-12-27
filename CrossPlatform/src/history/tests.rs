@@ -751,6 +751,220 @@ fn meeting_only_page_filters_before_limit_and_replacement_updates_fts() {
             .connection
             .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        2
+        3
     );
+}
+
+fn write_test_wav(path: &std::path::Path, sample_rate: u32, samples: usize) {
+    let data_bytes = (samples * 2) as u32;
+    let mut bytes = Vec::with_capacity(44 + data_bytes as usize);
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(data_bytes + 36).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    bytes.extend_from_slice(&sample_rate.to_le_bytes());
+    bytes.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+    bytes.extend_from_slice(b"\x02\0\x10\0data");
+    bytes.extend_from_slice(&data_bytes.to_le_bytes());
+    bytes.resize(44 + data_bytes as usize, 0);
+    fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn schema_v2_upgrades_to_v3_preserving_rows_and_fts_search() {
+    let temp = Temp::new();
+    let store = HistoryStore::open(temp.db()).unwrap();
+    let original = record("v2-row");
+    store.save(&original).unwrap();
+    store
+        .connection
+        .execute_batch(
+            "DROP TABLE transcript_audio; DROP TABLE transcript_versions; PRAGMA user_version = 2;",
+        )
+        .unwrap();
+    drop(store);
+
+    let upgraded = HistoryStore::open(temp.db()).unwrap();
+    let version: i64 = upgraded
+        .connection
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 3);
+    assert_eq!(upgraded.get("v2-row").unwrap(), Some(original));
+    assert_eq!(upgraded.page("literal", None, 10, None).unwrap().len(), 1);
+    assert!(upgraded.audio("v2-row").unwrap().is_none());
+    assert!(upgraded.versions("v2-row").unwrap().is_empty());
+    assert!(open_read_only(&temp.db()).unwrap().is_some());
+}
+
+#[test]
+fn retranscription_snapshots_original_updates_fts_and_restores_non_destructively() {
+    let temp = Temp::new();
+    let store = HistoryStore::open(temp.db()).unwrap();
+    let original = HistoryRecord {
+        id: "retry-1".into(),
+        created_at_ms: 1_000,
+        model: "parakeet-compact".into(),
+        text: "originalalpha sentence".into(),
+        raw_text: None,
+    };
+    store.save(&original).unwrap();
+
+    let v2 = store
+        .record_retranscription(
+            "retry-1",
+            "cohere-transcribe-2",
+            "secondbeta sentence",
+            Some("raw secondbeta"),
+            412,
+            2_000,
+        )
+        .unwrap();
+    let v3 = store
+        .record_retranscription(
+            "retry-1",
+            "parakeet-v3",
+            "thirdgamma sentence",
+            None,
+            280,
+            3_000,
+        )
+        .unwrap();
+
+    let versions = store.versions("retry-1").unwrap();
+    assert_eq!(versions.len(), 3);
+    assert_eq!(versions[0].id, v3.id);
+    assert_eq!(versions[1].id, v2.id);
+    assert_eq!(versions[2].text, "originalalpha sentence");
+    assert_eq!(versions[2].model, "parakeet-compact");
+    assert_eq!(versions[2].asr_ms, 0);
+    assert_eq!(versions[2].created_at_ms, 1_000);
+
+    // FTS5 reflects the active transcription.
+    assert!(
+        store
+            .page("originalalpha", None, 10, None)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(store.page("thirdgamma", None, 10, None).unwrap().len(), 1);
+
+    // 1-click Undo restores the previous differing version (v2) non-destructively.
+    let undone = store.restore_version("retry-1", None).unwrap();
+    assert_eq!(undone.text, "secondbeta sentence");
+    assert_eq!(undone.model, "cohere-transcribe-2");
+    assert_eq!(undone.raw_text.as_deref(), Some("raw secondbeta"));
+    assert_eq!(store.versions("retry-1").unwrap().len(), 3);
+    assert_eq!(store.page("secondbeta", None, 10, None).unwrap().len(), 1);
+    assert!(store.page("thirdgamma", None, 10, None).unwrap().is_empty());
+
+    // Explicit restore returns to the original v1 without losing v2 or v3.
+    let original_vid = versions[2].id;
+    let restored = store
+        .restore_version("retry-1", Some(original_vid))
+        .unwrap();
+    assert_eq!(restored.text, "originalalpha sentence");
+    assert_eq!(restored.model, "parakeet-compact");
+    assert_eq!(store.versions("retry-1").unwrap().len(), 3);
+    assert_eq!(
+        store.page("originalalpha", None, 10, None).unwrap().len(),
+        1
+    );
+}
+
+#[test]
+fn audio_archive_protects_permissions_and_prunes_by_age_and_size() {
+    let temp = Temp::new();
+    let store = HistoryStore::open(temp.db()).unwrap();
+    let audio_dir = temp.0.join("Audio History");
+    let spool_dir = temp.0.join("spool");
+    fs::create_dir_all(&spool_dir).unwrap();
+
+    // 1 second of 16 kHz mono 16-bit PCM = 32,044 bytes, duration = 1000 ms.
+    let wav1 = spool_dir.join("clip1.wav");
+    write_test_wav(&wav1, 16_000, 16_000);
+    let a1 = audio::archive_spooled_in(&wav1, "clip-1", &audio_dir, &store, 10_000, 100_000, 1_000)
+        .unwrap();
+    assert!(!wav1.exists());
+    assert!(std::path::Path::new(&a1.audio_path).is_file());
+    assert_eq!(a1.duration_ms, 1_000);
+    assert_eq!(a1.byte_size, 32_044);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(
+            fs::metadata(&a1.audio_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    // Second clip fits under 100 KB cap.
+    let wav2 = spool_dir.join("clip2.wav");
+    write_test_wav(&wav2, 16_000, 16_000);
+    let a2 = audio::archive_spooled_in(&wav2, "clip-2", &audio_dir, &store, 10_000, 100_000, 5_000)
+        .unwrap();
+    assert!(store.audio("clip-1").unwrap().is_some());
+    assert!(store.audio("clip-2").unwrap().is_some());
+
+    // Third clip at t=12_000 expires clip-1 by age (> 10_000 ms) and caps bytes to 40_000 (evicting clip-2 too).
+    let wav3 = spool_dir.join("clip3.wav");
+    write_test_wav(&wav3, 16_000, 16_000);
+    let a3 = audio::archive_spooled_in(&wav3, "clip-3", &audio_dir, &store, 10_000, 40_000, 12_000)
+        .unwrap();
+    assert!(store.audio("clip-1").unwrap().is_none());
+    assert!(store.audio("clip-2").unwrap().is_none());
+    assert!(store.audio("clip-3").unwrap().is_some());
+    assert!(!std::path::Path::new(&a1.audio_path).exists());
+    assert!(!std::path::Path::new(&a2.audio_path).exists());
+    assert!(std::path::Path::new(&a3.audio_path).is_file());
+}
+
+#[test]
+fn delete_cleans_up_versions_audio_metadata_and_only_archived_files() {
+    let temp = Temp::new();
+    let store = HistoryStore::open(temp.db()).unwrap();
+    let audio_dir = temp.0.join("Audio History");
+    let spool_dir = temp.0.join("spool");
+    fs::create_dir_all(&spool_dir).unwrap();
+
+    store.save(&record("del-1")).unwrap();
+    store
+        .record_retranscription("del-1", "cohere", "retried text", None, 100, 200)
+        .unwrap();
+    let wav = spool_dir.join("del1.wav");
+    write_test_wav(&wav, 16_000, 1_600);
+    let archived =
+        audio::archive_spooled_in(&wav, "del-1", &audio_dir, &store, 10_000, 100_000, 300).unwrap();
+    assert!(std::path::Path::new(&archived.audio_path).is_file());
+
+    // External file outside audio_dir must never be removed by delete.
+    store.save(&record("del-ext")).unwrap();
+    let outside = temp.0.join("keep-me.wav");
+    write_test_wav(&outside, 16_000, 1_600);
+    store
+        .attach_audio(&HistoryAudio {
+            transcript_id: "del-ext".into(),
+            audio_path: outside.to_str().unwrap().into(),
+            duration_ms: 100,
+            byte_size: 3_244,
+            created_at_ms: 300,
+        })
+        .unwrap();
+
+    assert!(
+        store
+            .delete_with_audio_dir("del-1", Some(&audio_dir))
+            .unwrap()
+    );
+    assert!(store.get("del-1").unwrap().is_none());
+    assert!(store.versions("del-1").unwrap().is_empty());
+    assert!(store.audio("del-1").unwrap().is_none());
+    assert!(!std::path::Path::new(&archived.audio_path).exists());
+
+    assert!(
+        store
+            .delete_with_audio_dir("del-ext", Some(&audio_dir))
+            .unwrap()
+    );
+    assert!(store.audio("del-ext").unwrap().is_none());
+    assert!(outside.is_file());
 }

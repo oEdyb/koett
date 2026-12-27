@@ -188,7 +188,7 @@ final class MeetingPublicationTests: XCTestCase {
         XCTAssertEqual(try database.statement("PRAGMA user_version") {
             _ = try database.step($0)
             return Int(database.integer($0, 0))
-        }, 2)
+        }, 3)
     }
 
     @MainActor

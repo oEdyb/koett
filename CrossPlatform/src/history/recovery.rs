@@ -6,6 +6,7 @@ use std::sync::{Mutex, OnceLock};
 pub struct SaveOutcome {
     pub fallback: Option<PathBuf>,
     pub last_warning: Option<String>,
+    pub record_id: Option<String>,
 }
 
 impl SaveOutcome {
@@ -185,6 +186,7 @@ fn persist_to(
     };
     match (saved, last_saved) {
         (Ok(fallback), last_saved) => Ok(SaveOutcome {
+            record_id: fallback.is_none().then_some(record.id),
             fallback,
             last_warning: last_saved
                 .err()
@@ -370,6 +372,7 @@ mod tests {
         let SaveOutcome {
             fallback,
             last_warning,
+            record_id,
         } = persist_to(
             &mut state,
             record.clone(),
@@ -380,6 +383,7 @@ mod tests {
         )
         .expect("a successful SQLite save is durable");
         assert_eq!(fallback, None);
+        assert_eq!(record_id.as_deref(), Some(record.id.as_str()));
         assert!(last_warning.is_some_and(|warning| {
             warning.starts_with("Transcript saved · Last action in memory: ")
         }));

@@ -64,6 +64,37 @@ impl Page {
 pub enum Panel {
     Report,
     Fix,
+    Retry,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RetryModel {
+    pub id: String,
+    pub label: String,
+    pub model_name: String,
+    pub installed: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RetryVersion {
+    pub id: i64,
+    pub model: String,
+    pub text: String,
+    pub asr_ms: i64,
+    pub created_at_ms: i64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct RetryState {
+    pub id: String,
+    pub current_model: String,
+    pub current_text: String,
+    pub has_audio: bool,
+    pub loading: bool,
+    pub busy: bool,
+    pub problem: Option<String>,
+    pub models: Vec<RetryModel>,
+    pub versions: Vec<RetryVersion>,
 }
 
 /// A short message at the bottom. A deleted sentence waits here until it is too late to undo.
@@ -120,6 +151,7 @@ pub struct State {
     fix_said: TextEdit,
     fix_sure: bool,
     fix_problem: Option<String>,
+    retry: RetryState,
     days: Vec<Day>,
     days_at: Rc<Cell<usize>>,
     top_day: usize,
@@ -198,6 +230,7 @@ impl State {
             fix_said: TextEdit::new(""),
             fix_sure: false,
             fix_problem: None,
+            retry: RetryState::default(),
             days: Vec::new(),
             days_at: Rc::default(),
             top_day: 0,
@@ -462,6 +495,41 @@ impl State {
         tx.focus_when_shown("fix-heard", false);
     }
 
+    fn begin_retry(&mut self, id: &str, tx: &mut Tx) {
+        self.retry = RetryState {
+            id: id.to_string(),
+            loading: true,
+            ..RetryState::default()
+        };
+        self.panel = Some(Panel::Retry);
+        self.engine.ask(Ask::Versions(id.to_string()));
+        tx.request_poll();
+    }
+
+    fn retranscribe(&mut self, model: Option<String>, reformat: bool) {
+        if self.retry.busy || self.retry.id.is_empty() {
+            return;
+        }
+        self.retry.busy = true;
+        self.retry.problem = None;
+        self.engine.ask(Ask::Retranscribe {
+            id: self.retry.id.clone(),
+            model,
+            reformat,
+        });
+    }
+
+    fn restore_version(&mut self, id: &str, version_id: Option<i64>) {
+        if self.panel == Some(Panel::Retry) && self.retry.id == id {
+            self.retry.busy = true;
+            self.retry.problem = None;
+        }
+        self.engine.ask(Ask::Restore {
+            id: id.to_string(),
+            version_id,
+        });
+    }
+
     fn fix(&mut self, _: &mut Tx) {
         let (wrong, right) = (
             self.fix_heard.text.trim().to_string(),
@@ -721,6 +789,81 @@ impl State {
                 self.fix_sure = answer["confirm"] == true;
                 self.fix_problem = Some(error);
             }
+            Ask::Versions(id) if ok => {
+                if self.retry.id == id {
+                    self.retry.loading = false;
+                    self.retry.busy = false;
+                    self.retry.problem = None;
+                    self.retry.current_model = answer["current"]["model"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string();
+                    self.retry.current_text = answer["current"]["text"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string();
+                    self.retry.has_audio = answer["has_audio"] == true;
+                    self.retry.models = parse_retry_models(&answer["models"]);
+                    self.retry.versions = parse_retry_versions(&answer["versions"]);
+                }
+            }
+            Ask::Versions(id) => {
+                if self.retry.id == id {
+                    self.retry.loading = false;
+                    self.retry.busy = false;
+                    self.retry.problem = Some(error);
+                }
+            }
+            Ask::Retranscribe { id, .. } if ok => {
+                self.reload();
+                if self.retry.id == id {
+                    self.retry.busy = false;
+                    self.retry.problem = None;
+                    self.retry.current_model = answer["version"]["model"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string();
+                    self.retry.current_text = answer["version"]["text"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string();
+                    self.retry.versions = parse_retry_versions(&answer["versions"]);
+                }
+            }
+            Ask::Retranscribe { id, .. } => {
+                if self.retry.id == id {
+                    self.retry.busy = false;
+                    self.retry.problem = Some(error);
+                } else {
+                    self.say(error);
+                }
+            }
+            Ask::Restore { id, .. } if ok => {
+                self.reload();
+                if self.retry.id == id {
+                    self.retry.busy = false;
+                    self.retry.problem = None;
+                    self.retry.current_model = answer["record"]["model"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string();
+                    self.retry.current_text = answer["record"]["text"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string();
+                    self.retry.versions = parse_retry_versions(&answer["versions"]);
+                } else {
+                    self.say("Restored previous version".into());
+                }
+            }
+            Ask::Restore { id, .. } => {
+                if self.retry.id == id {
+                    self.retry.busy = false;
+                    self.retry.problem = Some(error);
+                } else {
+                    self.say(error);
+                }
+            }
             Ask::File(path) if ok => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                 self.say(format!("Transcribing {name}"));
@@ -758,6 +901,74 @@ fn escape(s: &str) -> String {
         }
         out
     })
+}
+
+fn parse_retry_models(value: &Value) -> Vec<RetryModel> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            Some(RetryModel {
+                id: m["id"].as_str()?.to_string(),
+                label: m["label"].as_str()?.to_string(),
+                model_name: m["model_name"].as_str().unwrap_or_default().to_string(),
+                installed: m["installed"] == true,
+            })
+        })
+        .collect()
+}
+
+fn parse_retry_versions(value: &Value) -> Vec<RetryVersion> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| {
+            Some(RetryVersion {
+                id: v["id"].as_i64()?,
+                model: v["model"].as_str()?.to_string(),
+                text: v["text"].as_str()?.to_string(),
+                asr_ms: v["asr_ms"].as_i64().unwrap_or(0),
+                created_at_ms: v["created_at_ms"].as_i64().unwrap_or(0),
+            })
+        })
+        .collect()
+}
+
+/// Concise single-line word diff comparing `before` to `after`.
+pub fn word_diff(before: &str, after: &str) -> String {
+    let a: Vec<&str> = before.split_whitespace().collect();
+    let b: Vec<&str> = after.split_whitespace().collect();
+    let mut lcs = vec![vec![0_usize; b.len() + 1]; a.len() + 1];
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            lcs[i][j] = if a[i] == b[j] {
+                lcs[i + 1][j + 1] + 1
+            } else {
+                lcs[i + 1][j].max(lcs[i][j + 1])
+            };
+        }
+    }
+    let mut parts = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() || j < b.len() {
+        if i < a.len() && j < b.len() && a[i] == b[j] {
+            i += 1;
+            j += 1;
+        } else if i < a.len() && (j == b.len() || lcs[i + 1][j] >= lcs[i][j + 1]) {
+            parts.push(format!("-{}", a[i]));
+            i += 1;
+        } else {
+            parts.push(format!("+{}", b[j]));
+            j += 1;
+        }
+    }
+    if parts.is_empty() {
+        "No text changes".into()
+    } else {
+        parts.join(" ")
+    }
 }
 
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
@@ -1030,5 +1241,14 @@ mod tests {
         // A model that shows up downloaded (say from the command line) does not end setup by itself.
         assert_eq!(Setup::Needed.next(true, false), Setup::Needed);
         assert_eq!(Setup::Needed.next(true, true), Setup::Ready);
+    }
+
+    #[test]
+    fn word_diff_highlights_removed_and_added_words() {
+        assert_eq!(
+            word_diff("hello fuid audio world", "hello FluidAudio world"),
+            "-fuid -audio +FluidAudio"
+        );
+        assert_eq!(word_diff("same words", "same words"), "No text changes");
     }
 }

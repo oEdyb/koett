@@ -24,6 +24,10 @@ pub fn history_file() -> Result<PathBuf, String> {
     Ok(project_directories()?.data_dir().join("Transcripts.md"))
 }
 
+pub fn history_audio_directory() -> Result<PathBuf, String> {
+    Ok(project_directories()?.data_dir().join("Audio History"))
+}
+
 /// Corrections made with "Fix a word", kept apart from the shared history database.
 pub fn corrections_file() -> Result<PathBuf, String> {
     Ok(project_directories()?.data_dir().join("Corrections.json"))
@@ -94,7 +98,7 @@ pub fn model_install_log() -> Result<PathBuf, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{history_file, meetings_directory, settings_file};
+    use super::{history_audio_directory, history_file, meetings_directory, settings_file};
 
     #[test]
     fn settings_and_history_use_platform_directories() {
@@ -108,11 +112,15 @@ mod tests {
     }
 
     #[test]
-    fn meetings_use_the_same_data_directory_as_history() {
+    fn meetings_and_audio_history_use_the_same_data_directory_as_history() {
         let history = history_file().unwrap();
         assert_eq!(
             meetings_directory().unwrap(),
             history.with_file_name("Meetings")
+        );
+        assert_eq!(
+            history_audio_directory().unwrap(),
+            history.with_file_name("Audio History")
         );
     }
 }

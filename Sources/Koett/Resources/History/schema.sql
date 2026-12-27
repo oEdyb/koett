@@ -51,4 +51,24 @@ CREATE INDEX IF NOT EXISTS history_import_records_transcript
 CREATE TABLE IF NOT EXISTS history_native_records (
     transcript_id TEXT PRIMARY KEY NOT NULL
 );
-PRAGMA user_version = 2;
+CREATE TABLE IF NOT EXISTS transcript_audio (
+    transcript_id TEXT PRIMARY KEY NOT NULL,
+    audio_path TEXT NOT NULL,
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    byte_size INTEGER NOT NULL DEFAULT 0,
+    created_at_ms INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS transcript_audio_created
+    ON transcript_audio(created_at_ms ASC, transcript_id ASC);
+CREATE TABLE IF NOT EXISTS transcript_versions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    transcript_id TEXT NOT NULL,
+    model TEXT NOT NULL,
+    text TEXT NOT NULL,
+    raw_text TEXT,
+    asr_ms INTEGER NOT NULL DEFAULT 0,
+    created_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS transcript_versions_lookup
+    ON transcript_versions(transcript_id, id DESC);
+PRAGMA user_version = 3;

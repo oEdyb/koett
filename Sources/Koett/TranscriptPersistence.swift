@@ -109,14 +109,26 @@ final class TranscriptPersistence {
         )
     }
 
+    struct AudioArchiveRequest: Sendable {
+        let url: URL
+        let durationMS: Int64
+        let store: HistoryAudioStore
+        let removeSource: Bool
+    }
+
     /// Callers that deliver text synchronously enqueue I/O after delivery. Marking
     /// the record volatile BEFORE scheduling keeps quit/relaunch protection valid.
     @discardableResult
     func enqueue(
-        _ record: TranscriptRecord, keepAsLast: Bool = false,
+        _ record: TranscriptRecord,
+        keepAsLast: Bool = false,
+        audioArchive: AudioArchiveRequest? = nil,
         completion: @escaping @MainActor (Outcome) -> Void = { _ in }
     ) -> Outcome {
         guard record.hasText else {
+            if let audioArchive, audioArchive.removeSource {
+                try? FileManager.default.removeItem(at: audioArchive.url)
+            }
             let outcome = Outcome(historySaved: false, recoveryURL: nil, lastTranscriptSaved: false, warning: nil)
             completion(outcome)
             return outcome
@@ -130,7 +142,23 @@ final class TranscriptPersistence {
         queuedWork = Task {
             await previous?.value
             let outcome = await Task.detached(priority: .utility) {
-                Self.write(record, history: history, recovery: recovery, keepAsLast: keepAsLast)
+                let outcome = Self.write(record, history: history, recovery: recovery, keepAsLast: keepAsLast)
+                if outcome.historySaved, let audioArchive {
+                    do {
+                        _ = try audioArchive.store.archive(
+                            audioURL: audioArchive.url,
+                            transcriptID: record.id,
+                            durationMS: audioArchive.durationMS,
+                            store: history
+                        )
+                    } catch {
+                        Self.log("Transcript audio could not be archived", error)
+                    }
+                }
+                if let audioArchive, audioArchive.removeSource {
+                    try? FileManager.default.removeItem(at: audioArchive.url)
+                }
+                return outcome
             }.value
             apply(outcome, to: record)
             completion(outcome)

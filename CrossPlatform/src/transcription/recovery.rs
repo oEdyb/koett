@@ -251,8 +251,25 @@ fn take_awaiting(session: u64) -> Option<PathBuf> {
 
 /// The transcript of dictation `session` is in history: its recording can go.
 pub fn transcript_saved(session: u64) {
-    if let Some(path) = take_awaiting(session) {
-        let _ = fs::remove_file(path);
+    transcript_saved_for_record(session, None);
+}
+
+/// The transcript of dictation `session` is in history: archive its recording
+/// for retranscription when `record_id` is present, or remove the temp file.
+pub fn transcript_saved_for_record(session: u64, record_id: Option<&str>) {
+    let Some(path) = take_awaiting(session) else {
+        return;
+    };
+    if let Some(id) = record_id {
+        if let Err(error) = crate::history::audio::archive_spooled(&path, id) {
+            eprintln!(
+                "Koett: could not archive audio for {id} ({}): {error}",
+                path.display()
+            );
+            let _ = fs::remove_file(&path);
+        }
+    } else {
+        let _ = fs::remove_file(&path);
     }
 }
 

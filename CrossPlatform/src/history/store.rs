@@ -7,13 +7,31 @@ use std::{
     path::Path,
     time::Duration,
 };
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct HistoryRecord {
     pub id: String,
     pub created_at_ms: i64,
     pub model: String,
     pub text: String,
     pub raw_text: Option<String>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct HistoryAudio {
+    pub transcript_id: String,
+    pub audio_path: String,
+    pub duration_ms: i64,
+    pub byte_size: i64,
+    pub created_at_ms: i64,
+}
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct TranscriptVersion {
+    pub id: i64,
+    pub transcript_id: String,
+    pub model: String,
+    pub text: String,
+    pub raw_text: Option<String>,
+    pub asr_ms: i64,
+    pub created_at_ms: i64,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HistorySummary {
@@ -49,7 +67,7 @@ impl HistoryStore {
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(error)?;
-        if version > 2 {
+        if version > 3 {
             return Err(format!("unsupported history schema version {version}"));
         }
         Ok(Some(Self { connection }))
@@ -89,11 +107,11 @@ impl HistoryStore {
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .map_err(error)?;
-        if version > 2 {
+        if version > 3 {
             return Err(format!("unsupported history schema version {version}"));
         }
         connection.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-4096;").map_err(error)?;
-        if version < 2 {
+        if version < 3 {
             let transaction = connection.unchecked_transaction().map_err(error)?;
             transaction
                 .execute_batch(include_str!(
@@ -157,7 +175,23 @@ impl HistoryStore {
         Ok(())
     }
     pub fn delete(&self, id: &str) -> Result<bool, String> {
+        self.delete_with_audio_dir(id, paths::history_audio_directory().ok().as_deref())
+    }
+
+    pub(crate) fn delete_with_audio_dir(
+        &self,
+        id: &str,
+        audio_dir: Option<&Path>,
+    ) -> Result<bool, String> {
         let transaction = self.connection.unchecked_transaction().map_err(error)?;
+        let audio_path: Option<String> = transaction
+            .query_row(
+                "SELECT audio_path FROM transcript_audio WHERE transcript_id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(error)?;
         let deleted = transaction
             .execute("DELETE FROM transcripts WHERE id=?1", [id])
             .map_err(error)?;
@@ -173,8 +207,349 @@ impl HistoryStore {
                 [id],
             )
             .map_err(error)?;
+        transaction
+            .execute(
+                "DELETE FROM transcript_versions WHERE transcript_id=?1",
+                [id],
+            )
+            .map_err(error)?;
+        transaction
+            .execute("DELETE FROM transcript_audio WHERE transcript_id=?1", [id])
+            .map_err(error)?;
         transaction.commit().map_err(error)?;
+        if let Some(audio_path) = audio_path
+            && let Some(directory) = audio_dir
+        {
+            super::audio::remove_if_inside(Path::new(&audio_path), directory);
+        }
         Ok(deleted == 1)
+    }
+
+    pub fn attach_audio(&self, audio: &HistoryAudio) -> Result<(), String> {
+        if audio.transcript_id.is_empty() || audio.audio_path.is_empty() {
+            return Err("audio transcript ID and path cannot be empty".into());
+        }
+        self.connection
+            .execute(
+                "INSERT INTO transcript_audio(transcript_id, audio_path, duration_ms, byte_size, created_at_ms) \
+                 VALUES (?1, ?2, ?3, ?4, ?5) \
+                 ON CONFLICT(transcript_id) DO UPDATE SET \
+                   audio_path = excluded.audio_path, \
+                   duration_ms = excluded.duration_ms, \
+                   byte_size = excluded.byte_size, \
+                   created_at_ms = excluded.created_at_ms",
+                params![
+                    audio.transcript_id,
+                    audio.audio_path,
+                    audio.duration_ms,
+                    audio.byte_size,
+                    audio.created_at_ms,
+                ],
+            )
+            .map_err(error)?;
+        Ok(())
+    }
+
+    pub fn audio(&self, transcript_id: &str) -> Result<Option<HistoryAudio>, String> {
+        self.connection
+            .query_row(
+                "SELECT transcript_id, audio_path, duration_ms, byte_size, created_at_ms \
+                 FROM transcript_audio WHERE transcript_id=?1",
+                [transcript_id],
+                |row| {
+                    Ok(HistoryAudio {
+                        transcript_id: row.get(0)?,
+                        audio_path: row.get(1)?,
+                        duration_ms: row.get(2)?,
+                        byte_size: row.get(3)?,
+                        created_at_ms: row.get(4)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(error)
+    }
+
+    pub fn remove_audio(&self, transcript_id: &str) -> Result<Option<String>, String> {
+        let transaction = self.connection.unchecked_transaction().map_err(error)?;
+        let existing: Option<String> = transaction
+            .query_row(
+                "SELECT audio_path FROM transcript_audio WHERE transcript_id=?1",
+                [transcript_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(error)?;
+        if existing.is_some() {
+            transaction
+                .execute(
+                    "DELETE FROM transcript_audio WHERE transcript_id=?1",
+                    [transcript_id],
+                )
+                .map_err(error)?;
+        }
+        transaction.commit().map_err(error)?;
+        Ok(existing)
+    }
+
+    pub fn prune_audio(
+        &self,
+        max_age_ms: i64,
+        max_bytes: i64,
+        now_ms: i64,
+    ) -> Result<Vec<String>, String> {
+        let cutoff = now_ms.saturating_sub(max_age_ms.max(0));
+        let transaction = self.connection.unchecked_transaction().map_err(error)?;
+        let entries: Vec<(String, String, i64, i64)> = {
+            let mut statement = transaction
+                .prepare(
+                    "SELECT transcript_id, audio_path, byte_size, created_at_ms \
+                     FROM transcript_audio ORDER BY created_at_ms ASC, transcript_id ASC",
+                )
+                .map_err(error)?;
+            statement
+                .query_map([], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })
+                .map_err(error)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(error)?
+        };
+
+        let mut removed_ids = Vec::new();
+        let mut removed_paths = Vec::new();
+        let mut kept = Vec::new();
+        let mut total_bytes: i64 = 0;
+        for (transcript_id, audio_path, byte_size, created_at_ms) in entries {
+            if max_age_ms >= 0 && created_at_ms < cutoff {
+                removed_ids.push(transcript_id);
+                removed_paths.push(audio_path);
+            } else {
+                total_bytes = total_bytes.saturating_add(byte_size.max(0));
+                kept.push((transcript_id, audio_path, byte_size.max(0)));
+            }
+        }
+        if max_bytes >= 0 && total_bytes > max_bytes {
+            for (transcript_id, audio_path, byte_size) in kept {
+                if total_bytes <= max_bytes {
+                    break;
+                }
+                total_bytes = total_bytes.saturating_sub(byte_size);
+                removed_ids.push(transcript_id);
+                removed_paths.push(audio_path);
+            }
+        }
+        for transcript_id in &removed_ids {
+            transaction
+                .execute(
+                    "DELETE FROM transcript_audio WHERE transcript_id=?1",
+                    [transcript_id],
+                )
+                .map_err(error)?;
+        }
+        transaction.commit().map_err(error)?;
+        Ok(removed_paths)
+    }
+
+    pub fn versions(&self, transcript_id: &str) -> Result<Vec<TranscriptVersion>, String> {
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT id, transcript_id, model, text, raw_text, asr_ms, created_at_ms \
+                 FROM transcript_versions WHERE transcript_id=?1 ORDER BY id DESC",
+            )
+            .map_err(error)?;
+        statement
+            .query_map([transcript_id], |row| {
+                Ok(TranscriptVersion {
+                    id: row.get(0)?,
+                    transcript_id: row.get(1)?,
+                    model: row.get(2)?,
+                    text: row.get(3)?,
+                    raw_text: row.get(4)?,
+                    asr_ms: row.get(5)?,
+                    created_at_ms: row.get(6)?,
+                })
+            })
+            .map_err(error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(error)
+    }
+
+    pub fn record_retranscription(
+        &self,
+        transcript_id: &str,
+        model: &str,
+        text: &str,
+        raw_text: Option<&str>,
+        asr_ms: i64,
+        now_ms: i64,
+    ) -> Result<TranscriptVersion, String> {
+        if text.trim().is_empty() && raw_text.unwrap_or("").trim().is_empty() {
+            return Err("retranscription text cannot be empty".into());
+        }
+        let transaction = self.connection.unchecked_transaction().map_err(error)?;
+        let original: HistoryRecord = transaction
+            .query_row(
+                "SELECT id, created_at_ms, model, text, raw_text FROM transcripts WHERE id=?1",
+                [transcript_id],
+                |row| {
+                    Ok(HistoryRecord {
+                        id: row.get(0)?,
+                        created_at_ms: row.get(1)?,
+                        model: row.get(2)?,
+                        text: row.get(3)?,
+                        raw_text: row.get(4)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(error)?
+            .ok_or_else(|| "Sentence not found".to_string())?;
+        let existing_versions: i64 = transaction
+            .query_row(
+                "SELECT count(*) FROM transcript_versions WHERE transcript_id=?1",
+                [transcript_id],
+                |row| row.get(0),
+            )
+            .map_err(error)?;
+        if existing_versions == 0 {
+            transaction
+                .execute(
+                    "INSERT INTO transcript_versions(transcript_id, model, text, raw_text, asr_ms, created_at_ms) \
+                     VALUES (?1, ?2, ?3, ?4, 0, ?5)",
+                    params![
+                        original.id,
+                        original.model,
+                        original.text,
+                        original.raw_text,
+                        original.created_at_ms,
+                    ],
+                )
+                .map_err(error)?;
+        }
+        transaction
+            .execute(
+                "INSERT INTO transcript_versions(transcript_id, model, text, raw_text, asr_ms, created_at_ms) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![transcript_id, model, text, raw_text, asr_ms, now_ms],
+            )
+            .map_err(error)?;
+        let id = transaction.last_insert_rowid();
+        transaction
+            .execute(
+                "UPDATE transcripts SET model=?2, text=?3, raw_text=?4 WHERE id=?1",
+                params![transcript_id, model, text, raw_text],
+            )
+            .map_err(error)?;
+        transaction.commit().map_err(error)?;
+        Ok(TranscriptVersion {
+            id,
+            transcript_id: transcript_id.to_owned(),
+            model: model.to_owned(),
+            text: text.to_owned(),
+            raw_text: raw_text.map(str::to_owned),
+            asr_ms,
+            created_at_ms: now_ms,
+        })
+    }
+
+    pub fn restore_version(
+        &self,
+        transcript_id: &str,
+        version_id: Option<i64>,
+    ) -> Result<HistoryRecord, String> {
+        let transaction = self.connection.unchecked_transaction().map_err(error)?;
+        let current: HistoryRecord = transaction
+            .query_row(
+                "SELECT id, created_at_ms, model, text, raw_text FROM transcripts WHERE id=?1",
+                [transcript_id],
+                |row| {
+                    Ok(HistoryRecord {
+                        id: row.get(0)?,
+                        created_at_ms: row.get(1)?,
+                        model: row.get(2)?,
+                        text: row.get(3)?,
+                        raw_text: row.get(4)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(error)?
+            .ok_or_else(|| "Sentence not found".to_string())?;
+
+        let target = match version_id {
+            Some(vid) => transaction
+                .query_row(
+                    "SELECT id, transcript_id, model, text, raw_text, asr_ms, created_at_ms \
+                     FROM transcript_versions WHERE id=?1 AND transcript_id=?2",
+                    params![vid, transcript_id],
+                    |row| {
+                        Ok(TranscriptVersion {
+                            id: row.get(0)?,
+                            transcript_id: row.get(1)?,
+                            model: row.get(2)?,
+                            text: row.get(3)?,
+                            raw_text: row.get(4)?,
+                            asr_ms: row.get(5)?,
+                            created_at_ms: row.get(6)?,
+                        })
+                    },
+                )
+                .optional()
+                .map_err(error)?
+                .ok_or_else(|| "Transcript version not found".to_string())?,
+            None => {
+                let versions: Vec<TranscriptVersion> = {
+                    let mut statement = transaction
+                        .prepare(
+                            "SELECT id, transcript_id, model, text, raw_text, asr_ms, created_at_ms \
+                             FROM transcript_versions WHERE transcript_id=?1 ORDER BY id DESC",
+                        )
+                        .map_err(error)?;
+                    statement
+                        .query_map([transcript_id], |row| {
+                            Ok(TranscriptVersion {
+                                id: row.get(0)?,
+                                transcript_id: row.get(1)?,
+                                model: row.get(2)?,
+                                text: row.get(3)?,
+                                raw_text: row.get(4)?,
+                                asr_ms: row.get(5)?,
+                                created_at_ms: row.get(6)?,
+                            })
+                        })
+                        .map_err(error)?
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(error)?
+                };
+                versions
+                    .iter()
+                    .find(|version| {
+                        version.model != current.model
+                            || version.text != current.text
+                            || version.raw_text != current.raw_text
+                    })
+                    .or_else(|| versions.get(1))
+                    .cloned()
+                    .ok_or_else(|| "No previous version to restore".to_string())?
+            }
+        };
+
+        transaction
+            .execute(
+                "UPDATE transcripts SET model=?2, text=?3, raw_text=?4 WHERE id=?1",
+                params![transcript_id, target.model, target.text, target.raw_text],
+            )
+            .map_err(error)?;
+        transaction.commit().map_err(error)?;
+        Ok(HistoryRecord {
+            id: current.id,
+            created_at_ms: current.created_at_ms,
+            model: target.model,
+            text: target.text,
+            raw_text: target.raw_text,
+        })
     }
     pub fn get(&self, id: &str) -> Result<Option<HistoryRecord>, String> {
         self.connection

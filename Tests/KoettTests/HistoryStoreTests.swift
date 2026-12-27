@@ -62,13 +62,13 @@ final class HistoryStoreTests: XCTestCase {
             throw HistoryFailure(message: "interrupted")
         })
         XCTAssertNil(try TranscriptStore(fileURL: url).get("rollback"))
-        try db.execute("PRAGMA user_version = 3")
+        try db.execute("PRAGMA user_version = 4")
         XCTAssertThrowsError(try HistoryDatabase(url: url))
         let version = try db.statement("PRAGMA user_version") { statement in
             try db.step(statement)
             return db.integer(statement, 0)
         }
-        XCTAssertEqual(version, 3)
+        XCTAssertEqual(version, 4)
     }
 
     func testLegacyMarkerRawCleanedRustHeaderlessAndAllBytesRetained() throws {

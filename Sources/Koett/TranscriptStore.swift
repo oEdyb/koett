@@ -188,6 +188,261 @@ struct TranscriptStore: Sendable {
         }
     }
 
+    func attachAudio(_ audio: TranscriptAudio) throws {
+        let database = try HistoryDatabase(url: databaseURL)
+        try database.statement("""
+            INSERT INTO transcript_audio(transcript_id, audio_path, duration_ms, byte_size, created_at_ms)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(transcript_id) DO UPDATE SET
+                audio_path = excluded.audio_path,
+                duration_ms = excluded.duration_ms,
+                byte_size = excluded.byte_size,
+                created_at_ms = excluded.created_at_ms
+            """) { statement in
+            try database.bind(audio.transcriptID, to: 1, in: statement)
+            try database.bind(audio.audioPath, to: 2, in: statement)
+            try database.bind(audio.durationMS, to: 3, in: statement)
+            try database.bind(audio.byteSize, to: 4, in: statement)
+            try database.bind(audio.createdAtMS, to: 5, in: statement)
+            try database.step(statement)
+        }
+    }
+
+    func audio(for transcriptID: String) throws -> TranscriptAudio? {
+        let database = try HistoryDatabase(url: databaseURL)
+        return try database.statement("""
+            SELECT transcript_id, audio_path, duration_ms, byte_size, created_at_ms
+            FROM transcript_audio
+            WHERE transcript_id = ?
+            """) { statement in
+            try database.bind(transcriptID, to: 1, in: statement)
+            guard try database.step(statement) else { return nil }
+            return TranscriptAudio(
+                transcriptID: database.string(statement, 0) ?? "",
+                audioPath: database.string(statement, 1) ?? "",
+                durationMS: database.integer(statement, 2),
+                byteSize: database.integer(statement, 3),
+                createdAtMS: database.integer(statement, 4)
+            )
+        }
+    }
+
+    func pruneAudio(maxAgeMS: Int64, maxBytes: Int64, nowMS: Int64) throws -> [String] {
+        let database = try HistoryDatabase(url: databaseURL)
+        return try database.transaction {
+            var rows: [TranscriptAudio] = []
+            try database.statement("""
+                SELECT transcript_id, audio_path, duration_ms, byte_size, created_at_ms
+                FROM transcript_audio
+                ORDER BY created_at_ms ASC, transcript_id ASC
+                """) { statement in
+                while try database.step(statement) {
+                    rows.append(TranscriptAudio(
+                        transcriptID: database.string(statement, 0) ?? "",
+                        audioPath: database.string(statement, 1) ?? "",
+                        durationMS: database.integer(statement, 2),
+                        byteSize: database.integer(statement, 3),
+                        createdAtMS: database.integer(statement, 4)
+                    ))
+                }
+            }
+
+            let cutoff: Int64 = maxAgeMS >= 0
+                ? (nowMS >= Int64.min + maxAgeMS ? nowMS - maxAgeMS : Int64.min)
+                : Int64.min
+            let byteBudget = max(0, maxBytes)
+
+            var evicted: [TranscriptAudio] = []
+            var kept: [TranscriptAudio] = []
+            for row in rows {
+                if row.createdAtMS < cutoff {
+                    evicted.append(row)
+                } else {
+                    kept.append(row)
+                }
+            }
+
+            var totalBytes: Int64 = kept.reduce(0) { sum, row in
+                sum + max(0, row.byteSize)
+            }
+            var keepStart = 0
+            while totalBytes > byteBudget && keepStart < kept.count {
+                let oldest = kept[keepStart]
+                evicted.append(oldest)
+                totalBytes -= max(0, oldest.byteSize)
+                keepStart += 1
+            }
+
+            for row in evicted {
+                try database.statement("DELETE FROM transcript_audio WHERE transcript_id = ?") { statement in
+                    try database.bind(row.transcriptID, to: 1, in: statement)
+                    try database.step(statement)
+                }
+            }
+            return evicted.map(\.audioPath)
+        }
+    }
+
+    func versions(for transcriptID: String) throws -> [TranscriptVersion] {
+        let database = try HistoryDatabase(url: databaseURL)
+        return try versions(for: transcriptID, in: database)
+    }
+
+    private func versions(for transcriptID: String, in database: HistoryDatabase) throws -> [TranscriptVersion] {
+        try database.statement("""
+            SELECT id, transcript_id, model, text, raw_text, asr_ms, created_at_ms
+            FROM transcript_versions
+            WHERE transcript_id = ?
+            ORDER BY id DESC
+            """) { statement in
+            try database.bind(transcriptID, to: 1, in: statement)
+            var rows: [TranscriptVersion] = []
+            while try database.step(statement) {
+                rows.append(TranscriptVersion(
+                    id: database.integer(statement, 0),
+                    transcriptID: database.string(statement, 1) ?? "",
+                    model: database.string(statement, 2) ?? "",
+                    text: database.string(statement, 3) ?? "",
+                    rawText: database.string(statement, 4),
+                    asrMS: database.integer(statement, 5),
+                    createdAtMS: database.integer(statement, 6)
+                ))
+            }
+            return rows
+        }
+    }
+
+    @discardableResult
+    func recordRetranscription(
+        transcriptID: String,
+        model: String,
+        text: String,
+        rawText: String?,
+        asrMS: Int64,
+        at date: Date = Date()
+    ) throws -> TranscriptVersion {
+        let database = try HistoryDatabase(url: databaseURL)
+        let createdAtMS = Self.milliseconds(date)
+        return try database.transaction {
+            guard let original = try get(transcriptID, in: database) else {
+                throw HistoryFailure(message: "Transcript is no longer available.")
+            }
+            let existingCount = try database.statement(
+                "SELECT count(*) FROM transcript_versions WHERE transcript_id = ?"
+            ) { statement in
+                try database.bind(transcriptID, to: 1, in: statement)
+                try database.step(statement)
+                return database.integer(statement, 0)
+            }
+            if existingCount == 0 {
+                try database.statement("""
+                    INSERT INTO transcript_versions(transcript_id, model, text, raw_text, asr_ms, created_at_ms)
+                    VALUES (?, ?, ?, ?, 0, ?)
+                    """) { statement in
+                    try database.bind(original.id, to: 1, in: statement)
+                    try database.bind(original.model, to: 2, in: statement)
+                    try database.bind(original.text, to: 3, in: statement)
+                    try database.bind(original.rawText, to: 4, in: statement)
+                    try database.bind(Self.milliseconds(original.date), to: 5, in: statement)
+                    try database.step(statement)
+                }
+            }
+            try database.statement("""
+                INSERT INTO transcript_versions(transcript_id, model, text, raw_text, asr_ms, created_at_ms)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """) { statement in
+                try database.bind(transcriptID, to: 1, in: statement)
+                try database.bind(model, to: 2, in: statement)
+                try database.bind(text, to: 3, in: statement)
+                try database.bind(rawText, to: 4, in: statement)
+                try database.bind(asrMS, to: 5, in: statement)
+                try database.bind(createdAtMS, to: 6, in: statement)
+                try database.step(statement)
+            }
+            let versionID = try database.statement("SELECT last_insert_rowid()") { statement in
+                try database.step(statement)
+                return database.integer(statement, 0)
+            }
+            try database.statement("""
+                UPDATE transcripts SET model = ?, text = ?, raw_text = ? WHERE id = ?
+                """) { statement in
+                try database.bind(model, to: 1, in: statement)
+                try database.bind(text, to: 2, in: statement)
+                try database.bind(rawText, to: 3, in: statement)
+                try database.bind(transcriptID, to: 4, in: statement)
+                try database.step(statement)
+            }
+            return TranscriptVersion(
+                id: versionID,
+                transcriptID: transcriptID,
+                model: model,
+                text: text,
+                rawText: rawText,
+                asrMS: asrMS,
+                createdAtMS: createdAtMS
+            )
+        }
+    }
+
+    @discardableResult
+    func restoreVersion(transcriptID: String, versionID: Int64? = nil) throws -> TranscriptRecord {
+        let database = try HistoryDatabase(url: databaseURL)
+        return try database.transaction {
+            guard let current = try get(transcriptID, in: database) else {
+                throw HistoryFailure(message: "Transcript is no longer available.")
+            }
+            let target: TranscriptVersion
+            if let versionID {
+                let loaded = try database.statement("""
+                    SELECT id, transcript_id, model, text, raw_text, asr_ms, created_at_ms
+                    FROM transcript_versions
+                    WHERE transcript_id = ? AND id = ?
+                    """) { statement -> TranscriptVersion? in
+                    try database.bind(transcriptID, to: 1, in: statement)
+                    try database.bind(versionID, to: 2, in: statement)
+                    guard try database.step(statement) else { return nil }
+                    return TranscriptVersion(
+                        id: database.integer(statement, 0),
+                        transcriptID: database.string(statement, 1) ?? "",
+                        model: database.string(statement, 2) ?? "",
+                        text: database.string(statement, 3) ?? "",
+                        rawText: database.string(statement, 4),
+                        asrMS: database.integer(statement, 5),
+                        createdAtMS: database.integer(statement, 6)
+                    )
+                }
+                guard let loaded else {
+                    throw HistoryFailure(message: "Transcript version is no longer available.")
+                }
+                target = loaded
+            } else {
+                let allVersions = try versions(for: transcriptID, in: database)
+                guard let previous = allVersions.first(where: {
+                    $0.model != current.model || $0.text != current.text || $0.rawText != current.rawText
+                }) else {
+                    throw HistoryFailure(message: "No previous transcript version to restore.")
+                }
+                target = previous
+            }
+            try database.statement("""
+                UPDATE transcripts SET model = ?, text = ?, raw_text = ? WHERE id = ?
+                """) { statement in
+                try database.bind(target.model, to: 1, in: statement)
+                try database.bind(target.text, to: 2, in: statement)
+                try database.bind(target.rawText, to: 3, in: statement)
+                try database.bind(transcriptID, to: 4, in: statement)
+                try database.step(statement)
+            }
+            return TranscriptRecord(
+                id: current.id,
+                text: target.text,
+                model: target.model,
+                rawText: target.rawText,
+                date: current.date
+            )
+        }
+    }
+
     static func milliseconds(_ date: Date) -> Int64 {
         Int64((date.timeIntervalSince1970 * 1000).rounded())
     }

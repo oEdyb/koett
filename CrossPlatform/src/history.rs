@@ -8,13 +8,16 @@ use time::format_description::well_known::Rfc3339;
 
 use crate::paths;
 
+pub mod audio;
 #[path = "history/import.rs"]
 mod import;
 pub mod recovery;
 #[path = "history/store.rs"]
 mod store;
 pub use recovery::SaveOutcome;
-pub use store::{HistoryCursor, HistoryRecord, HistoryStore, HistorySummary};
+pub use store::{
+    HistoryAudio, HistoryCursor, HistoryRecord, HistoryStore, HistorySummary, TranscriptVersion,
+};
 
 #[cfg(test)]
 #[path = "history/tests.rs"]
@@ -261,7 +264,7 @@ pub fn open_read_only(path: &Path) -> Result<Option<HistoryStore>, String> {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(|e| e.to_string())?;
-    if !(1..=2).contains(&version) {
+    if !(1..=3).contains(&version) {
         return Err(format!("unsupported history schema version {version}"));
     }
     Ok(Some(HistoryStore { connection }))

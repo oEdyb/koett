@@ -62,8 +62,8 @@ final class HistoryDatabase {
                 try step(statement)
                 return sqlite3_column_int(statement, 0)
             }
-            guard version <= 2 else { throw HistoryFailure(message: "History requires a newer Koett version.") }
-            if version < 2 {
+            guard version <= 3 else { throw HistoryFailure(message: "History requires a newer Koett version.") }
+            if version < 3 {
                 guard let schemaURL = Bundle.module.url(forResource: "schema", withExtension: "sql", subdirectory: "History") else {
                     throw HistoryFailure(message: "The history schema is missing from Koett.")
                 }

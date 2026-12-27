@@ -17,11 +17,15 @@ pub struct Sentence {
     /// The file it was heard in; empty for what was said to Koett.
     pub title: String,
     pub text: String,
+    pub has_audio: bool,
+    pub version_count: usize,
 }
 
 pub struct History {
     db: Connection,
     fixes: Vec<Fix>,
+    has_audio_table: bool,
+    has_versions_table: bool,
 }
 
 /// A sentence put right with "Fix a word"; the database keeps what was first heard.
@@ -136,8 +140,19 @@ impl History {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         db.busy_timeout(std::time::Duration::from_millis(500))?;
+        Self::from_connection(db, fixes())
+    }
+
+    fn from_connection(db: Connection, fixes: Vec<Fix>) -> rusqlite::Result<Self> {
         transcribed::join(&db)?;
-        Ok(Self { db, fixes: fixes() })
+        let has_audio_table = has_table(&db, "transcript_audio");
+        let has_versions_table = has_table(&db, "transcript_versions");
+        Ok(Self {
+            db,
+            fixes,
+            has_audio_table,
+            has_versions_table,
+        })
     }
 
     /// Changes whenever another process saves or deletes a sentence.
@@ -194,7 +209,7 @@ impl History {
         self.fixed(q.query_map([count as i64], sentence)?)
     }
 
-    /// The sentences as they read once put right.
+    /// The sentences as they read once put right, with audio/version metadata.
     fn fixed(
         &self,
         rows: impl Iterator<Item = rusqlite::Result<Sentence>>,
@@ -203,6 +218,26 @@ impl History {
             let mut row = row?;
             if let Some(fix) = self.fixes.iter().find(|f| f.id == row.id) {
                 row.text.clone_from(&fix.corrected);
+            }
+            if self.has_audio_table {
+                row.has_audio = self
+                    .db
+                    .prepare_cached(
+                        "SELECT EXISTS(SELECT 1 FROM main.transcript_audio WHERE transcript_id = ?1)",
+                    )?
+                    .query_row([&row.id], |r| r.get::<_, i64>(0))
+                    .unwrap_or(0)
+                    != 0;
+            }
+            if self.has_versions_table {
+                row.version_count = self
+                    .db
+                    .prepare_cached(
+                        "SELECT count(*) FROM main.transcript_versions WHERE transcript_id = ?1",
+                    )?
+                    .query_row([&row.id], |r| r.get::<_, i64>(0))
+                    .unwrap_or(0)
+                    .max(0) as usize;
             }
             Ok(row)
         })
@@ -302,12 +337,24 @@ impl History {
     }
 }
 
+fn has_table(db: &Connection, name: &str) -> bool {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM main.sqlite_master WHERE type = 'table' AND name = ?1)",
+        [name],
+        |r| r.get::<_, i64>(0),
+    )
+    .unwrap_or(0)
+        != 0
+}
+
 fn sentence(r: &Row) -> rusqlite::Result<Sentence> {
     Ok(Sentence {
         id: r.get(0)?,
         when: r.get(1)?,
         title: r.get(2)?,
         text: r.get(3)?,
+        has_audio: false,
+        version_count: 0,
     })
 }
 
@@ -340,5 +387,74 @@ mod tests {
             (short_date("2026-12-09"), short_date("14:05")),
             ("9 Dec".into(), "14:05".into())
         );
+    }
+
+    #[test]
+    fn older_databases_without_audio_or_version_tables_still_load() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE transcripts (
+                id TEXT PRIMARY KEY NOT NULL,
+                created_at_ms INTEGER NOT NULL,
+                model TEXT NOT NULL,
+                text TEXT NOT NULL,
+                raw_text TEXT
+            );
+            INSERT INTO transcripts VALUES ('s1', 1700000000000, 'parakeet', 'hello world', NULL);",
+        )
+        .unwrap();
+        let history = History::from_connection(db, Vec::new()).unwrap();
+        history.db.execute("DELETE FROM transcribed", []).unwrap();
+        let rows = history.newest(5).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "s1");
+        assert!(!rows[0].has_audio);
+        assert_eq!(rows[0].version_count, 0);
+    }
+
+    #[test]
+    fn v3_databases_report_has_audio_and_version_counts() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE transcripts (
+                id TEXT PRIMARY KEY NOT NULL,
+                created_at_ms INTEGER NOT NULL,
+                model TEXT NOT NULL,
+                text TEXT NOT NULL,
+                raw_text TEXT
+            );
+            CREATE TABLE transcript_audio (
+                transcript_id TEXT PRIMARY KEY NOT NULL,
+                audio_path TEXT NOT NULL,
+                duration_ms INTEGER NOT NULL DEFAULT 0,
+                byte_size INTEGER NOT NULL DEFAULT 0,
+                created_at_ms INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE transcript_versions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                transcript_id TEXT NOT NULL,
+                model TEXT NOT NULL,
+                text TEXT NOT NULL,
+                raw_text TEXT,
+                asr_ms INTEGER NOT NULL DEFAULT 0,
+                created_at_ms INTEGER NOT NULL
+            );
+            INSERT INTO transcripts VALUES ('s1', 1700000000000, 'cohere', 'updated', NULL);
+            INSERT INTO transcripts VALUES ('s2', 1700000001000, 'parakeet', 'plain', NULL);
+            INSERT INTO transcript_audio VALUES ('s1', '/tmp/s1.wav', 1000, 32044, 1700000000000);
+            INSERT INTO transcript_versions(transcript_id, model, text, raw_text, asr_ms, created_at_ms)
+                VALUES ('s1', 'parakeet', 'original', NULL, 0, 1700000000000),
+                       ('s1', 'cohere', 'updated', NULL, 320, 1700000005000);",
+        )
+        .unwrap();
+        let history = History::from_connection(db, Vec::new()).unwrap();
+        history.db.execute("DELETE FROM transcribed", []).unwrap();
+        let rows = history.newest(5).unwrap();
+        let s2 = rows.iter().find(|r| r.id == "s2").unwrap();
+        let s1 = rows.iter().find(|r| r.id == "s1").unwrap();
+        assert!(!s2.has_audio);
+        assert_eq!(s2.version_count, 0);
+        assert!(s1.has_audio);
+        assert_eq!(s1.version_count, 2);
     }
 }

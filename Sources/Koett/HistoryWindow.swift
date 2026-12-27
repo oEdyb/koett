@@ -7,9 +7,20 @@ final class HistoryWindowController {
     let model: HistoryModel
     let window: NSWindow
 
-    init(store: TranscriptStore, dictionary: DictionaryStore, meetingRoot: URL? = nil,
-         record: @escaping @MainActor () -> Void) {
-        model = HistoryModel(store: store, meetingRoot: meetingRoot)
+    init(
+        store: TranscriptStore,
+        dictionary: DictionaryStore,
+        meetingRoot: URL? = nil,
+        availableEngines: [SpeechEngine] = [],
+        retranscribe: (@MainActor (TranscriptRecord, TranscriptAudio?, RetranscribeOption) async throws -> RetranscribeResult)? = nil,
+        record: @escaping @MainActor () -> Void
+    ) {
+        model = HistoryModel(
+            store: store,
+            meetingRoot: meetingRoot,
+            availableEngines: availableEngines,
+            retranscribe: retranscribe
+        )
         window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 960, height: 680),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -164,14 +175,72 @@ private struct HistoryView: View {
                             Button("Fix a Word…", systemImage: "character.cursor.ibeam") { fixing = transcript }
                                 .disabled(transcript.id.hasPrefix("archive-") || transcript.text.isEmpty)
                         }
+                        if model.retranscribe != nil,
+                           !transcript.id.hasPrefix("archive-"),
+                           model.selectedAudio != nil || HistorySummary.meetingID(transcript.id) == nil {
+                            Menu {
+                                if model.selectedAudio != nil, !model.availableEngines.isEmpty {
+                                    ForEach(model.availableEngines, id: \.rawValue) { engine in
+                                        Button(engine.displayName) {
+                                            model.retranscribeSelected(with: .engine(engine))
+                                        }
+                                    }
+                                    Divider()
+                                }
+                                Button("Re-apply Custom Words") {
+                                    model.retranscribeSelected(with: .reapplyDictionary)
+                                }
+                                .disabled(transcript.text.isEmpty && (transcript.rawText ?? "").isEmpty)
+                            } label: { Label("Retry with…", systemImage: "arrow.clockwise") }
+                            .menuStyle(.borderlessButton).fixedSize()
+                            .disabled(model.isRetranscribing)
+                        }
+                        if model.selectedVersions.count > 1 {
+                            Button("Undo", systemImage: "arrow.uturn.backward") {
+                                model.restoreVersion(nil)
+                            }
+                            .keyboardShortcut("z", modifiers: .command)
+                            .disabled(model.isRetranscribing || model.comparisonBaseline(for: transcript) == nil)
+                            Menu {
+                                ForEach(model.selectedVersions) { version in
+                                    let isCurrent = version.model == transcript.model
+                                        && version.text == transcript.text
+                                        && version.rawText == transcript.rawText
+                                    Button {
+                                        model.restoreVersion(version.id)
+                                    } label: {
+                                        Text(Self.versionLabel(version, isCurrent: isCurrent))
+                                    }
+                                    .disabled(isCurrent || model.isRetranscribing)
+                                }
+                            } label: { Label("Versions (\(model.selectedVersions.count))", systemImage: "clock.arrow.circlepath") }
+                            .menuStyle(.borderlessButton).fixedSize()
+                            Toggle("Compare", isOn: $model.showDiff)
+                                .toggleStyle(.button)
+                                .disabled(model.comparisonBaseline(for: transcript) == nil)
+                        }
+                        if model.isRetranscribing {
+                            ProgressView().controlSize(.small)
+                        }
                     }
                 }.padding(20)
                 Divider()
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
-                        Text(Self.body(transcript))
-                            .font(.system(size: 16)).textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if model.showDiff, let baseline = model.comparisonBaseline(for: transcript) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("Comparing with \(baseline.model)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Text(Self.diffBody(from: baseline.text, to: transcript.text))
+                                    .font(.system(size: 16)).textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        } else {
+                            Text(Self.body(transcript))
+                                .font(.system(size: 16)).textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                         if let raw = transcript.rawText {
                             DisclosureGroup("Raw transcript") {
                                 Text(raw).font(.system(size: 16)).textSelection(.enabled)
@@ -216,6 +285,42 @@ private struct HistoryView: View {
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         return (try? AttributedString(markdown: note.trimmingCharacters(in: .newlines), options: options))
             ?? AttributedString(transcript.text)
+    }
+
+    private static func versionLabel(_ version: TranscriptVersion, isCurrent: Bool) -> String {
+        let time = version.createdAtMS == 0
+            ? "Unknown time"
+            : version.date.formatted(date: .omitted, time: .shortened)
+        let prefix = isCurrent ? "✓ " : ""
+        if version.asrMS > 0 {
+            return "\(prefix)\(version.model) · \(time) · \(version.asrMS) ms"
+        }
+        return "\(prefix)\(version.model) · \(time)"
+    }
+
+    private static func diffBody(from old: String, to new: String) -> AttributedString {
+        let segments = TranscriptDiffSegment.wordDiff(from: old, to: new)
+        guard !segments.isEmpty else { return AttributedString("No changes") }
+        var output = AttributedString()
+        for (index, segment) in segments.enumerated() {
+            if index > 0 {
+                output.append(AttributedString(" "))
+            }
+            var piece = AttributedString(segment.text)
+            switch segment.kind {
+            case .unchanged:
+                break
+            case .added:
+                piece.swiftUI.foregroundColor = .green
+                piece.swiftUI.backgroundColor = Color.green.opacity(0.15)
+            case .removed:
+                piece.swiftUI.foregroundColor = .red
+                piece.swiftUI.strikethroughStyle = .single
+                piece.swiftUI.backgroundColor = Color.red.opacity(0.15)
+            }
+            output.append(piece)
+        }
+        return output
     }
 
     private func openNote(_ meeting: UUID) {

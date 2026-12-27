@@ -92,6 +92,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     match s.panel {
         Some(Panel::Report) => root.child(report_panel(s, &look)),
         Some(Panel::Fix) => root.child(fix_panel(s, &look)),
+        Some(Panel::Retry) => root.child(retry_panel(s, &look)),
         None => root,
     }
 }
@@ -429,6 +430,176 @@ fn fix_panel(s: &State, look: &Look) -> El {
             .justify_end()
             .child(pill_button(look, save, true).on_press(State::fix)),
     )
+}
+
+fn retry_panel(s: &State, look: &Look) -> El {
+    let small = TextStyle::new(13.0, 400.0).lh(18.0);
+    let strong_small = TextStyle::new(13.0, 600.0).lh(18.0);
+    let mut p = panel(look, "retry-panel", "Retry").w(390.0);
+
+    if s.retry.loading {
+        return p.child(text("Loading versions…").font(LABEL).color(look.quiet()));
+    }
+
+    if s.retry.busy {
+        p = p.child(text("Retranscribing…").font(LABEL).color(look.quiet()));
+    }
+
+    if s.retry.has_audio {
+        let installed: Vec<_> = s.retry.models.iter().filter(|m| m.installed).collect();
+        if !installed.is_empty() {
+            let mut list = col().w_full().gap(6.0);
+            for chunk in installed.chunks(2) {
+                let mut line = row().w_full().gap(6.0);
+                for model in chunk {
+                    let is_current = model.id == s.retry.current_model
+                        || (!model.model_name.is_empty()
+                            && model.model_name == s.retry.current_model);
+                    let short = model
+                        .label
+                        .split(" · ")
+                        .next()
+                        .unwrap_or(&model.label)
+                        .to_string();
+                    let model_id = model.id.clone();
+                    let (back, front) = if is_current {
+                        (look.ink, look.near)
+                    } else {
+                        (look.ink(0.12), look.ink)
+                    };
+                    let btn = row()
+                        .key(format!("retry-model:{}", model.id))
+                        .label(short.clone())
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .h(34.0)
+                        .px(12.0)
+                        .radius(12.0)
+                        .center()
+                        .fill(back)
+                        .press_scale(0.96)
+                        .focusable(true)
+                        .child(text(short).font(small).color(front).max_lines(1))
+                        .on_press(move |s: &mut State, _: &mut Tx| {
+                            s.retranscribe(Some(model_id.clone()), false);
+                        });
+                    line = line.child(btn);
+                }
+                list = list.child(line);
+            }
+            p = p.child(list);
+        }
+    }
+
+    let reformat = pill_button(look, "Re-apply words", false)
+        .on_press(|s: &mut State, _: &mut Tx| s.retranscribe(None, true));
+    let close = pill_button(look, "Done", false).on_press(State::close_panel);
+    p = p.child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .child(reformat)
+            .child(el().grow(1.0))
+            .child(close),
+    );
+
+    if let Some(problem) = &s.retry.problem {
+        p = p.child(
+            text(problem.clone())
+                .font(LABEL)
+                .color(look.hot)
+                .wrap()
+                .w_full(),
+        );
+    }
+
+    if s.retry.versions.len() >= 2 {
+        let previous = s
+            .retry
+            .versions
+            .iter()
+            .find(|v| v.model != s.retry.current_model || v.text != s.retry.current_text)
+            .unwrap_or(&s.retry.versions[1]);
+        let diff = crate::word_diff(&previous.text, &s.retry.current_text);
+        p = p.child(
+            el().w_full()
+                .padding(10.0)
+                .radius(10.0)
+                .fill(look.field())
+                .child(
+                    text(diff)
+                        .font(small)
+                        .color(look.ink)
+                        .wrap()
+                        .w_full()
+                        .max_lines(2),
+                ),
+        );
+    }
+
+    if !s.retry.versions.is_empty() {
+        let mut versions = col().w_full().gap(6.0);
+        for version in s.retry.versions.iter().take(6) {
+            let is_current =
+                version.model == s.retry.current_model && version.text == s.retry.current_text;
+            let model_name = s
+                .retry
+                .models
+                .iter()
+                .find(|m| m.id == version.model || m.model_name == version.model)
+                .and_then(|m| m.label.split(" · ").next())
+                .unwrap_or(&version.model);
+            let meta = if is_current {
+                if version.asr_ms > 0 {
+                    format!("{model_name} · {} ms · current", version.asr_ms)
+                } else {
+                    format!("{model_name} · current")
+                }
+            } else if version.asr_ms > 0 {
+                format!("{model_name} · {} ms", version.asr_ms)
+            } else {
+                model_name.to_string()
+            };
+            let preview: String = version.text.chars().take(120).collect();
+            let id = s.retry.id.clone();
+            let vid = version.id;
+            let mut item = col()
+                .key(format!("retry-version:{vid}"))
+                .w_full()
+                .padding(10.0)
+                .gap(2.0)
+                .radius(12.0)
+                .fill(if is_current {
+                    look.ink(0.14)
+                } else {
+                    look.field()
+                })
+                .child(
+                    text(meta)
+                        .font(if is_current { strong_small } else { small })
+                        .color(if is_current { look.ink } else { look.quiet() })
+                        .max_lines(1),
+                )
+                .child(
+                    text(preview)
+                        .font(small)
+                        .color(look.ink)
+                        .w_full()
+                        .max_lines(1),
+                );
+            if !is_current {
+                item = item
+                    .focusable(true)
+                    .hover_fill(look.ink(0.12))
+                    .press_scale(0.98)
+                    .on_press(move |s: &mut State, _: &mut Tx| s.restore_version(&id, Some(vid)));
+            }
+            versions = versions.child(item);
+        }
+        p = p.child(versions);
+    }
+
+    p
 }
 
 /// The look saved under `key`, or the full one.

@@ -21,6 +21,8 @@ icons! {
     COPY = r#"<rect x="9" y="9" width="11" height="11" rx="3"/><path d="M5.5 15H5a2 2 0 0 1-2-2V6a3 3 0 0 1 3-3h7a2 2 0 0 1 2 2v.5"/>"#;
     DONE = r#"<path d="m5 12.5 4.5 4.5L19 7.5"/>"#;
     FIX = r#"<path d="m14.5 5.5 4 4L8 20H4v-4z"/>"#;
+    RETRY = r#"<path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 4v5h-5"/>"#;
+    UNDO = r#"<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>"#;
     DELETE = r#"<path d="M5 7h14M10 7V5h4v2M7 7l1 13h8l1-13"/>"#;
     FIND = r#"<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/>"#;
     FEEDBACK = r#"<path d="M5 5.5h14a1.5 1.5 0 0 1 1.5 1.5v9a1.5 1.5 0 0 1-1.5 1.5h-7l-4.5 3.5v-3.5H5A1.5 1.5 0 0 1 3.5 16V7A1.5 1.5 0 0 1 5 5.5z"/>"#;
