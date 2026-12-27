@@ -16,9 +16,15 @@ pub(super) fn present(message: &str) {
 }
 
 fn show(message: &str) {
+    let reason = message
+        .lines()
+        .next()
+        .unwrap_or("Model setup could not finish.");
+    let retry =
+        "In Settings → Model and formatting, select a model and click Switch model to retry.";
     let Some(log) = crate::model::failure_log(message) else {
         if message.contains("\nModel log unavailable: ") {
-            let text = super::wide(&format!("Model setup could not finish.\n{message}"));
+            let text = super::wide(&format!("{reason}\n{retry}\n\nModel log unavailable."));
             unsafe {
                 let _ = MessageBoxW(
                     None,
@@ -30,13 +36,7 @@ fn show(message: &str) {
         }
         return;
     };
-    let text = super::wide(&format!(
-        "{}\nChoose the model again, or reopen Koett to retry.\n\nLog: {log}\n\nOpen the log?",
-        message
-            .lines()
-            .next()
-            .unwrap_or("Model setup could not finish.")
-    ));
+    let text = super::wide(&format!("{reason}\n{retry}\n\nLog: {log}\n\nOpen the log?"));
     let title = super::wide("Koett model setup");
     let answer = unsafe {
         MessageBoxW(

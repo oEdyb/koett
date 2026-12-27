@@ -32,27 +32,35 @@ fn came_up(
 ) -> bool {
     let started = Instant::now();
     let mut since = None::<Instant>;
+    let mut last = Instant::now();
     while started.elapsed() < limit {
-        if !alive() {
-            // Someone else may have started Koett first, in which case this one left.
-            return healthy();
-        }
-        if since.is_some_and(|since: Instant| since.elapsed() >= stay_up) {
-            return true;
-        }
-        if since.is_none() && healthy() {
-            since = Some(Instant::now());
+        let running = alive();
+        // Another instance may have won the launch race. It must pass the same
+        // observation period, even when our child has already exited.
+        if healthy() {
+            if last.elapsed() > super::UI_FRESHNESS {
+                since = None;
+            }
+            last = Instant::now();
+            if since.get_or_insert_with(Instant::now).elapsed() >= stay_up {
+                return true;
+            }
+        } else if !running {
+            return false;
+        } else {
+            since = None;
         }
         std::thread::sleep(poll);
     }
     false
 }
 
-fn reports_started(build: u64) -> bool {
+fn reports_started(build: u64) -> Option<bool> {
     super::super::control::request("update-status")
         .ok()
         .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-        .is_some_and(|status| status["started"] == true && status["build"] == build)
+        .filter(|status| status["build"] == build)
+        .and_then(|status| status["started"].as_bool())
 }
 
 /// `koett update-watch PID PREFIX BUILD FROM MODE`. Build 0 only restarts, for a rollback.
@@ -70,25 +78,64 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
         }
         std::thread::sleep(POLL);
     }
+    let expected = super::launcher_version(prefix);
     let mut child = launch(prefix, mode);
     if build == 0 {
         return child.map(drop);
     }
-    let confirmed = child.as_mut().is_ok_and(|child| {
-        came_up(
-            || matches!(child.try_wait(), Ok(None)),
-            || reports_started(build),
-            COME_UP_LIMIT,
-            STAY_UP,
-            POLL,
-        )
-    });
-    if confirmed {
-        return Ok(());
-    }
     if let Ok(child) = &mut child {
-        let _ = child.kill();
-        let _ = child.wait();
+        loop {
+            let confirmed = came_up(
+                || matches!(child.try_wait(), Ok(None)),
+                || reports_started(build) == Some(true),
+                COME_UP_LIMIT,
+                STAY_UP,
+                POLL,
+            );
+            if confirmed {
+                return Ok(());
+            }
+            if super::launcher_version(prefix) != expected {
+                return Err("The launcher changed while Koett was starting".into());
+            }
+            if child
+                .try_wait()
+                .map_err(|error| error.to_string())?
+                .is_some()
+            {
+                break;
+            }
+            // A missing socket does not prove startup stalled before capture.
+            // Never force-kill a child whose recording state is unknown.
+            // Let the child check for recordings atomically before exiting.
+            // If busy or newly responsive, give it another observation window.
+            let reply = super::super::control::request(&format!(
+                "update-stop-stalled {} {build}",
+                child.id()
+            ));
+            if let Some(value) = reply
+                .ok()
+                .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+                && matches!(value["error"]["code"].as_str(), Some("busy" | "responsive"))
+            {
+                continue;
+            }
+            let sent = Instant::now();
+            while child
+                .try_wait()
+                .map_err(|error| error.to_string())?
+                .is_none()
+            {
+                if sent.elapsed() >= STAY_UP {
+                    return Err("Koett is still running; leaving the update in place".into());
+                }
+                std::thread::sleep(POLL);
+            }
+            break;
+        }
+    }
+    if super::launcher_version(prefix) != expected {
+        return Err("The launcher changed while Koett was starting".into());
     }
     let mut state = load_state();
     state.failed = Some(format!(
@@ -111,6 +158,18 @@ mod tests {
     #[test]
     fn a_process_that_stays_up_healthy_counts() {
         assert!(came_up(|| true, || true, LIMIT, STAY, POLL));
+    }
+
+    #[test]
+    fn one_ready_reply_followed_by_a_frozen_window_is_not_enough() {
+        let mut ready = true;
+        assert!(!came_up(
+            || true,
+            || std::mem::take(&mut ready),
+            LIMIT,
+            STAY,
+            POLL
+        ));
     }
 
     #[test]

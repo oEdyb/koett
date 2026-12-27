@@ -112,7 +112,8 @@ fn every_page_launches_without_arguments_and_with_the_engine_environment() {
     let engine = Path::new("/a path/koett");
     for (page, name) in [
         (Page::Today, "today"),
-        (Page::Settings, "settings"),
+        (Page::Dictation, "dictation"),
+        (Page::General, "general"),
         (Page::Words, "words"),
         (Page::Model, "model"),
     ] {
@@ -168,13 +169,21 @@ fn subprocesses_verify_fallback_and_reaping_without_opening_windows() {
         "crash",
         "close",
         "focus",
+        "reopen",
     ] {
         if mode != "missing" {
             let code = if mode == "close" { 0 } else { 7 };
             let script = format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$#\" \"$KOETT_ENGINE\" \"$KOETT_OPEN\" > \"$KOETT_TEST_RUNE_CAPTURE\"\nread ignored && exit 99\nexit {code}\n"
+                "#!/bin/sh\nprintf '%s\\n' \"$#\" \"$KOETT_ENGINE\" \"$KOETT_OPEN\" > \"$KOETT_TEST_RUNE_CAPTURE\"\nexit {code}\n"
             );
-            let script = if mode == "focus" {
+            let script = if mode == "reopen" {
+                r#"#!/bin/sh
+[ "$KOETT_REOPEN" = 1 ] || exit 2
+IFS= read -r line || exit 3
+printf '%s' "$line" > "$KOETT_TEST_RUNE_CAPTURE"
+"#
+                .to_owned()
+            } else if mode == "focus" {
                 "#!/bin/sh\nexec /bin/sleep 60\n".to_owned()
             } else {
                 script
@@ -208,6 +217,13 @@ fn subprocesses_verify_fallback_and_reaping_without_opening_windows() {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+        if mode == "reopen" {
+            let line = std::fs::read_to_string(&capture).unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&line).unwrap(),
+                serde_json::json!({"page":"model","token":"launch-token"})
+            );
+        }
         if matches!(mode, "crash" | "close") {
             let captured = std::fs::read_to_string(&capture).expect("captured launch environment");
             let engine = std::env::current_exe().expect("test executable");
@@ -233,7 +249,7 @@ fn isolated_launch_probe() {
         let count = count.clone();
         move || count.set(count.get() + 1)
     };
-    let opened = open(Page::Words, fallback);
+    let opened = open(Page::Words, None, fallback);
     if matches!(mode.as_str(), "missing" | "forced" | "spawn-failed") {
         assert!(!opened);
         assert_eq!(count.get(), 0);
@@ -244,8 +260,13 @@ fn isolated_launch_probe() {
         State::Running(run) => run.child.id(),
         _ => panic!("the test child must be retained"),
     });
+    if mode == "reopen" {
+        assert!(open(Page::Model, Some("launch-token"), || panic!(
+            "duplicate window"
+        )));
+    }
     if mode == "focus" {
-        assert!(open(Page::Model, || panic!(
+        assert!(open(Page::Model, None, || panic!(
             "a running process keeps its original fallback"
         )));
         let log = std::env::var_os("KOETT_TEST_NIRI_LOG").expect("compositor log");
@@ -277,9 +298,15 @@ fn isolated_launch_probe() {
         tick();
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(count.get(), usize::from(mode != "close"));
+    assert_eq!(
+        count.get(),
+        usize::from(!matches!(mode.as_str(), "close" | "reopen"))
+    );
     tick();
-    assert_eq!(count.get(), usize::from(mode != "close"));
+    assert_eq!(
+        count.get(),
+        usize::from(!matches!(mode.as_str(), "close" | "reopen"))
+    );
     let pid = i32::try_from(pid).expect("Linux child pid");
     // SAFETY: this queries only our already-exited test child, without blocking.
     assert_eq!(
@@ -290,8 +317,10 @@ fn isolated_launch_probe() {
         std::io::Error::last_os_error().raw_os_error(),
         Some(libc::ECHILD)
     );
-    if mode != "close" {
-        assert!(!open(Page::Today, || panic!("fallback must run only once")));
+    if !matches!(mode.as_str(), "close" | "reopen") {
+        assert!(!open(Page::Today, None, || panic!(
+            "fallback must run only once"
+        )));
     } else {
         assert!(WINDOW.with_borrow(|state| matches!(state, State::Ready)));
     }

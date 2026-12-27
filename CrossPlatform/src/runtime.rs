@@ -78,6 +78,10 @@ pub enum EngineUpdate {
     Ask(serde_json::Value),
     #[cfg(target_os = "linux")]
     PrepareAsk(Sender<()>),
+    #[cfg(target_os = "windows")]
+    /// Startup is waiting for SwitchModel or Quit. No worker can record yet.
+    /// A failed switch with a live worker instead sends a notice and returns to Ready.
+    ModelSetupFailed(String),
     ActiveModel(String),
     Status(AppStatus),
     Notice(String),
@@ -143,7 +147,7 @@ impl EngineHandle {
         }
     }
 
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(test)]
     pub(crate) fn controlled() -> (Self, Receiver<EngineCommand>, Sender<EngineUpdate>) {
         let (commands, received) = mpsc::channel();
         let (updates, incoming) = mpsc::channel();
@@ -284,15 +288,11 @@ fn run(
     if cancelled.load(Ordering::Acquire) {
         return;
     }
-    let Some(prepared) = first_model::prepare(&mut settings, &updates, &cancelled) else {
+    // Startup owns the command receiver until a model has actually loaded.
+    let Some((model_directory, mut transcription)) =
+        first_model::start(&mut settings, &updates, &cancelled, &commands)
+    else {
         return;
-    };
-    let (model_directory, mut transcription) = match prepared {
-        Ok(prepared) => prepared,
-        Err(error) => {
-            send_error(&updates, error);
-            return;
-        }
     };
     let mut model = model_name(&model_directory);
     if cancelled.load(Ordering::Acquire) {

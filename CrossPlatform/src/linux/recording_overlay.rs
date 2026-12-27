@@ -447,7 +447,6 @@ pub(super) enum Acted {
     Copied,
     /// Copy failed: the row says so; its buttons keep their size and place.
     CopyFailed,
-    /// Paste (Not pasted): close now; the paste runs from the tray action.
     Pasted,
 }
 
@@ -880,7 +879,8 @@ impl RecordingOverlay {
             let acted = acted.clone();
             move |_| {
                 acted.set(Some(Acted::Pasted));
-                let _ = actions.send(super::TrayAction::Recovery("paste-last".into()));
+                use super::recovery::{capture_target, pill_paste};
+                let _ = actions.send(pill_paste(capture_target));
             }
         });
         copy.connect_clicked({

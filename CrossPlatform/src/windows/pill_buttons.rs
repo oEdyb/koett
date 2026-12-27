@@ -134,7 +134,9 @@ impl Snapshot {
                     "Koett Not pasted. Not saved. Copy to keep"
                 }
                 .into(),
-                Phase::Error { message, .. } => format!("Koett. {message}"),
+                Phase::Setup(message) | Phase::Guidance(message) | Phase::Error { message, .. } => {
+                    format!("Koett. {message}")
+                }
             },
         }
     }

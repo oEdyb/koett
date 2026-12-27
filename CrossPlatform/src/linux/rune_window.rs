@@ -1,6 +1,8 @@
 //! One main Rune window, with a session-long GTK fallback after an early crash.
 use std::cell::RefCell;
 use std::ffi::OsString;
+use std::io::Write;
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -10,7 +12,8 @@ const STARTUP: Duration = Duration::from_secs(3);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Page {
     Today,
-    Settings,
+    Dictation,
+    General,
     Words,
     Model,
 }
@@ -19,7 +22,8 @@ impl Page {
     fn name(self) -> &'static str {
         match self {
             Self::Today => "today",
-            Self::Settings => "settings",
+            Self::Dictation => "dictation",
+            Self::General => "general",
             Self::Words => "words",
             Self::Model => "model",
         }
@@ -122,7 +126,8 @@ fn command(program: &Path, engine: &Path, page: Page) -> Command {
     command
         .env("KOETT_ENGINE", engine)
         .env("KOETT_OPEN", page.name())
-        .stdin(Stdio::null())
+        .env("KOETT_REOPEN", "1")
+        .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     command
@@ -130,7 +135,7 @@ fn command(program: &Path, engine: &Path, page: Page) -> Command {
 
 /// True when Rune handles this request. The callback preserves the exact GTK
 /// page and activation token if the new process fails during its first 3 seconds.
-pub(super) fn open(page: Page, fallback: impl FnOnce() + 'static) -> bool {
+pub(super) fn open(page: Page, token: Option<&str>, fallback: impl FnOnce() + 'static) -> bool {
     tick();
     let program = program();
     let available = if std::env::var_os("KOETT_GTK_WINDOW").as_deref() == Some("1".as_ref()) {
@@ -142,15 +147,32 @@ pub(super) fn open(page: Page, fallback: impl FnOnce() + 'static) -> bool {
     };
     match WINDOW.with_borrow_mut(|state| state.transition(Event::Open(available))) {
         Action::Focus => {
+            let sent = WINDOW.with_borrow_mut(|state| match state {
+                State::Running(run) => {
+                    let sent = reopen(&mut run.child, page, token);
+                    // A crash during startup must restore the latest requested page.
+                    run.fallback = if sent {
+                        Box::new(fallback)
+                    } else {
+                        Box::new(|| {})
+                    };
+                    sent
+                }
+                _ => false,
+            });
             focus();
-            true
+            sent
         }
         Action::Spawn => {
             let (Some(program), Ok(engine)) = (program, std::env::current_exe()) else {
                 return false;
             };
             let started = Instant::now();
-            match command(&program, &engine, page).spawn() {
+            let mut launch = command(&program, &engine, page);
+            if let Some(token) = token.filter(|token| !token.is_empty()) {
+                launch.env("XDG_ACTIVATION_TOKEN", token);
+            }
+            match launch.spawn() {
                 Ok(child) => {
                     WINDOW.with_borrow_mut(|state| {
                         state.transition(Event::Started(Running {
@@ -192,6 +214,26 @@ pub(super) fn tick() {
         eprintln!("Rune window failed during startup, using GTK for this session");
         (run.fallback)();
     }
+}
+
+/// One atomic line, or let GTK handle the request if Rune stopped reading.
+fn reopen(child: &mut Child, page: Page, token: Option<&str>) -> bool {
+    let Some(pipe) = child.stdin.as_mut() else {
+        return false;
+    };
+    let fd = pipe.as_raw_fd();
+    // SAFETY: this is our live child pipe, borrowed exclusively for the write.
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        if flags < 0 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
+            return false;
+        }
+    }
+    let line = format!(
+        "{}\n",
+        serde_json::json!({"page": page.name(), "token": token})
+    );
+    line.len() <= libc::PIPE_BUF && pipe.write(line.as_bytes()).ok() == Some(line.len())
 }
 
 fn focus() {

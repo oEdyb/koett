@@ -1080,7 +1080,7 @@ impl Window {
                 Ok(None) => {}
                 Err(error) => super::show_fatal_error(&error),
             },
-            34 => open_kind(true, false, true, HWND(self.owner as *mut _), None),
+            34 => processing::open(HWND(self.owner as *mut _)),
             43 => {
                 let result = unsafe { GetDlgItem(Some(self.hwnd), 43) }
                     .map_err(|error| error.to_string())

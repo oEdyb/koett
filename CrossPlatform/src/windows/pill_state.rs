@@ -1,6 +1,8 @@
 #[derive(Clone, Debug, PartialEq)]
 pub enum Phase {
     Hidden,
+    Setup(String),
+    Guidance(String),
     Recording,
     Transcribing,
     Done(String),
@@ -22,6 +24,19 @@ pub enum Phase {
         message: String,
         rescue: bool,
     },
+}
+
+impl Phase {
+    pub fn label(&self) -> Option<&str> {
+        match self {
+            Self::Copied => Some("Copied to clipboard"),
+            Self::Cancelled => Some("Cancelled"),
+            Self::Setup(text) | Self::Guidance(text) | Self::Error { message: text, .. } => {
+                Some(text)
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -82,6 +97,17 @@ impl State {
         self.notice = None;
         self.left_hover = None;
     }
+    pub fn setup_progress(&mut self, text: &str, now: u64) {
+        if let Phase::Setup(current) = &mut self.phase {
+            // Keep the original fade-in time even during a fast download.
+            if current != text {
+                text.clone_into(current);
+                self.revision = self.revision.wrapping_add(1);
+            }
+        } else {
+            self.set(Phase::Setup(text.into()), now);
+        }
+    }
     /// A short line in place of the strip while recording.
     pub fn show_notice(&mut self, text: &str, now: u64) {
         self.notice = Some((text.to_string(), now + 5000));
@@ -107,6 +133,7 @@ impl State {
     pub fn opacity(&self, now: u64, reduced: bool) -> f32 {
         let timeout = match self.phase {
             Phase::Hidden => return 0.0,
+            Phase::Guidance(_) => Some(self.changed + 10000),
             Phase::Done(_) if self.copied => Some(self.changed + 1000),
             Phase::Done(_) if self.hovered || self.sticky_result => None,
             Phase::Done(_) => Some(self.left_hover.map(|t| t + 800).unwrap_or(
@@ -171,6 +198,17 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn progress_survives_stalls_and_guidance_fades() {
+        let mut state = State::default();
+        state.setup_progress("Downloading", 0);
+        state.setup_progress("Downloading 50%", 250);
+        assert_eq!(state.morph(250, false), 1.0);
+        assert_eq!(state.opacity(60_000, false), 1.0);
+        state.set(Phase::Guidance("Hold Ctrl+K to dictate".into()), 60_000);
+        assert_eq!(state.opacity(65_000, true), 1.0);
+        assert_eq!(state.opacity(71_000, false), 0.0);
+    }
     #[test]
     fn partial_delivery_fades_and_hover_holds_it() {
         let mut state = State::default();

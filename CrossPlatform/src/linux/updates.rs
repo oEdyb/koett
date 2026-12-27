@@ -11,7 +11,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, mpsc};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod watch;
 
@@ -180,12 +180,25 @@ static STATUS: Mutex<Option<Status>> = Mutex::new(None);
 static RESERVED: AtomicBool = AtomicBool::new(false);
 static UI_BUSY: AtomicBool = AtomicBool::new(false);
 static WINDOW_SHOWN: AtomicBool = AtomicBool::new(false);
+// QUIT_BUSY starts true even before the engine exists. A startup hang is safe
+// to stop until the first command has passed the admission gate.
+static ADMITTED_WORK: AtomicBool = AtomicBool::new(false);
 static ENGINE_READY: AtomicBool = AtomicBool::new(false);
-/// The window is ticking and the engine has been ready. Stays set. What the restart waits for.
-static STARTED: AtomicBool = AtomicBool::new(false);
+/// GTK ticks every 40 ms. Allow a slow frame, but never trust a single tick for the
+/// watcher's full five-second observation period.
+const UI_FRESHNESS: Duration = Duration::from_secs(1);
+static LAST_READY_TICK: Mutex<Option<Instant>> = Mutex::new(None);
+
 static COMMANDS: OnceLock<Mutex<mpsc::Sender<Command>>> = OnceLock::new();
 static GATE: Mutex<()> = Mutex::new(());
 static UI: OnceLock<mpsc::Sender<super::window::Update>> = OnceLock::new();
+
+fn started() -> bool {
+    LAST_READY_TICK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .is_some_and(|tick| tick.elapsed() < UI_FRESHNESS)
+}
 
 fn change(apply: impl FnOnce(&mut Status)) {
     let mut status = STATUS.lock().unwrap_or_else(|error| error.into_inner());
@@ -211,12 +224,19 @@ pub fn admit() -> Option<MutexGuard<'static, ()>> {
     None
 }
 
+/// Called under the admission gate only for work the engine will actually receive.
+pub fn accepting_work() {
+    ADMITTED_WORK.store(true, Ordering::Relaxed);
+}
+
 /// What the window can see and the engine can't: a result pill still up, a dialog open.
 pub fn set_ui_state(busy: bool, window_shown: bool) {
     UI_BUSY.store(busy, Ordering::Relaxed);
     WINDOW_SHOWN.store(window_shown, Ordering::Relaxed);
     if ENGINE_READY.load(Ordering::Relaxed) {
-        STARTED.store(true, Ordering::Relaxed);
+        *LAST_READY_TICK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(Instant::now());
     }
 }
 
@@ -241,9 +261,15 @@ fn current_build() -> u64 {
 }
 
 fn idle() -> bool {
+    !UI_BUSY.load(Ordering::Relaxed) && work_idle()
+}
+
+fn work_idle() -> bool {
+    !super::QUIT_BUSY.load(Ordering::Acquire) && meeting_and_recovery_idle()
+}
+
+fn meeting_and_recovery_idle() -> bool {
     super::MEETING_ACTIVITY.load(Ordering::Acquire) == crate::meeting::MeetingActivity::Idle as u8
-        && !super::QUIT_BUSY.load(Ordering::Acquire)
-        && !UI_BUSY.load(Ordering::Relaxed)
         && crate::history::recovery::pending_count() == 0
 }
 
@@ -900,6 +926,16 @@ pub fn check_now() -> bool {
     })
 }
 
+// A frozen window cannot clear its visibility flag. Engine and meeting state
+// still protect recordings, pending delivery and unsaved transcripts.
+fn can_stop_stalled() -> bool {
+    let starting = !ENGINE_READY.load(Ordering::Relaxed) && !ADMITTED_WORK.load(Ordering::Relaxed);
+    !started()
+        && !RESERVED.load(Ordering::SeqCst)
+        && (starting || !super::QUIT_BUSY.load(Ordering::Acquire))
+        && meeting_and_recovery_idle()
+}
+
 /// `koett check-updates`, `update-status` and `rollback-update`.
 pub fn control(command: &str) -> Option<serde_json::Value> {
     let disabled = || {
@@ -907,13 +943,34 @@ pub fn control(command: &str) -> Option<serde_json::Value> {
             "message":"This install doesn't update itself"}})
     };
     match command {
+        command if command.starts_with("update-stop-stalled ") => {
+            // Only the watched child may exit. Recheck under the same gate as capture
+            // admission so a recording cannot start between checking and stopping.
+            if command
+                != format!(
+                    "update-stop-stalled {} {}",
+                    std::process::id(),
+                    current_build()
+                )
+            {
+                return Some(failure("wrong_instance", "Another Koett is running"));
+            }
+            let _gate = GATE.lock().unwrap_or_else(|error| error.into_inner());
+            if can_stop_stalled() {
+                std::process::exit(1);
+            }
+            if started() {
+                return Some(failure("responsive", "Koett is responding again"));
+            }
+            Some(failure("busy", "Koett is still working"))
+        }
         "update-status" => {
             let status = STATUS.lock().unwrap_or_else(|error| error.into_inner());
             let status = status.clone().unwrap_or_default();
             Some(serde_json::json!({
                 "ok": true,
                 "running": true,
-                "started": STARTED.load(Ordering::Relaxed),
+                "started": started(),
                 "enabled": status.enabled,
                 "state": if status.state.is_empty() { "disabled" } else { status.state },
                 "build": current_build(),
@@ -958,159 +1015,4 @@ pub fn print_build() {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
-    const FEED_URL: Option<&str> = Some("https://example.com/feed.json");
-
-    #[test]
-    fn a_build_without_all_three_settings_is_inert() {
-        assert!(parse_config(None, None, None, false).is_none());
-        assert!(parse_config(FEED_URL, None, Some("3"), false).is_none());
-        assert!(parse_config(FEED_URL, Some(KEY), None, false).is_none());
-        assert!(parse_config(None, Some(KEY), Some("3"), false).is_none());
-        assert!(parse_config(FEED_URL, Some(KEY), Some("3"), false).is_some());
-    }
-
-    #[test]
-    fn bad_settings_are_inert_too() {
-        assert!(parse_config(FEED_URL, Some("short"), Some("3"), false).is_none());
-        assert!(parse_config(FEED_URL, Some(KEY), Some("0"), false).is_none());
-        assert!(parse_config(FEED_URL, Some(KEY), Some("x"), false).is_none());
-        let lab = Some("http://127.0.0.1:9/feed.json");
-        assert!(parse_config(lab, Some(KEY), Some("3"), false).is_none());
-        assert!(parse_config(lab, Some(KEY), Some("3"), true).is_some());
-        assert!(parse_config(Some("http://example.com/f"), Some(KEY), Some("3"), true).is_none());
-    }
-
-    #[test]
-    fn only_an_installed_version_tree_can_be_replaced() {
-        assert_eq!(
-            install_location(Path::new(
-                "/home/a/.local/lib/koett/versions/abc/libexec/koett"
-            )),
-            Some((PathBuf::from("/home/a/.local"), "abc".to_owned()))
-        );
-        for path in [
-            "/home/a/dev/koett/target/release/koett",
-            "/usr/bin/koett",
-            // Where the .deb, .rpm and Arch packages put it.
-            "/usr/lib/koett/libexec/koett",
-            "/lib/koett/versions/abc/koett",
-        ] {
-            assert_eq!(install_location(Path::new(path)), None, "{path}");
-        }
-    }
-
-    #[test]
-    fn only_a_newer_build_that_was_not_rolled_back_is_offered() {
-        let feed = |build| Feed {
-            schema: 1,
-            version: "1".into(),
-            build,
-            expires: 0,
-            arch: "x".into(),
-            url: "u".into(),
-            length: 1,
-            sha256: String::new(),
-            signature: String::new(),
-        };
-        assert!(offered(&feed(8), 7, 0));
-        assert!(!offered(&feed(7), 7, 0));
-        assert!(!offered(&feed(6), 7, 0));
-        assert!(!offered(&feed(8), 7, 8));
-        assert!(offered(&feed(9), 7, 8));
-    }
-
-    #[test]
-    fn old_versions_go_except_the_two_newest_and_any_in_use() {
-        let ids = |list: &[&str]| list.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
-        assert!(removable(&ids(&["a", "b"]), &[]).is_empty());
-        assert_eq!(removable(&ids(&["a", "b", "c"]), &[]), ["a"]);
-        assert!(removable(&ids(&["a", "b", "c"]), &["a"]).is_empty());
-    }
-
-    #[test]
-    fn the_replaced_version_leaves_the_next_ones_paths() {
-        let root = Path::new("/p/lib/koett/versions/old");
-        let list = std::ffi::OsStr::new("/p/lib/koett/versions/old/runtime/bin:/usr/bin:/bin");
-        assert_eq!(without_root(list, root).unwrap(), "/usr/bin:/bin");
-        let only = std::ffi::OsStr::new("/p/lib/koett/versions/old/runtime/gtk/share");
-        assert_eq!(without_root(only, root), None);
-        // A sibling whose name merely starts the same stays.
-        let sibling = std::ffi::OsStr::new("/p/lib/koett/versions/older/bin");
-        assert_eq!(without_root(sibling, root).unwrap(), sibling);
-    }
-
-    #[test]
-    fn a_hung_step_is_stopped() {
-        let started = std::time::Instant::now();
-        let status = bounded(Duration::from_secs(1), "sleep")
-            .arg("30")
-            .status()
-            .unwrap();
-        assert!(!status.success());
-        assert!(started.elapsed() < Duration::from_secs(10));
-    }
-
-    #[test]
-    fn a_folder_this_user_cannot_write_is_not_replaceable() {
-        assert!(writable(&std::env::temp_dir()));
-        assert!(!writable(Path::new("/no/such/folder")));
-    }
-
-    #[test]
-    fn a_failed_install_never_offers_a_rollback_to_itself() {
-        let state = State {
-            previous: Some("running".into()),
-            ..State::default()
-        };
-        assert_eq!(rollback_target(&state, "running"), None);
-        assert_eq!(rollback_target(&state, "newer").as_deref(), Some("running"));
-        assert_eq!(rollback_target(&State::default(), "running"), None);
-    }
-
-    #[test]
-    fn a_missing_folder_counts_if_a_parent_can_hold_it() {
-        let folder = std::env::temp_dir().join("koett-no-such/share/applications");
-        assert!(creatable(&folder));
-        assert!(!creatable(Path::new("/proc/koett-no-such/share")));
-    }
-
-    #[test]
-    fn a_refused_quit_stops_the_watcher() {
-        let mut sleeper = std::process::Command::new("sleep");
-        let watcher = sleeper.arg("30").spawn().unwrap();
-        let pid = watcher.id();
-        quit_was_refused(watcher, Duration::from_millis(1));
-        assert!(!Path::new(&format!("/proc/{pid}")).exists());
-    }
-
-    #[test]
-    fn a_failed_reservation_leaves_the_app_free() {
-        let _guard = super::super::runtime_test_guard();
-        super::super::QUIT_BUSY.store(true, Ordering::SeqCst);
-        assert!(!reserve());
-        assert!(admit().is_some());
-        super::super::QUIT_BUSY.store(false, Ordering::SeqCst);
-    }
-    #[test]
-    fn updater_cannot_reserve_during_meeting_processing() {
-        use super::super::{
-            MEETING_ACTIVITY, MeetingActivity, meeting_reserved, runtime_test_guard,
-        };
-        let _guard = runtime_test_guard();
-        assert!(idle());
-
-        MEETING_ACTIVITY.store(MeetingActivity::Processing as u8, Ordering::Release);
-        let reserved = reserve();
-        let dictation_reserved = meeting_reserved();
-        MEETING_ACTIVITY.store(MeetingActivity::Idle as u8, Ordering::Release);
-        RESERVED.store(false, Ordering::SeqCst);
-
-        assert!(!reserved);
-        assert!(!dictation_reserved);
-        assert!(idle());
-    }
-}
+mod tests;

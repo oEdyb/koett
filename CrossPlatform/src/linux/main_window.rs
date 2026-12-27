@@ -12,7 +12,8 @@ pub(super) fn open(
 ) {
     let rune_page = match page {
         Page::History => RunePage::Today,
-        Page::Dictation | Page::General => RunePage::Settings,
+        Page::Dictation => RunePage::Dictation,
+        Page::General => RunePage::General,
         Page::Words => RunePage::Words,
         Page::Model => RunePage::Model,
         _ => {
@@ -24,7 +25,7 @@ pub(super) fn open(
         let (shell, window, token) = (shell.clone(), window.clone(), token.map(str::to_owned));
         move || gtk(&shell, &window, page, token.as_deref())
     };
-    if !rune_window::open(rune_page, fallback) {
+    if !rune_window::open(rune_page, token, fallback) {
         gtk(shell, window, page, token);
     }
 }

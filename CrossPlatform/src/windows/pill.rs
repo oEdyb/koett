@@ -6,8 +6,7 @@ use windows::Win32::Graphics::DirectComposition::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Dxgi::{Common::DXGI_ALPHA_MODE_PREMULTIPLIED, IDXGIDevice};
-use windows::core::Interface;
-use windows::core::w;
+use windows::core::{Interface, w};
 use windows_numerics::{Matrix3x2, Vector2};
 
 pub(super) struct TimelinePaint<'a> {
@@ -412,10 +411,11 @@ impl Renderer {
                                 false,
                             );
                         }
-                        Phase::Copied => draw("Copied to clipboard", 44.0, 284.0, false),
-                        Phase::Cancelled => draw("Cancelled", 44.0, 284.0, false),
-                        Phase::Error { message, .. } => draw(message, 44.0, 284.0, false),
-                        _ => {}
+                        phase => {
+                            if let Some(text) = phase.label() {
+                                draw(text, 40.0, 290.0, false);
+                            }
+                        }
                     }
                 }
                 Ok(())

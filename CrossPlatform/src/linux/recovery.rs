@@ -125,26 +125,37 @@ pub fn operation(command: &str) -> Result<serde_json::Value, String> {
     Ok(serde_json::json!({"ok":true,"unsaved_count":recovery::pending_count()}))
 }
 
-/// CLI requests retain the target observed before entering the controller queue.
-/// They must never use the direct pill click's PASTE_NOW bypass.
+/// A queued click or CLI request keeps even a missing target. Only CLI callers
+/// wait for a receipt and have a dispatch deadline.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct PasteRequest {
-    pub target: Option<u32>,
-    expires: std::time::Instant,
-    reply: super::menu_preferences::Reply,
+pub(super) enum PasteRequest {
+    Pill(Option<u32>),
+    Cli {
+        target: Option<u32>,
+        expires: std::time::Instant,
+        reply: super::menu_preferences::Reply,
+    },
 }
 impl PasteRequest {
+    pub fn target(&self) -> Option<u32> {
+        match self {
+            Self::Pill(target) | Self::Cli { target, .. } => *target,
+        }
+    }
     pub fn expired(&self) -> bool {
-        std::time::Instant::now() >= self.expires
+        matches!(self, Self::Cli { expires, .. } if std::time::Instant::now() >= *expires)
     }
     pub fn finish(self, result: Result<(), String>) {
+        let Self::Cli { reply, .. } = self else {
+            return;
+        };
         let value = match result {
             Ok(()) => {
                 serde_json::json!({"ok":true,"status":"paste_posted","receipt":"key_posted_only"})
             }
             Err(message) => paste_error(&message),
         };
-        let _ = self.reply.0.send(value);
+        let _ = reply.0.send(value);
     }
 }
 fn paste_error(message: &str) -> serde_json::Value {
@@ -155,7 +166,7 @@ pub(super) fn request_paste(
 ) -> serde_json::Value {
     let target = capture_target();
     let (tx, rx) = std::sync::mpsc::channel();
-    let request = PasteRequest {
+    let request = PasteRequest::Cli {
         target,
         expires: std::time::Instant::now() + std::time::Duration::from_secs(3),
         reply: super::menu_preferences::Reply(std::sync::Arc::new(tx)),
@@ -169,8 +180,12 @@ pub(super) fn request_paste(
     rx.recv_timeout(std::time::Duration::from_secs(9))
         .unwrap_or_else(|_| paste_error("No paste response; inspect the target before retrying"))
 }
-fn capture_target() -> Option<u32> {
-    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+pub(super) fn pill_paste(capture: impl FnOnce() -> Option<u32>) -> TrayAction {
+    TrayAction::RecoveryPaste(PasteRequest::Pill(capture()))
+}
+
+pub(super) fn capture_target() -> Option<u32> {
+    if wayland() {
         return super::output::capture_target();
     }
     if super::output::WINDOW_ACTIVE.load(std::sync::atomic::Ordering::Acquire) {
@@ -217,13 +232,13 @@ mod paste_tests {
     #[test]
     fn queued_paste_retains_target_and_claims_only_key_posting() {
         let (tx, rx) = std::sync::mpsc::channel();
-        let request = PasteRequest {
+        let request = PasteRequest::Cli {
             target: Some(42),
             expires: std::time::Instant::now() + std::time::Duration::from_secs(3),
             reply: super::super::menu_preferences::Reply(std::sync::Arc::new(tx)),
         };
         assert!(!request.expired());
-        assert_eq!(request.target, Some(42));
+        assert_eq!(request.target(), Some(42));
         request.finish(Ok(()));
         let value = rx.recv().unwrap();
         assert_eq!(value["status"], "paste_posted");
@@ -232,7 +247,7 @@ mod paste_tests {
     #[test]
     fn expired_and_failed_pastes_return_actionable_errors() {
         let (tx, rx) = std::sync::mpsc::channel();
-        let request = PasteRequest {
+        let request = PasteRequest::Cli {
             target: None,
             expires: std::time::Instant::now(),
             reply: super::super::menu_preferences::Reply(std::sync::Arc::new(tx)),

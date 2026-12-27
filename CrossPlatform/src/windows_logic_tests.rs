@@ -8,3 +8,6 @@ mod paste_timing;
 mod pill_state;
 #[path = "windows/pin_policy.rs"]
 mod pin_policy;
+#[allow(dead_code)]
+#[path = "windows/setup.rs"]
+mod setup;

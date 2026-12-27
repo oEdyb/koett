@@ -5,6 +5,11 @@ use crate::{
     model::LocalModel,
 };
 use std::sync::{LazyLock, Mutex};
+
+pub(in crate::windows) fn open(owner: HWND) {
+    open_kind(true, false, true, owner, None);
+}
+
 const MODEL: usize = 60;
 const SWITCH: usize = 61;
 const MODEL_STATUS: usize = 62;

@@ -26,9 +26,11 @@ mod pin_policy;
 mod pin_reader;
 mod pixels;
 mod recovery;
+mod setup;
 #[path = "linux/sounds.rs"]
 mod sounds;
 
+use setup::Setup;
 use std::cell::{Cell, RefCell};
 use std::mem::size_of;
 use std::ptr;
@@ -133,6 +135,9 @@ struct WindowsApp {
     desktop_lab: bool,
     settings: Settings,
     status: AppStatus,
+    /// Starting covers both initial setup and normal switches. Only the former
+    /// should show first-use guidance or offer a retry before Ready.
+    setup: Setup,
     paste_target: Option<PasteTarget>,
     last_target: RecoveryTarget,
     overlay: HWND,
@@ -257,6 +262,14 @@ pub fn run() -> Result<(), String> {
     let restored_last = history::recovery::last().unwrap_or_default();
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
     let desktop_lab = arguments.as_slice() == [std::ffi::OsString::from("--desktop-lab")];
+    // Check before starting the engine, which may create the directory.
+    // The first byte of download progress can take a network timeout to arrive.
+    let first_download = !desktop_lab
+        && settings.model_directory.is_none()
+        && settings
+            .selected_model
+            .directory()
+            .is_ok_and(|path| !path.is_dir());
     let engine = match arguments.as_slice() {
         [] => Some(runtime::start(settings.clone())),
         [flag] if flag == "media" => Some(runtime::start(settings.clone())),
@@ -273,6 +286,11 @@ pub fn run() -> Result<(), String> {
     let app = Box::new(RefCell::new(WindowsApp {
         hwnd: HWND::default(),
         engine,
+        setup: if first_download {
+            Setup::Downloading
+        } else {
+            Setup::Starting
+        },
         desktop_lab,
         settings,
         status: if desktop_lab {
@@ -505,6 +523,14 @@ unsafe fn run_message_loop(
                 0,
             );
         }
+    }
+    // The chooser intercepts global hotkeys while visible. A media conflict
+    // must leave a working dictation shortcut available.
+    if app.registered_shortcut.is_none() {
+        app.show_shortcut_window();
+    }
+    if app.setup == Setup::Downloading {
+        app.show_setup("Preparing model download…");
     }
     app.update_tray();
     if unsafe { SetTimer(Some(hwnd), POLL_TIMER_ID, 33, None) } == 0 {
@@ -769,12 +795,17 @@ unsafe extern "system" fn window_proc(
                 return Default::default();
             }
             WM_HOTKEY if wparam.0 == HOTKEY_ID as usize => {
-                if let Ok(mut app) = app_cell.try_borrow_mut()
-                    && matches!(
+                if let Ok(mut app) = app_cell.try_borrow_mut() {
+                    if app.setup == Setup::Interrupted {
+                        desktop::processing::open(app.hwnd);
+                        return Default::default();
+                    }
+                    if !matches!(
                         app.status,
                         AppStatus::Ready | AppStatus::Recording | AppStatus::Error(_)
-                    )
-                {
+                    ) {
+                        return Default::default();
+                    }
                     let mode = app.settings.recording_mode;
                     if let Some(intent) = app.shortcut_latch.press(mode) {
                         app.recording_intent(intent);
@@ -1209,63 +1240,6 @@ impl WindowsApp {
         self.update_overlay();
     }
 
-    fn processing_request(&mut self, message: u32, value: usize) {
-        use desktop::processing;
-        if message == WM_CANCEL_SETUP {
-            if processing::busy() {
-                crate::model::SWITCH_CANCELLED.store(true, Ordering::Release);
-                crate::formatting::CANCELLED.store(true, Ordering::Release);
-            }
-            return;
-        }
-        if self.status != AppStatus::Ready || self.capture_pending || processing::busy() {
-            if message == WM_CHANGE_MODEL {
-                processing::model_message(
-                    if matches!(self.status, AppStatus::Error(_)) {
-                        "Reopen Koett to retry model setup"
-                    } else {
-                        "Stop recording or finish setup before changing models"
-                    }
-                    .into(),
-                );
-            } else {
-                processing::formatting_status(
-                    "Stop recording or finish setup before changing formatting".into(),
-                );
-            }
-            return;
-        }
-        let Some(engine) = &self.engine else {
-            return;
-        };
-        if message == WM_CHANGE_MODEL {
-            if let Some(model) = crate::model::LocalModel::ALL.get(value).copied() {
-                processing::model_status("Switching model…".into(), true);
-                if engine
-                    .commands
-                    .send(EngineCommand::SwitchModel(model))
-                    .is_err()
-                {
-                    processing::model_status("Dictation engine is unavailable".into(), false);
-                }
-            }
-        } else if let Some(formatting) = processing::decode_formatting(value) {
-            processing::formatting_status(if formatting.enabled {
-                "Preparing S1-mini…".into()
-            } else {
-                "Raw dictation".into()
-            });
-            processing::formatting_busy(true);
-            if engine
-                .commands
-                .send(EngineCommand::Formatting(formatting))
-                .is_err()
-            {
-                processing::formatting_status("Dictation engine is unavailable".into());
-                processing::formatting_busy(false);
-            }
-        }
-    }
     fn toggle(&mut self) {
         self.recording_intent(RecordingIntent::Toggle);
     }
@@ -1353,6 +1327,7 @@ impl WindowsApp {
                 continue;
             }
             match update {
+                EngineUpdate::ModelSetupFailed(error) => self.setup_failed(error),
                 EngineUpdate::ActiveModel(model) => {
                     desktop::processing::model_status(format!("Ready: {model}"), false);
                     if let Ok(settings) = Settings::load() {
@@ -1482,6 +1457,7 @@ impl WindowsApp {
                     }
                     if status == AppStatus::Ready {
                         desktop::processing::model_finished();
+                        self.first_use_guidance();
                     }
                     self.status = status;
                     self.update_tray();
@@ -1525,20 +1501,7 @@ impl WindowsApp {
                     self.recording_hotkeys();
                     self.update_overlay();
                 }
-                EngineUpdate::ModelProgress(progress) => {
-                    use crate::model::ModelProgress;
-                    let text = match progress {
-                        ModelProgress::Repairing => "Repairing model cache".to_string(),
-                        ModelProgress::Downloading { received, total } => {
-                            format!("Downloading model — {}%", received * 100 / total)
-                        }
-                        ModelProgress::Installing => "Installing model".to_string(),
-                        ModelProgress::Ready => "Loading model".to_string(),
-                    };
-                    desktop::processing::model_status(text.clone(), true);
-                    set_wide_array(&mut self.tray.szTip, &format!("Koett — {text}"));
-                    let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &self.tray) };
-                }
+                EngineUpdate::ModelProgress(progress) => self.model_progress(progress),
                 EngineUpdate::FormattingBusy(busy) => desktop::processing::formatting_busy(busy),
                 EngineUpdate::TranscriptReady {
                     model,
@@ -1707,7 +1670,11 @@ impl WindowsApp {
         unsafe {
             let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowTextW(
                 self.shortcut_window,
-                w!("Change dictation shortcut"),
+                if self.registered_shortcut.is_none() {
+                    w!("Dictation shortcut unavailable · Choose another")
+                } else {
+                    w!("Change dictation shortcut")
+                },
             );
             let _ = ShowWindow(self.shortcut_window, SW_SHOWNORMAL);
             let _ = SetForegroundWindow(self.shortcut_window);
@@ -1849,6 +1816,10 @@ impl WindowsApp {
             return;
         }
         self.registered_shortcut = Some(shortcut);
+        if self.setup == Setup::AwaitingShortcut {
+            self.first_use_guidance();
+            self.update_overlay();
+        }
         self.update_tray();
         unsafe {
             let _ = ShowWindow(self.shortcut_window, SW_HIDE);
@@ -2423,7 +2394,9 @@ impl WindowsApp {
     }
 
     fn update_tray(&mut self) {
-        let status = if self.registered_shortcut.is_some() {
+        let status = if self.setup == Setup::Interrupted {
+            "Model setup stopped · Retry in Settings".to_string()
+        } else if self.registered_shortcut.is_some() {
             status_text(&self.status).to_string()
         } else {
             "Shortcut unavailable — click Koett to change it".to_string()
@@ -2656,7 +2629,11 @@ impl WindowsApp {
                 unsafe {
                     let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowTextW(
                         self.shortcut_window,
-                        w!("Change media shortcut"),
+                        if self.registered_media_shortcut.is_none() {
+                            w!("Media shortcut unavailable · Choose another")
+                        } else {
+                            w!("Change media shortcut")
+                        },
                     );
                     let _ = ShowWindow(self.shortcut_window, SW_SHOWNORMAL);
                     let _ = SetForegroundWindow(self.shortcut_window);
@@ -3139,6 +3116,7 @@ mod tests {
         WindowsApp {
             hwnd: HWND::default(),
             engine,
+            setup: Setup::Ready,
             desktop_lab,
             settings,
             status: if desktop_lab {
@@ -3183,6 +3161,28 @@ mod tests {
             taskbar_created: 0,
         }
     }
+    #[test]
+    fn interrupted_setup_accepts_one_retry_while_starting() {
+        use super::*;
+        let (engine, commands, _updates) = EngineHandle::controlled();
+        let mut app = review_app();
+        app.engine = Some(engine);
+        app.setup = Setup::Interrupted;
+        let model = crate::model::LocalModel::Compact;
+        let index = crate::model::LocalModel::ALL
+            .iter()
+            .position(|&m| m == model)
+            .unwrap();
+        app.processing_request(WM_CHANGE_MODEL, index);
+        app.processing_request(WM_CHANGE_MODEL, index);
+        assert!(
+            matches!(commands.try_recv(), Ok(EngineCommand::SwitchModel(selected)) if selected == model)
+        );
+        assert!(commands.try_recv().is_err());
+        assert!(app.setup == Setup::Downloading);
+        desktop::processing::model_finished();
+    }
+
     #[test]
     fn unread_image_disables_retry_without_replacing_new_recording_feedback() {
         use super::*;
