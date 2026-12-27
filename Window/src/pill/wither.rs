@@ -86,7 +86,15 @@ pub fn shader() -> &'static ShaderSpec {
 }
 
 impl Wither {
-    pub fn new(face: Face, corner: (f32, f32), t: f64, before: Option<Under>, now: Receiver<Under>, floor: bool, seed: u32) -> Self {
+    pub fn new(
+        face: Face,
+        corner: (f32, f32),
+        t: f64,
+        before: Option<Under>,
+        now: Receiver<Under>,
+        floor: bool,
+        seed: u32,
+    ) -> Self {
         let mut all = Wither {
             face,
             corner,
@@ -117,11 +125,22 @@ impl Wither {
         let (w, h) = (self.face.size().0, HEIGHT);
         let r = h / 2.0;
         for (j, i) in (0..H).flat_map(|j| (0..W).map(move |i| (j, i))) {
-            let (x, y) = ((i as f32 + 0.5) * CELL - self.corner.0, (j as f32 + 0.5) * CELL - self.corner.1);
+            let (x, y) = (
+                (i as f32 + 0.5) * CELL - self.corner.0,
+                (j as f32 + 0.5) * CELL - self.corner.1,
+            );
             if (x - x.clamp(r, w - r)).hypot(y - r) <= r {
                 let luck = self.rng.next();
                 let at = (i as f32 + 0.5, j as f32 + 0.5);
-                self.grains.push(Grain { home: (i as u8, j as u8), at, speed: (0.0, 0.0), loose_at: f32::MAX, life: 1.0, luck, landed: false });
+                self.grains.push(Grain {
+                    home: (i as u8, j as u8),
+                    at,
+                    speed: (0.0, 0.0),
+                    loose_at: f32::MAX,
+                    life: 1.0,
+                    luck,
+                    landed: false,
+                });
             }
         }
     }
@@ -144,7 +163,13 @@ impl Wither {
         self.way = self.pick(&ways);
         let front = match self.way {
             Way::Wind => self.pick(&[Front::Right, Front::Right, Front::Left]),
-            _ => self.pick(&[Front::Right, Front::Left, Front::Middle, Front::Ends, Front::Everywhere]),
+            _ => self.pick(&[
+                Front::Right,
+                Front::Left,
+                Front::Middle,
+                Front::Ends,
+                Front::Everywhere,
+            ]),
         };
         let side = match front {
             Front::Left => -1.0,
@@ -187,16 +212,25 @@ impl Wither {
         if (screen.w, screen.h) != (W, H) {
             return 0;
         }
-        let (left, top) = ((self.corner.0 / CELL) as usize, (self.corner.1 / CELL) as usize);
-        let (right, bottom) = (left + (self.face.size().0 / CELL) as usize, top + (HEIGHT / CELL) as usize);
+        let (left, top) = (
+            (self.corner.0 / CELL) as usize,
+            (self.corner.1 / CELL) as usize,
+        );
+        let (right, bottom) = (
+            left + (self.face.size().0 / CELL) as usize,
+            top + (HEIGHT / CELL) as usize,
+        );
         let before = self.before.take().filter(|b| (b.w, b.h) == (W, H));
         let mut count = 0;
         // The pill is in the way of its own picture.
-        for (y, x) in (top.saturating_sub(1)..(bottom + 2).min(H)).flat_map(|y| (left.saturating_sub(1)..(right + 2).min(W)).map(move |x| (y, x))) {
+        for (y, x) in (top.saturating_sub(1)..(bottom + 2).min(H))
+            .flat_map(|y| (left.saturating_sub(1)..(right + 2).min(W)).map(move |x| (y, x)))
+        {
             screen.px[y * W + x] = before.as_ref().map_or([0.0; 3], |b| b.px[y * W + x]);
         }
         for (y, x) in (0..H).flat_map(|y| (0..W).map(move |x| (y, x))) {
-            let covered = (top.saturating_sub(2)..bottom + 3).contains(&y) && (left.saturating_sub(2)..right + 3).contains(&x);
+            let covered = (top.saturating_sub(2)..bottom + 3).contains(&y)
+                && (left.saturating_sub(2)..right + 3).contains(&x);
             self.solid[y * W + x] = match &before {
                 Some(b) if covered => b.ledge(x, y),
                 None if covered => false,
@@ -249,7 +283,10 @@ impl Wither {
                 continue;
             }
             let swirl = self.gust.at(g.at.0 * 0.07 + now * 5.0, g.at.1 * 0.1) - 0.5;
-            let lift = self.gust.at(g.at.0 * 0.06 + 31.0, g.at.1 * 0.09 + now * 4.0) - 0.5;
+            let lift = self
+                .gust
+                .at(g.at.0 * 0.06 + 31.0, g.at.1 * 0.09 + now * 4.0)
+                - 0.5;
             let follow = STEP * 7.0;
             g.speed.0 += (self.wind.0 * (0.5 + g.luck) + swirl * 50.0 - g.speed.0) * follow;
             if self.way == Way::Sand {
@@ -268,7 +305,11 @@ impl Wither {
                 continue;
             }
             // Falling a whole cell onto something; what it starts in lets it through.
-            if self.way == Way::Sand && y > g.at.1 as usize && g.at.1 as usize > g.home.1 as usize && self.solid[y * W + x] {
+            if self.way == Way::Sand
+                && y > g.at.1 as usize
+                && g.at.1 as usize > g.home.1 as usize
+                && self.solid[y * W + x]
+            {
                 g.landed = true;
                 g.life = g.life.max(age + 0.3);
                 self.solid[g.at.1 as usize * W + g.at.0 as usize] = true;
@@ -288,7 +329,11 @@ impl Wither {
                 240 + ((1.0 + age / BURN) * 14.0) as u8
             } else if age < g.life {
                 let k = age / g.life;
-                let solid = if g.landed || self.way == Way::Sand { ((1.0 - k) * 2.0).min(1.0) } else { 1.0 - k };
+                let solid = if g.landed || self.way == Way::Sand {
+                    ((1.0 - k) * 2.0).min(1.0)
+                } else {
+                    1.0 - k
+                };
                 ((solid * 14.0).ceil() as u8).clamp(1, 14) << 4 | (g.luck * 15.0) as u8
             } else {
                 continue;
@@ -298,25 +343,39 @@ impl Wither {
                 *to = [g.home.0, g.home.1, how, 255];
             }
         }
-        self.cells.set(W as u32, H as u32, out.as_flattened().to_vec());
+        self.cells
+            .set(W as u32, H as u32, out.as_flattened().to_vec());
     }
 
     /// `back` is whether the pointer may still bring the pill back.
     pub fn view(&self, back: bool) -> El {
         let (w, h) = (self.face.size().0, HEIGHT);
         let (x, y) = self.corner;
-        let broken = ElementShader::new(shader()).live_f32(&self.shadow).uniform_vec4([x, y, w, h])
-            .texture(&self.cells).texture(&self.under).texture(&self.face.heard).hide_while_compiling();
+        let broken = ElementShader::new(shader())
+            .live_f32(&self.shadow)
+            .uniform_vec4([x, y, w, h])
+            .texture(&self.cells)
+            .texture(&self.under)
+            .texture(&self.face.heard)
+            .hide_while_compiling();
         let mut all = el().key("wither").w_full().h_full().child(
-            el().size(SURFACE.0, SURFACE.1).inert().shader(broken).child(body::<Pill>(&self.face).pin(Some(x), Some(y), None, None)),
+            el().size(SURFACE.0, SURFACE.1)
+                .inert()
+                .shader(broken)
+                .child(body::<Pill>(&self.face).pin(Some(x), Some(y), None, None)),
         );
         if back {
-            all = all.child(el().pin(Some(x), Some(y), None, None).size(w, h).hit().on_hover_change(|s: &mut Pill, inside, _: &mut Tx| {
-                if s.hovered != inside {
-                    s.hovered = inside;
-                    say(json!({ "hover": inside }));
-                }
-            }));
+            all = all.child(
+                el().pin(Some(x), Some(y), None, None)
+                    .size(w, h)
+                    .hit()
+                    .on_hover_change(|s: &mut Pill, inside, _: &mut Tx| {
+                        if s.hovered != inside {
+                            s.hovered = inside;
+                            say(json!({ "hover": inside }));
+                        }
+                    }),
+            );
         }
         all
     }
@@ -325,7 +384,11 @@ impl Wither {
     pub fn pose(&mut self, age: f32, way: Option<&str>) {
         let screen = self.now.recv().ok();
         self.start(screen);
-        for (name, wanted) in [("wind", Way::Wind), ("rise", Way::Rise), ("sand", Way::Sand)] {
+        for (name, wanted) in [
+            ("wind", Way::Wind),
+            ("rise", Way::Rise),
+            ("sand", Way::Sand),
+        ] {
             while way == Some(name) && self.way != wanted {
                 self.start(None);
             }

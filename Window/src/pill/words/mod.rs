@@ -95,8 +95,12 @@ fn smooth(a: f32, b: f32, x: f32) -> f32 {
 impl Looks {
     /// `landscape`, `wide` points wide, with the words over it.
     pub fn over(&self, landscape: El, wide: f32) -> El {
-        let words = ElementShader::new(shader()).live_f32(&self.dim).uniform_vec4([wide, HEIGHT, SIZE, 0.0])
-            .texture(&self.letters).texture(&self.sparks).texture(&self.landed);
+        let words = ElementShader::new(shader())
+            .live_f32(&self.dim)
+            .uniform_vec4([wide, HEIGHT, SIZE, 0.0])
+            .texture(&self.letters)
+            .texture(&self.sparks)
+            .texture(&self.landed);
         landscape.shader(words)
     }
 }
@@ -109,7 +113,12 @@ impl Words {
             p
         };
         Words {
-            looks: Looks { letters: empty(), sparks: empty(), landed: empty(), dim: Live::new(0.0) },
+            looks: Looks {
+                letters: empty(),
+                sparks: empty(),
+                landed: empty(),
+                dim: Live::new(0.0),
+            },
             calm: false,
             rng: Rng::new(seed),
             saying: Saying::Nothing,
@@ -186,8 +195,18 @@ impl Words {
             let along = ((x as f32 * SIZE - letters.from) / reach).clamp(0.0, 1.0);
             let mut luck = || self.rng.next();
             // Off the mountains below, a little ahead of where they drift to.
-            let from = (ink > 0.45 && luck() < SPARKS).then(|| (x as f32 + 4.0 + 22.0 * luck(), ROWS as f32 * (0.45 + 0.5 * luck())));
-            self.cells.push(Cell { at: (x, y), from, along, luck: luck() });
+            let from = (ink > 0.45 && luck() < SPARKS).then(|| {
+                (
+                    x as f32 + 4.0 + 22.0 * luck(),
+                    ROWS as f32 * (0.45 + 0.5 * luck()),
+                )
+            });
+            self.cells.push(Cell {
+                at: (x, y),
+                from,
+                along,
+                luck: luck(),
+            });
         }
     }
 
@@ -201,7 +220,11 @@ impl Words {
                 }
             }
             Saying::Words(since) => {
-                let held = if self.waiting.is_empty() { HELD } else { HURRIED };
+                let held = if self.waiting.is_empty() {
+                    HELD
+                } else {
+                    HURRIED
+                };
                 if t - since > f64::from(FORMING + held) {
                     self.saying = Saying::Loosening(t);
                 }
@@ -232,20 +255,31 @@ impl Words {
             Saying::Nothing => 0.0,
             Saying::Words(at) | Saying::Last(at) => {
                 let age = (t - at) as f32;
-                let sweep = if matches!(self.saying, Saying::Last(_)) { SWEEP * 0.55 } else { SWEEP };
+                let sweep = if matches!(self.saying, Saying::Last(_)) {
+                    SWEEP * 0.55
+                } else {
+                    SWEEP
+                };
                 for cell in &self.cells {
                     let (x, y) = (cell.at.0 as f32 + 0.5, cell.at.1 as f32 + 0.5);
                     let k = (age - cell.along * sweep - cell.luck * 0.14) / FLIGHT;
                     let cooled = (k - 1.0) * FLIGHT / COOLING;
                     landed[cell.at.1 * wide + cell.at.0] = smooth(0.0, 0.5, cooled);
-                    let Some(from) = cell.from.filter(|_| !self.calm && k > 0.0 && cooled < 1.0) else { continue };
+                    let Some(from) = cell.from.filter(|_| !self.calm && k > 0.0 && cooled < 1.0)
+                    else {
+                        continue;
+                    };
                     if k >= 1.0 {
                         put(x, y, 1.0 - cooled);
                         continue;
                     }
                     let near = 1.0 - (1.0 - k).powi(3);
                     let swing = (k * std::f32::consts::PI).sin() * (cell.luck - 0.5) * 9.0;
-                    put(lerp(from.0, x, near), lerp(from.1, y, near) - swing.abs(), smooth(0.0, 0.3, k) * (0.45 + 0.55 * k));
+                    put(
+                        lerp(from.0, x, near),
+                        lerp(from.1, y, near) - swing.abs(),
+                        smooth(0.0, 0.3, k) * (0.45 + 0.55 * k),
+                    );
                 }
                 smooth(0.0, 0.35, age)
             }
@@ -258,9 +292,15 @@ impl Words {
                 1.0 - smooth(0.2, LOOSENING, age)
             }
         };
-        let bytes = sparks.iter().flat_map(|c| [c[0] as u8, c[1] as u8, c[2] as u8, 255]).collect();
+        let bytes = sparks
+            .iter()
+            .flat_map(|c| [c[0] as u8, c[1] as u8, c[2] as u8, 255])
+            .collect();
         self.looks.sparks.set(wide as u32, high as u32, bytes);
-        let bytes = landed.iter().flat_map(|v| [(v * 255.0) as u8, 0, 0, 255]).collect();
+        let bytes = landed
+            .iter()
+            .flat_map(|v| [(v * 255.0) as u8, 0, 0, 255])
+            .collect();
         self.looks.landed.set(wide as u32, high as u32, bytes);
         self.looks.dim.set(dim);
     }

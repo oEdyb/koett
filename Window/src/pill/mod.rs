@@ -19,8 +19,9 @@ use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rune::{
-    App, AppSpec, Color, Cx, Drag, El, ExclusiveZone, OverlayHandle, OverlayInput, OverlayOptions, OverlaySpec, Pixels,
-    Spring, SpringPair, Transition, Tx, Waker, WindowSpec, col, el, icon, row, text,
+    App, AppSpec, Color, Cx, Drag, El, ExclusiveZone, OverlayHandle, OverlayInput, OverlayOptions,
+    OverlaySpec, Pixels, Spring, SpringPair, Transition, Tx, Waker, WindowSpec, col, el, icon, row,
+    text,
 };
 use serde_json::json;
 
@@ -32,8 +33,8 @@ use crate::palette::{Moment, lerp};
 use crate::scene::Style;
 use crate::shell::saved_style;
 use crate::terrain::Noise2;
-use art::{Art, Show, Voice};
 pub use art::Wave;
+use art::{Art, Show, Voice};
 use carry::{Carry, Ghost};
 pub use face::HEIGHT;
 use face::{Face, SMALL, WIDTH, body};
@@ -118,7 +119,12 @@ impl Pill {
             under: None,
             calm_desktop: Cell::new(false),
             hovered: false,
-            moment: Moment { day_of_year: 1, minute: 720, utc_offset_minutes: 0, unix: 0 },
+            moment: Moment {
+                day_of_year: 1,
+                minute: 720,
+                utc_offset_minutes: 0,
+                unix: 0,
+            },
             minute_due: 0.0,
             clock: 0.0,
             step_due: 0.0,
@@ -163,17 +169,23 @@ impl Pill {
             self.mine.fill(0.0);
             self.theirs.fill(0.0);
             (self.amp, self.level, self.step_due) = (0.0, (0.0, 0.0), t);
-            self.words.begin(self.face.size().0, self.face.size().0 - CLOCK_ROOM);
+            self.words
+                .begin(self.face.size().0, self.face.size().0 - CLOCK_ROOM);
         }
-        if was == Phase::Live && now == Phase::Live && wiped(&before.told.said, &self.face.told.said) {
-            self.words.begin(self.face.size().0, self.face.size().0 - CLOCK_ROOM);
+        if was == Phase::Live
+            && now == Phase::Live
+            && wiped(&before.told.said, &self.face.told.said)
+        {
+            self.words
+                .begin(self.face.size().0, self.face.size().0 - CLOCK_ROOM);
         }
         if now == Phase::Live && self.wordy && before.told.said != self.face.told.said {
             self.words.say(&self.face.told.said);
         }
         if now == Phase::Words && was != Phase::Words {
             let room = self.face.size().0 - 22.0 - 58.0 * self.face.told.inside.len() as f32;
-            self.words.land(&self.face.told.text, self.face.size().0, room, t);
+            self.words
+                .land(&self.face.told.text, self.face.size().0, room, t);
         }
         match now {
             Phase::Words => self.landed = true,
@@ -198,18 +210,34 @@ impl Pill {
                 self.under = self.window().map(|at| under::look(at, SURFACE));
                 if let Some(handle) = &self.handle {
                     handle.show();
-                    handle.after_presented(|_, outcome, _| say(json!({ "shown": outcome.is_presented() })));
+                    handle.after_presented(|_, outcome, _| {
+                        say(json!({ "shown": outcome.is_presented() }))
+                    });
                 }
             } else {
                 say(json!({ "shown": true }));
             }
         } else if !shown && self.up {
             self.up = false;
-            let last = if now == Phase::Hidden { before } else { self.face.clone() };
-            if self.landed && self.carry.is_none() && last.style == Style::Full && !self.calm_desktop.get() {
+            let last = if now == Phase::Hidden {
+                before
+            } else {
+                self.face.clone()
+            };
+            if self.landed
+                && self.carry.is_none()
+                && last.style == Style::Full
+                && !self.calm_desktop.get()
+            {
                 self.wither = Some(self.wither_away(last, t));
             }
-            self.gone_at = Some(t + if self.wither.is_some() { wither::LASTS } else { LEAVING });
+            self.gone_at = Some(
+                t + if self.wither.is_some() {
+                    wither::LASTS
+                } else {
+                    LEAVING
+                },
+            );
         } else if self.up && old_size != self.face.size() && self.carry.is_none() {
             self.settle();
         }
@@ -218,9 +246,15 @@ impl Pill {
     /// Remembers what the talking looked like, for the pixels the pill ends as.
     fn keep_picture(&self, width: f32) {
         let mut art = self.art.borrow_mut();
-        let voice = Voice { mine: &self.mine, theirs: None, amp: self.amp };
+        let voice = Voice {
+            mine: &self.mine,
+            theirs: None,
+            amp: self.amp,
+        };
         art.paint_bright(width, self.moment, &Show::Listening(voice), self.drift);
-        self.face.heard.set(art.grid.w as u32, art.grid.h as u32, art.grid.bytes());
+        self.face
+            .heard
+            .set(art.grid.w as u32, art.grid.h as u32, art.grid.bytes());
     }
 
     /// The look and the time of day, read again whenever the pill comes up.
@@ -228,8 +262,15 @@ impl Pill {
         let chosen = files::load(files::WINDOW).unwrap_or_default();
         self.face.style = saved_style(&chosen, "pill");
         self.art.borrow_mut().wave = Wave::saved(&chosen);
-        self.wordy = chosen.get("pill_words").and_then(|v| v.as_bool()).unwrap_or(true);
-        let sky = chosen.get("pill_sky").and_then(|v| v.as_bool()).unwrap_or(true) || self.demo.is_some();
+        self.wordy = chosen
+            .get("pill_words")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let sky = chosen
+            .get("pill_sky")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true)
+            || self.demo.is_some();
         self.face.sky = sky.then(|| self.words.looks.clone());
         self.spot = Spot::saved(&self.screens, self.face.size());
         self.minute_due = if self.demo.is_some() { f64::MAX } else { 0.0 };
@@ -267,9 +308,17 @@ impl Pill {
 
     /// Where the window is, over all screens. Unknown when the desktop chose the screen.
     fn window(&self) -> Option<(f32, f32)> {
-        let one = || Some(Spot::resting(self.screens.first().filter(|_| self.screens.len() == 1)?, self.face.size()));
+        let one = || {
+            Some(Spot::resting(
+                self.screens.first().filter(|_| self.screens.len() == 1)?,
+                self.face.size(),
+            ))
+        };
         let spot = self.spot.clone().or_else(one)?;
-        Some((spot.screen.origin.0 + spot.at.0 - self.inset.0, spot.screen.origin.1 + spot.at.1 - self.inset.1))
+        Some((
+            spot.screen.origin.0 + spot.at.0 - self.inset.0,
+            spot.screen.origin.1 + spot.at.1 - self.inset.1,
+        ))
     }
 
     fn wither_away(&mut self, last: Face, t: f64) -> Wither {
@@ -279,22 +328,41 @@ impl Pill {
             Some(at) => under::look(at, SURFACE),
             None => std::sync::mpsc::channel().1,
         };
-        let floor = self.spot.as_ref().is_none_or(|s| s.at.1 - self.inset.1 + SURFACE.1 >= s.screen.size.1);
-        let seed = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+        let floor = self
+            .spot
+            .as_ref()
+            .is_none_or(|s| s.at.1 - self.inset.1 + SURFACE.1 >= s.screen.size.1);
+        let seed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
         Wither::new(last, self.inset, t, before, now, floor, seed)
     }
 
     fn step(&mut self) {
         let live = self.face.told.phase == Phase::Live;
-        let target = if live { (self.face.told.level, self.face.told.them.unwrap_or(0.0)) } else { (0.0, 0.0) };
+        let target = if live {
+            (self.face.told.level, self.face.told.them.unwrap_or(0.0))
+        } else {
+            (0.0, 0.0)
+        };
         // Slower down than up, so a mountain has a slope on both sides and never ends in a wall.
         let towards = |from: f32, to: f32| lerp(from, to, if to > from { 0.3 } else { 0.11 });
-        self.level = (towards(self.level.0, target.0), towards(self.level.1, target.1));
-        for (levels, v) in [(&mut self.mine, self.level.0), (&mut self.theirs, self.level.1)] {
+        self.level = (
+            towards(self.level.0, target.0),
+            towards(self.level.1, target.1),
+        );
+        for (levels, v) in [
+            (&mut self.mine, self.level.0),
+            (&mut self.theirs, self.level.1),
+        ] {
             levels.remove(0);
             levels.push(v.clamp(0.0, 1.0));
         }
-        let loud = if live { 0.35 + 0.65 * target.0.max(target.1).clamp(0.0, 1.0) } else { 0.0 };
+        let loud = if live {
+            0.35 + 0.65 * target.0.max(target.1).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         self.amp += (loud - self.amp) * 0.19;
         self.drift += (STEP as f32) * (0.042 + 0.132 * self.amp);
     }
@@ -334,10 +402,19 @@ impl Pill {
         }
         let moment = self.moment;
         let show = match self.face.told.phase {
-            Phase::Live => Show::Listening(Voice { mine: &self.mine, theirs: self.face.told.them.map(|_| self.theirs.as_slice()), amp: self.amp }),
+            Phase::Live => Show::Listening(Voice {
+                mine: &self.mine,
+                theirs: self.face.told.them.map(|_| self.theirs.as_slice()),
+                amp: self.amp,
+            }),
             Phase::Wait => {
                 let t = self.clock - self.wait_from;
-                Show::Writing(self.face.told.progress.unwrap_or(((t / CROSSING) % 1.0) as f32))
+                Show::Writing(
+                    self.face
+                        .told
+                        .progress
+                        .unwrap_or(((t / CROSSING) % 1.0) as f32),
+                )
             }
             Phase::Still => Show::Still,
             // The last words stand in its sky.
@@ -345,9 +422,24 @@ impl Pill {
             _ => Show::Empty,
         };
         let mut art = self.art.borrow_mut();
-        art.lights = self.face.worded().map(|_| if self.calm_desktop.get() { 0.0 } else { (self.clock % 3600.0) as f32 });
-        art.paint(self.face.size().0, self.face.style, moment, &show, self.drift, self.clock);
-        self.face.pixels.set(art.grid.w as u32, art.grid.h as u32, art.grid.bytes());
+        art.lights = self.face.worded().map(|_| {
+            if self.calm_desktop.get() {
+                0.0
+            } else {
+                (self.clock % 3600.0) as f32
+            }
+        });
+        art.paint(
+            self.face.size().0,
+            self.face.style,
+            moment,
+            &show,
+            self.drift,
+            self.clock,
+        );
+        self.face
+            .pixels
+            .set(art.grid.w as u32, art.grid.h as u32, art.grid.bytes());
         let a = self.amp;
         let strength = match (self.face.told.glow, self.face.style) {
             (false, _) | (_, Style::Plain) => 0.0,
@@ -379,11 +471,18 @@ fn poll(s: &mut Pill, t: f64, tx: &mut Tx) -> bool {
         s.demo = Some((t, demo));
         tx.wake_after(Duration::from_millis(1));
         let told = demo(t);
-        rebuild |= Told { level: s.face.told.level, ..told.clone() } != s.face.told;
+        rebuild |= Told {
+            level: s.face.told.level,
+            ..told.clone()
+        } != s.face.told;
         s.hear(told, t);
     }
     while let Some(told) = s.heard.as_ref().and_then(|h| h.try_recv().ok()) {
-        let same = Told { level: s.face.told.level, them: s.face.told.them, ..told.clone() } == s.face.told;
+        let same = Told {
+            level: s.face.told.level,
+            them: s.face.told.them,
+            ..told.clone()
+        } == s.face.told;
         rebuild |= !same;
         s.hear(told, t);
     }
@@ -419,7 +518,14 @@ fn poll(s: &mut Pill, t: f64, tx: &mut Tx) -> bool {
     let wait = match s.gone_at {
         Some(_) if s.wither.is_some() => Some(0.001),
         Some(at) => Some((at - t).max(0.0)),
-        None => [s.spelling().then_some(s.words_due), (s.up && s.moving()).then_some(s.step_due)].into_iter().flatten().reduce(f64::min).map(|at| (at - t).max(0.001)),
+        None => [
+            s.spelling().then_some(s.words_due),
+            (s.up && s.moving()).then_some(s.step_due),
+        ]
+        .into_iter()
+        .flatten()
+        .reduce(f64::min)
+        .map(|at| (at - t).max(0.001)),
     };
     let wait = wait.map(Duration::from_secs_f64);
     if let Some(wait) = [wait, landing].into_iter().flatten().min() {
@@ -441,7 +547,10 @@ fn view(s: &Pill, cx: &mut Cx<Pill>) -> El {
     let (x, y) = s.inset;
     let above = y >= LANE;
     let lane_at = if above { y - LANE } else { y + ph };
-    let mut all = el().key("all").pin(Some(x), Some(y.min(lane_at)), None, None).size(pw, ph + LANE)
+    let mut all = el()
+        .key("all")
+        .pin(Some(x), Some(y.min(lane_at)), None, None)
+        .size(pw, ph + LANE)
         .on_hover_change(|s: &mut Pill, inside, _: &mut Tx| {
             if s.hovered != inside {
                 s.hovered = inside;
@@ -449,39 +558,80 @@ fn view(s: &Pill, cx: &mut Cx<Pill>) -> El {
             }
         })
         .transition(comes_and_goes())
-        .child(body::<Pill>(&s.face).on_drag(|s: &mut Pill, d: &mut Drag, tx: &mut Tx| s.drag(d, tx)).pin(Some(0.0), Some(if above { LANE } else { 0.0 }), None, None));
+        .child(
+            body::<Pill>(&s.face)
+                .on_drag(|s: &mut Pill, d: &mut Drag, tx: &mut Tx| s.drag(d, tx))
+                .pin(Some(0.0), Some(if above { LANE } else { 0.0 }), None, None),
+        );
     if s.carry.as_ref().is_some_and(Carry::hides_the_pill) {
         all = all.opacity(0.0);
     }
     if !s.carry.as_ref().is_some_and(Carry::moved) {
-        all = all.child(lane(s, above).pin(Some(0.0), Some(if above { 0.0 } else { ph }), None, None).size(pw, LANE));
+        all = all.child(
+            lane(s, above)
+                .pin(Some(0.0), Some(if above { 0.0 } else { ph }), None, None)
+                .size(pw, LANE),
+        );
     }
     root.child(all)
 }
 
 fn comes_and_goes() -> Transition {
-    let rise = Transition::opacity().combined(Transition::offset(0.0, 16.0)).combined(Transition::scale(0.94));
-    rise.springs(SpringPair::new(Spring::new(0.35, 0.18), Spring::new(0.22, 0.0)))
+    let rise = Transition::opacity()
+        .combined(Transition::offset(0.0, 16.0))
+        .combined(Transition::scale(0.94));
+    rise.springs(SpringPair::new(
+        Spring::new(0.35, 0.18),
+        Spring::new(0.22, 0.0),
+    ))
 }
 
 /// The row over the pill: what is wrong on the left, buttons on the right.
 fn lane(s: &Pill, above: bool) -> El {
     let solid = color([38.0, 40.0, 46.0], 1.0);
-    let chips: Vec<&Button> = s.face.told.lane.iter().filter(|b| !b.hover || s.hovered).collect();
-    let mut lane = col().key("lane").child(el().h(if above { LANE - CHIP - 8.0 } else { 8.0 }));
+    let chips: Vec<&Button> = s
+        .face
+        .told
+        .lane
+        .iter()
+        .filter(|b| !b.hover || s.hovered)
+        .collect();
+    let mut lane = col()
+        .key("lane")
+        .child(el().h(if above { LANE - CHIP - 8.0 } else { 8.0 }));
     if !chips.is_empty() {
         lane = lane.hit();
     }
     let mut line = row().w_full().h(CHIP).gap(6.0).center_y();
     if let Some(notice) = &s.face.told.notice {
-        line = line.child(row().h(30.0).px(14.0).radius(15.0).center().fill(solid).min_w(0.0).child(text(notice.clone()).font(SMALL).color(Color::WHITE).truncate()));
+        line = line.child(
+            row()
+                .h(30.0)
+                .px(14.0)
+                .radius(15.0)
+                .center()
+                .fill(solid)
+                .min_w(0.0)
+                .child(
+                    text(notice.clone())
+                        .font(SMALL)
+                        .color(Color::WHITE)
+                        .truncate(),
+                ),
+        );
     }
     line = line.child(el().grow(1.0));
     for b in chips {
         let id = b.id.clone();
         let ready = !b.waiting;
         // A press begun before it was ready dies with the key it began on.
-        let mut chip = row().key(format!("{}:{ready}", b.id)).label(b.label.clone()).h(CHIP).radius(CHIP / 2.0).center().hit()
+        let mut chip = row()
+            .key(format!("{}:{ready}", b.id))
+            .label(b.label.clone())
+            .h(CHIP)
+            .radius(CHIP / 2.0)
+            .center()
+            .hit()
             .press_scale(0.95)
             .on_press(move |_: &mut Pill, _: &mut Tx| {
                 if ready {
@@ -491,12 +641,17 @@ fn lane(s: &Pill, above: bool) -> El {
         if b.hover {
             chip = chip.transition(Transition::opacity());
         }
-        let (fill, ink) = if b.strong { (Color::WHITE, solid) } else { (solid, Color::WHITE) };
+        let (fill, ink) = if b.strong {
+            (Color::WHITE, solid)
+        } else {
+            (solid, Color::WHITE)
+        };
         let chip = chip.fill(fill).opacity(if ready { 1.0 } else { 0.5 });
         line = line.child(if b.id == "cancel" {
             chip.w(CHIP).child(icon(&icons::CLOSE, 18.0).color(ink))
         } else {
-            chip.px(16.0).child(text(b.label.clone()).font(SMALL).color(ink).nowrap())
+            chip.px(16.0)
+                .child(text(b.label.clone()).font(SMALL).color(ink).nowrap())
         });
     }
     lane.child(line)
@@ -528,8 +683,11 @@ fn listen(s: &mut Pill, wake: Waker) {
 
 /// Somebody talking, as this many heights.
 fn talk(count: usize) -> Vec<f32> {
-    let shape = crate::terrain::ridge("This is how the pill looks while you talk to it, with a few words");
-    (0..count).map(|i| crate::terrain::sample(&shape, 20.0 + i as f32 / count as f32 * 58.0) * 0.9).collect()
+    let shape =
+        crate::terrain::ridge("This is how the pill looks while you talk to it, with a few words");
+    (0..count)
+        .map(|i| crate::terrain::sample(&shape, 20.0 + i as f32 / count as f32 * 58.0) * 0.9)
+        .collect()
 }
 
 /// The pill's picture in one look, drawing the sound as `wave`.
@@ -537,7 +695,18 @@ pub fn preview(style: Style, wave: Wave, moment: Moment, width: f32) -> Pixels {
     let mine = talk((width / art::SIZE) as usize - art::CLOCK);
     let mut art = Art::new();
     art.wave = wave;
-    art.paint(width, style, moment, &Show::Listening(Voice { mine: &mine, theirs: None, amp: 0.5 }), 0.0, 0.0);
+    art.paint(
+        width,
+        style,
+        moment,
+        &Show::Listening(Voice {
+            mine: &mine,
+            theirs: None,
+            amp: 0.5,
+        }),
+        0.0,
+        0.0,
+    );
     let pixels = Pixels::new();
     pixels.set(art.grid.w as u32, art.grid.h as u32, art.grid.bytes());
     pixels
@@ -547,12 +716,22 @@ pub fn preview(style: Style, wave: Wave, moment: Moment, width: f32) -> Pixels {
 fn pose(s: &mut Pill, minute: i32, told: Told) {
     s.frozen = true;
     if let Ok(now) = History::now() {
-        s.moment = Moment { minute, ..now.moment };
+        s.moment = Moment {
+            minute,
+            ..now.moment
+        };
     }
     s.hear(told, 0.0);
     if s.face.told.phase == Phase::Live {
         s.mine = talk(LEVELS);
-        s.theirs = s.mine.iter().cycle().skip(93).take(LEVELS).copied().collect();
+        s.theirs = s
+            .mine
+            .iter()
+            .cycle()
+            .skip(93)
+            .take(LEVELS)
+            .copied()
+            .collect();
         s.amp = 0.6;
         // Nothing new is heard.
         s.step_due = 1e6;
@@ -561,11 +740,21 @@ fn pose(s: &mut Pill, minute: i32, told: Told) {
 }
 
 fn live(light: Light) -> Told {
-    Told { phase: Phase::Live, text: "0:12".into(), level: 0.5, light, ..Told::default() }
+    Told {
+        phase: Phase::Live,
+        text: "0:12".into(),
+        level: 0.5,
+        light,
+        ..Told::default()
+    }
 }
 
 fn chip(id: &str, label: &str) -> Button {
-    Button { id: id.into(), label: label.into(), ..Button::default() }
+    Button {
+        id: id.into(),
+        label: label.into(),
+        ..Button::default()
+    }
 }
 
 fn voice(x: f32) -> f32 {
@@ -574,15 +763,31 @@ fn voice(x: f32) -> f32 {
 
 /// A recording that ends in `then` after two seconds, for pictures.
 fn cut(t: f64, then: Told) -> Told {
-    if t < 2.0 { Told { level: voice(t as f32), ..live(Light::Dictation) } } else { then }
+    if t < 2.0 {
+        Told {
+            level: voice(t as f32),
+            ..live(Light::Dictation)
+        }
+    } else {
+        then
+    }
 }
 
 /// Two people taking turns until it has been an hour.
 fn meeting(t: f64) -> Told {
     let x = t as f32;
-    let (mine, theirs) = if x % 2.4 < 1.2 { (voice(x), 0.03) } else { (0.03, voice(x)) };
+    let (mine, theirs) = if x % 2.4 < 1.2 {
+        (voice(x), 0.03)
+    } else {
+        (0.03, voice(x))
+    };
     let text = if x < 4.0 { "59:59" } else { "1:00:00" };
-    Told { level: mine, them: Some(theirs), text: text.into(), ..live(Light::Meeting) }
+    Told {
+        level: mine,
+        them: Some(theirs),
+        text: text.into(),
+        ..live(Light::Meeting)
+    }
 }
 
 /// Somebody saying two things, for pictures.
@@ -590,11 +795,31 @@ fn demo(t: f64) -> Told {
     let x = t as f32;
     let talking = (0.3..2.5).contains(&x) || (3.1..5.3).contains(&x);
     let level = if talking { voice(x) } else { 0.03 };
-    let said = [(5.6, "before the shops close"), (2.8, "Remind me to buy candles")].into_iter().find(|s| x > s.0).map_or("", |s| s.1);
-    let words = Told { phase: Phase::Words, text: "Remind me to buy candles before the shops close".into(), inside: vec![chip("copy", "Copy")], ..Told::default() };
+    let said = [
+        (5.6, "before the shops close"),
+        (2.8, "Remind me to buy candles"),
+    ]
+    .into_iter()
+    .find(|s| x > s.0)
+    .map_or("", |s| s.1);
+    let words = Told {
+        phase: Phase::Words,
+        text: "Remind me to buy candles before the shops close".into(),
+        inside: vec![chip("copy", "Copy")],
+        ..Told::default()
+    };
     match x {
-        ..7.4 => Told { level, said: said.into(), text: format!("0:{:02}", t as u32), ..live(Light::Dictation) },
-        ..8.0 => Told { phase: Phase::Wait, light: Light::Dictation, ..Told::default() },
+        ..7.4 => Told {
+            level,
+            said: said.into(),
+            text: format!("0:{:02}", t as u32),
+            ..live(Light::Dictation)
+        },
+        ..8.0 => Told {
+            phase: Phase::Wait,
+            light: Light::Dictation,
+            ..Told::default()
+        },
         ..10.2 => words,
         _ => Told::default(),
     }
@@ -602,7 +827,10 @@ fn demo(t: f64) -> Told {
 
 /// Lights and words in the sky while `demo` plays, for pictures.
 fn film(s: &mut Pill, demo: Demo) {
-    let minute = std::env::var("KOETT_PILL_MINUTE").ok().and_then(|n| n.parse().ok()).unwrap_or(1150);
+    let minute = std::env::var("KOETT_PILL_MINUTE")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(1150);
     pose(s, minute, Told::default());
     s.demo = Some((0.0, demo));
     s.frozen = false;
@@ -615,11 +843,62 @@ type Scenes = &'static [(&'static str, fn(&mut Pill))];
 const SCENES: Scenes = &[
     ("sky", |s| film(s, demo)),
     ("sky-meeting", |s| film(s, meeting)),
-    ("sky-drawing", |s| film(s, |t| Told { level: voice(t as f32), ..live(Light::Drawing) })),
-    ("sky-long", |s| film(s, |t| cut(t, Told { phase: Phase::Wait, light: Light::Dictation, ..Told::default() }))),
-    ("sky-short", |s| film(s, |t| cut(t, Told { phase: Phase::Words, text: "Ok".into(), inside: vec![chip("copy", "Copy")], ..Told::default() }))),
-    ("sky-note", |s| film(s, |t| cut(t, Told { phase: Phase::Note, text: "Copied to clipboard".into(), ..Told::default() }))),
-    ("sky-problem", |s| film(s, |t| cut(t, Told { phase: Phase::Problem, text: "Not pasted · saved".into(), inside: vec![chip("paste", "Paste"), chip("copy", "Copy")], ..Told::default() }))),
+    ("sky-drawing", |s| {
+        film(s, |t| Told {
+            level: voice(t as f32),
+            ..live(Light::Drawing)
+        })
+    }),
+    ("sky-long", |s| {
+        film(s, |t| {
+            cut(
+                t,
+                Told {
+                    phase: Phase::Wait,
+                    light: Light::Dictation,
+                    ..Told::default()
+                },
+            )
+        })
+    }),
+    ("sky-short", |s| {
+        film(s, |t| {
+            cut(
+                t,
+                Told {
+                    phase: Phase::Words,
+                    text: "Ok".into(),
+                    inside: vec![chip("copy", "Copy")],
+                    ..Told::default()
+                },
+            )
+        })
+    }),
+    ("sky-note", |s| {
+        film(s, |t| {
+            cut(
+                t,
+                Told {
+                    phase: Phase::Note,
+                    text: "Copied to clipboard".into(),
+                    ..Told::default()
+                },
+            )
+        })
+    }),
+    ("sky-problem", |s| {
+        film(s, |t| {
+            cut(
+                t,
+                Told {
+                    phase: Phase::Problem,
+                    text: "Not pasted · saved".into(),
+                    inside: vec![chip("paste", "Paste"), chip("copy", "Copy")],
+                    ..Told::default()
+                },
+            )
+        })
+    }),
     ("dusk", |s| pose(s, 915, live(Light::Dictation))),
     ("night", |s| pose(s, 1300, live(Light::Dictation))),
     ("day", |s| pose(s, 740, live(Light::Dictation))),
@@ -635,18 +914,82 @@ const SCENES: Scenes = &[
         s.draw();
     }),
     ("drawing", |s| pose(s, 915, live(Light::Drawing))),
-    ("meeting", |s| pose(s, 915, Told { them: Some(0.4), text: "1:02:33".into(), lane: vec![chip("stop", "Stop")], ..live(Light::Meeting) })),
+    ("meeting", |s| {
+        pose(
+            s,
+            915,
+            Told {
+                them: Some(0.4),
+                text: "1:02:33".into(),
+                lane: vec![chip("stop", "Stop")],
+                ..live(Light::Meeting)
+            },
+        )
+    }),
     ("wait", |s| {
-        pose(s, 915, Told { phase: Phase::Wait, progress: Some(0.4), text: String::new(), ..live(Light::Dictation) });
+        pose(
+            s,
+            915,
+            Told {
+                phase: Phase::Wait,
+                progress: Some(0.4),
+                text: String::new(),
+                ..live(Light::Dictation)
+            },
+        );
         s.face.last_clock = "0:12".into();
     }),
-    ("words", |s| pose(s, 915, Told { phase: Phase::Words, text: "Can you move the button to the left of the search field".into(), inside: vec![chip("copy", "Copy")], ..Told::default() })),
-    ("note", |s| pose(s, 915, Told { phase: Phase::Note, text: "Copied to clipboard".into(), ..Told::default() })),
-    ("problem", |s| pose(s, 915, Told { phase: Phase::Problem, text: "Not pasted · saved".into(), inside: vec![chip("paste", "Paste"), chip("copy", "Copy")], ..Told::default() })),
+    ("words", |s| {
+        pose(
+            s,
+            915,
+            Told {
+                phase: Phase::Words,
+                text: "Can you move the button to the left of the search field".into(),
+                inside: vec![chip("copy", "Copy")],
+                ..Told::default()
+            },
+        )
+    }),
+    ("note", |s| {
+        pose(
+            s,
+            915,
+            Told {
+                phase: Phase::Note,
+                text: "Copied to clipboard".into(),
+                ..Told::default()
+            },
+        )
+    }),
+    ("problem", |s| {
+        pose(
+            s,
+            915,
+            Told {
+                phase: Phase::Problem,
+                text: "Not pasted · saved".into(),
+                inside: vec![chip("paste", "Paste"), chip("copy", "Copy")],
+                ..Told::default()
+            },
+        )
+    }),
     ("wither", |s| {
-        let minute = std::env::var("KOETT_PILL_MINUTE").ok().and_then(|n| n.parse().ok()).unwrap_or(915);
+        let minute = std::env::var("KOETT_PILL_MINUTE")
+            .ok()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(915);
         pose(s, minute, live(Light::Dictation));
-        pose(s, minute, Told { phase: Phase::Words, text: "Can you move the button to the left of the search field".into(), inside: vec![chip("copy", "Copy")], ..Told::default() });
+        pose(
+            s,
+            minute,
+            Told {
+                phase: Phase::Words,
+                text: "Can you move the button to the left of the search field".into(),
+                inside: vec![chip("copy", "Copy")],
+                ..Told::default()
+            },
+        );
         let last = s.face.clone();
         s.hear(Told::default(), 0.0);
         let set = |name: &str| std::env::var(name).ok();
@@ -656,12 +999,37 @@ const SCENES: Scenes = &[
             let _ = tell.send(under);
         }
         drop(tell);
-        let seed = set("KOETT_PILL_SEED").and_then(|n| n.parse().ok()).unwrap_or(1);
-        let mut wither = Wither::new(last, s.inset, 0.0, read("KOETT_PILL_UNDER"), now, true, seed);
-        wither.pose(set("KOETT_PILL_AGE").and_then(|n| n.parse().ok()).unwrap_or(0.3), set("KOETT_PILL_WAY").as_deref());
+        let seed = set("KOETT_PILL_SEED")
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(1);
+        let mut wither = Wither::new(
+            last,
+            s.inset,
+            0.0,
+            read("KOETT_PILL_UNDER"),
+            now,
+            true,
+            seed,
+        );
+        wither.pose(
+            set("KOETT_PILL_AGE")
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(0.3),
+            set("KOETT_PILL_WAY").as_deref(),
+        );
         s.wither = Some(wither);
     }),
-    ("hover", |s| pose(s, 915, Told { lane: vec![chip("cancel", "Cancel")], notice: Some("Microphone is very quiet".into()), ..live(Light::Dictation) })),
+    ("hover", |s| {
+        pose(
+            s,
+            915,
+            Told {
+                lane: vec![chip("cancel", "Cancel")],
+                notice: Some("Microphone is very quiet".into()),
+                ..live(Light::Dictation)
+            },
+        )
+    }),
 ];
 
 pub fn run(args: Vec<String>) {
@@ -673,7 +1041,11 @@ pub fn run(args: Vec<String>) {
             ..AppSpec::new("Koett pill host", (10.0, 10.0), || (), |_, _| el())
         };
         let mut app = App::new(spec).windowless().args(args);
-        let options = OverlayOptions { input: OverlayInput::Regions, prewarm: true, ..OverlayOptions::default() };
+        let options = OverlayOptions {
+            input: OverlayInput::Regions,
+            prewarm: true,
+            ..OverlayOptions::default()
+        };
         let overlay = OverlaySpec::new("koett-pill", SURFACE, view)
             .options(options)
             .exclusive_zone(ExclusiveZone::Ignore)
@@ -688,7 +1060,9 @@ pub fn run(args: Vec<String>) {
                 }
             });
         let mut pill = Pill::new(all);
-        let posed = std::env::var("KOETT_PILL_SCENE").ok().and_then(|name| SCENES.iter().find(|(n, _)| *n == name));
+        let posed = std::env::var("KOETT_PILL_SCENE")
+            .ok()
+            .and_then(|name| SCENES.iter().find(|(n, _)| *n == name));
         if let Some((_, pose)) = posed {
             pose(&mut pill);
         }

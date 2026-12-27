@@ -23,11 +23,17 @@ impl Follower {
         for ((at, speed), to) in self.at.iter_mut().zip(&mut self.speed).zip(to) {
             let off = *at - to;
             let pull = *speed + rate * off;
-            (*at, *speed) = (to + (off + pull * dt) * fade, (*speed - rate * pull * dt) * fade);
+            (*at, *speed) = (
+                to + (off + pull * dt) * fade,
+                (*speed - rate * pull * dt) * fade,
+            );
         }
         let moving = (0..2).any(|i| (self.at[i] - to[i]).abs() > 0.4 || self.speed[i].abs() > 3.0);
         if !moving {
-            *self = Follower { at: to, speed: [0.0; 2] };
+            *self = Follower {
+                at: to,
+                speed: [0.0; 2],
+            };
         }
         moving
     }
@@ -61,12 +67,19 @@ impl Swell {
     pub fn step(&mut self, pointer: Option<[f32; 2]>, dt: f32) -> bool {
         if let Some(to) = pointer.filter(|_| self.strength == 0.0) {
             // It rises where the pointer came in, instead of crossing the window from where it last was.
-            self.near = Follower { at: to, speed: [0.0; 2] };
+            self.near = Follower {
+                at: to,
+                speed: [0.0; 2],
+            };
             self.far = self.near;
         }
         let to = if pointer.is_some() { 1.0 } else { 0.0 };
         let waking = (to - self.strength).abs() > STILL / 2.0;
-        self.strength = if waking { self.strength + (to - self.strength) * (1.0 - (-WAKE * dt).exp()) } else { to };
+        self.strength = if waking {
+            self.strength + (to - self.strength) * (1.0 - (-WAKE * dt).exp())
+        } else {
+            to
+        };
         let Some(to) = pointer else { return waking };
         let near = self.near.step(to, NEAR, dt);
         let far = self.far.step(self.near.at, FAR, dt);
@@ -88,9 +101,24 @@ impl Swell {
 
     /// A mountain's `shape`, one height per column of `px` points, with its peaks risen by up to `rise` of their
     /// height and its passes left low; none while the pointer is too far off to move it.
-    pub fn raise(&self, shape: &[f32], px: f32, depth: f32, reach: &Reach, rise: f32) -> Option<Vec<f32>> {
+    pub fn raise(
+        &self,
+        shape: &[f32],
+        px: f32,
+        depth: f32,
+        reach: &Reach,
+        rise: f32,
+    ) -> Option<Vec<f32>> {
         let k = self.strength(depth, reach);
-        (k > 0.0).then(|| shape.iter().enumerate().map(|(i, v)| v * (1.0 + rise * k * self.across(depth, reach, (i as f32 + 0.5) * px))).collect())
+        (k > 0.0).then(|| {
+            shape
+                .iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    v * (1.0 + rise * k * self.across(depth, reach, (i as f32 + 0.5) * px))
+                })
+                .collect()
+        })
     }
 
     fn at(&self, depth: f32) -> [f32; 2] {
@@ -104,7 +132,12 @@ mod tests {
     use super::*;
 
     const FRAME: f32 = 1.0 / 60.0;
-    const HILL: Reach = Reach { band: (100.0, 160.0), tall: 60.0, wide: 120.0, least: 0.0 };
+    const HILL: Reach = Reach {
+        band: (100.0, 160.0),
+        tall: 60.0,
+        wide: 120.0,
+        least: 0.0,
+    };
 
     fn rest_at(pointer: [f32; 2]) -> Swell {
         let mut s = Swell::default();
@@ -120,16 +153,64 @@ mod tests {
     fn the_mountain_at_the_pointer_rises_and_the_rest_stay() {
         let s = rest_at([300.0, 130.0]);
         let shape = [1.0; 200];
-        let risen = s.raise(&shape, 5.0, 1.0, &HILL, 0.6).expect("it is on this mountain");
+        let risen = s
+            .raise(&shape, 5.0, 1.0, &HILL, 0.6)
+            .expect("it is on this mountain");
         assert!(risen[60] > 1.55, "{}", risen[60]);
         assert!(risen[199] < 1.01, "far to the side it stands as before");
         assert!(risen.iter().all(|v| *v >= 1.0), "nothing sinks");
-        assert!(s.raise(&shape, 5.0, 1.0, &Reach { band: (500.0, 560.0), ..HILL }, 0.6).is_none());
-        let horizon = s.raise(&shape, 5.0, 1.0, &Reach { band: (500.0, 560.0), least: 0.5, ..HILL }, 0.6).expect("it always answers");
-        assert!(horizon[60] > 1.25 && horizon[60] < 1.35 && horizon[199] < 1.01, "{}", horizon[60]);
-        assert_eq!(s.raise(&[0.0, -99.0], 5.0, 1.0, &HILL, 0.6).map(|v| v[0]), Some(0.0), "a pass stays low");
-        let whole = s.raise(&shape, 5.0, 1.0, &Reach { wide: f32::INFINITY, ..HILL }, 0.6).expect("on it");
-        assert!((whole[0] - whole[199]).abs() < 1e-6, "one that rises as one is level across");
+        assert!(
+            s.raise(
+                &shape,
+                5.0,
+                1.0,
+                &Reach {
+                    band: (500.0, 560.0),
+                    ..HILL
+                },
+                0.6
+            )
+            .is_none()
+        );
+        let horizon = s
+            .raise(
+                &shape,
+                5.0,
+                1.0,
+                &Reach {
+                    band: (500.0, 560.0),
+                    least: 0.5,
+                    ..HILL
+                },
+                0.6,
+            )
+            .expect("it always answers");
+        assert!(
+            horizon[60] > 1.25 && horizon[60] < 1.35 && horizon[199] < 1.01,
+            "{}",
+            horizon[60]
+        );
+        assert_eq!(
+            s.raise(&[0.0, -99.0], 5.0, 1.0, &HILL, 0.6).map(|v| v[0]),
+            Some(0.0),
+            "a pass stays low"
+        );
+        let whole = s
+            .raise(
+                &shape,
+                5.0,
+                1.0,
+                &Reach {
+                    wide: f32::INFINITY,
+                    ..HILL
+                },
+                0.6,
+            )
+            .expect("on it");
+        assert!(
+            (whole[0] - whole[199]).abs() < 1e-6,
+            "one that rises as one is level across"
+        );
     }
 
     #[test]
@@ -139,7 +220,10 @@ mod tests {
         for i in 0..600 {
             let moving = s.step(Some([500.0, 100.0]), FRAME);
             assert!(s.near.at[0] >= last && s.near.at[0] <= 500.01, "frame {i}");
-            assert!(s.far.at[0] <= s.near.at[0] + 0.01, "the distance leads at frame {i}");
+            assert!(
+                s.far.at[0] <= s.near.at[0] + 0.01,
+                "the distance leads at frame {i}"
+            );
             last = s.near.at[0];
             if !moving {
                 assert!((30..150).contains(&i), "came to rest after {i} frames");
@@ -152,7 +236,10 @@ mod tests {
     #[test]
     fn it_settles_flat_when_the_pointer_leaves_and_rises_where_it_comes_back() {
         let mut s = rest_at([300.0, 130.0]);
-        assert!(s.step(None, FRAME) && s.strength(1.0, &HILL) > 0.8, "it settles softly, not at once");
+        assert!(
+            s.step(None, FRAME) && s.strength(1.0, &HILL) > 0.8,
+            "it settles softly, not at once"
+        );
         for _ in 0..300 {
             s.step(None, FRAME);
         }

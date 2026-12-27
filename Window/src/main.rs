@@ -86,7 +86,15 @@ impl Prefs {
     fn load() -> Self {
         let all = files::load(files::WINDOW).unwrap_or_default();
         let style = shell::saved_style(&all, "look");
-        Prefs { style, pill: shell::saved_style(&all, "pill"), wave: pill::Wave::saved(&all), light_days: all.get("light_days").and_then(Value::as_bool).unwrap_or(true) }
+        Prefs {
+            style,
+            pill: shell::saved_style(&all, "pill"),
+            wave: pill::Wave::saved(&all),
+            light_days: all
+                .get("light_days")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+        }
     }
 }
 
@@ -159,7 +167,12 @@ impl State {
         let now = History::now().unwrap_or(Now {
             weekday: 0,
             date: String::new(),
-            moment: Moment { day_of_year: 1, minute: 720, utc_offset_minutes: 0, unix: 0 },
+            moment: Moment {
+                day_of_year: 1,
+                minute: 720,
+                utc_offset_minutes: 0,
+                unix: 0,
+            },
         });
         let prefs = Prefs::load();
         let mut scene = Scene::new(now.moment);
@@ -279,7 +292,8 @@ impl State {
     }
 
     fn needs_picker(&self) -> bool {
-        self.setup == Setup::Needed || (self.setup == Setup::Unknown && self.model_failures >= MODEL_ATTEMPTS)
+        self.setup == Setup::Needed
+            || (self.setup == Setup::Unknown && self.model_failures >= MODEL_ATTEMPTS)
     }
 
     fn retry_models(&mut self) {
@@ -310,7 +324,9 @@ impl State {
             self.query_models();
             return;
         }
-        let models = answer["models"].as_array().filter(|list| answer["ok"] != false && !list.is_empty());
+        let models = answer["models"]
+            .as_array()
+            .filter(|list| answer["ok"] != false && !list.is_empty());
         let Some(models) = models else {
             self.querying_models = false;
             self.model_failures = self.model_failures.saturating_add(1);
@@ -324,7 +340,10 @@ impl State {
         self.models.clone_from(models);
         self.models.sort_by_key(|m| m["recommended"] != true);
         let any = self.models.iter().any(|m| m["downloaded"] == true);
-        let in_use = self.models.iter().any(|m| m["selected"] == true && m["downloaded"] == true);
+        let in_use = self
+            .models
+            .iter()
+            .any(|m| m["selected"] == true && m["downloaded"] == true);
         let initial = self.setup == Setup::Unknown;
         self.setup = self.setup.next(any, in_use);
         if initial && self.setup == Setup::Needed {
@@ -333,12 +352,20 @@ impl State {
         self.querying_models = false;
         let downloading = self.models.iter().any(|m| !m["downloading"].is_null());
         let late = self.clock;
-        self.switching.take_if(|(id, until)| late > *until || self.models.iter().any(|m| m["id"] == id.as_str() && (m["selected"] == true || m["error"].is_string())));
-        self.models_due = (downloading || self.switching.is_some() || self.setup == Setup::Needed).then_some(self.clock + MODELS);
+        self.switching.take_if(|(id, until)| {
+            late > *until
+                || self.models.iter().any(|m| {
+                    m["id"] == id.as_str() && (m["selected"] == true || m["error"].is_string())
+                })
+        });
+        self.models_due = (downloading || self.switching.is_some() || self.setup == Setup::Needed)
+            .then_some(self.clock + MODELS);
     }
 
     fn next_model_check(&self) -> Option<f64> {
-        self.models_due.filter(|_| !self.querying_models && (self.page == Page::Settings || self.setup == Setup::Unknown))
+        self.models_due.filter(|_| {
+            !self.querying_models && (self.page == Page::Settings || self.setup == Setup::Unknown)
+        })
     }
 
     /// Reads the sentences on this page again.
@@ -354,7 +381,9 @@ impl State {
             }
             Err(e) => eprintln!("Koett: cannot read the history: {e}"),
         }
-        self.scene.borrow_mut().set_backdrop(self.newest.iter().map(|x| (x.id.as_str(), x.text.as_str())));
+        self.scene
+            .borrow_mut()
+            .set_backdrop(self.newest.iter().map(|x| (x.id.as_str(), x.text.as_str())));
         self.search();
     }
 
@@ -363,7 +392,9 @@ impl State {
         self.shown = if words.is_empty() {
             self.listed.clone()
         } else {
-            History::open().and_then(|h| h.search(words, &self.now.date)).unwrap_or_default()
+            History::open()
+                .and_then(|h| h.search(words, &self.now.date))
+                .unwrap_or_default()
         };
         if let Some(gone) = self.note.as_ref().and_then(|n| n.deleted.as_deref()) {
             self.shown.retain(|x| x.id != gone);
@@ -390,12 +421,20 @@ impl State {
 
     fn say(&mut self, text: String) {
         self.finish_delete();
-        self.note = Some(Note { text, deleted: None, until: self.clock + UNDO });
+        self.note = Some(Note {
+            text,
+            deleted: None,
+            until: self.clock + UNDO,
+        });
     }
 
     fn delete(&mut self, id: &str, tx: &mut Tx) {
         self.finish_delete();
-        self.note = Some(Note { text: "Deleted".into(), deleted: Some(id.to_string()), until: self.clock + UNDO });
+        self.note = Some(Note {
+            text: "Deleted".into(),
+            deleted: Some(id.to_string()),
+            until: self.clock + UNDO,
+        });
         self.search();
         tx.wake_after(Duration::from_secs_f64(UNDO));
     }
@@ -424,9 +463,17 @@ impl State {
     }
 
     fn fix(&mut self, _: &mut Tx) {
-        let (wrong, right) = (self.fix_heard.text.trim().to_string(), self.fix_said.text.trim().to_string());
+        let (wrong, right) = (
+            self.fix_heard.text.trim().to_string(),
+            self.fix_said.text.trim().to_string(),
+        );
         if !wrong.is_empty() && !right.is_empty() {
-            self.engine.ask(Ask::Fix { id: self.fix_id.clone(), wrong, right, sure: self.fix_sure });
+            self.engine.ask(Ask::Fix {
+                id: self.fix_id.clone(),
+                wrong,
+                right,
+                sure: self.fix_sure,
+            });
         }
     }
 
@@ -447,9 +494,19 @@ impl State {
         if words.is_empty() {
             return;
         }
-        let title: String = words.lines().next().unwrap_or_default().chars().take(ISSUE_TITLE).collect();
+        let title: String = words
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .take(ISSUE_TITLE)
+            .collect();
         let about = format!("Koett {} on Linux", env!("CARGO_PKG_VERSION"));
-        let link = format!("{NEW_ISSUE}?title={}&body={}", escape(&title), escape(&format!("{words}\n\n{about}")));
+        let link = format!(
+            "{NEW_ISSUE}?title={}&body={}",
+            escape(&title),
+            escape(&format!("{words}\n\n{about}"))
+        );
         match tx.open_url(&link) {
             Ok(()) => {
                 self.report.clear();
@@ -460,16 +517,25 @@ impl State {
     }
 
     fn pick_file(&mut self, tx: &mut Tx) {
-        let options = FileDialogOptions { title: "Transcribe a file".into(), ..Default::default() };
+        let options = FileDialogOptions {
+            title: "Transcribe a file".into(),
+            ..Default::default()
+        };
         tx.open_files(options, |s: &mut State, answer, _| match answer {
-            Ok(Some(paths)) => paths.into_iter().for_each(|p: PathBuf| s.engine.ask(Ask::File(p))),
+            Ok(Some(paths)) => paths
+                .into_iter()
+                .for_each(|p: PathBuf| s.engine.ask(Ask::File(p))),
             Ok(None) => {}
             Err(e) => s.say(e.to_string()),
         });
     }
 
     fn shortcut(&self) -> String {
-        self.settings.get("shortcut").and_then(Value::as_str).unwrap_or("Ctrl+Shift+Space").to_string()
+        self.settings
+            .get("shortcut")
+            .and_then(Value::as_str)
+            .unwrap_or("Ctrl+Shift+Space")
+            .to_string()
     }
 
     fn save_settings(&mut self, change: impl FnOnce(&mut Map<String, Value>)) {
@@ -477,8 +543,13 @@ impl State {
             files::load(files::SETTINGS).map(|old| {
                 let mut all = old.clone();
                 change(&mut all);
-                let changes: Map<String, Value> = all.iter().filter(|(k, v)| old.get(*k) != Some(*v)).map(|(k, v)| (k.clone(), v.clone())).collect();
-                self.engine.ask(Ask::Set(Value::Object(changes).to_string()));
+                let changes: Map<String, Value> = all
+                    .iter()
+                    .filter(|(k, v)| old.get(*k) != Some(*v))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                self.engine
+                    .ask(Ask::Set(Value::Object(changes).to_string()));
                 all
             })
         } else {
@@ -503,7 +574,10 @@ impl State {
         (self.prefs.style, self.prefs.light_days) = (style, light_days);
         self.scene.borrow_mut().set_look(style, light_days);
         let saved = files::edit(files::WINDOW, |all| {
-            all.insert("look".into(), shell::style_name(style).to_lowercase().into());
+            all.insert(
+                "look".into(),
+                shell::style_name(style).to_lowercase().into(),
+            );
             all.insert("light_days".into(), light_days.into());
         });
         if let Err(e) = saved {
@@ -516,7 +590,10 @@ impl State {
     fn set_pill(&mut self, style: Style) {
         self.prefs.pill = style;
         let saved = files::edit(files::WINDOW, |all| {
-            all.insert("pill".into(), shell::style_name(style).to_lowercase().into());
+            all.insert(
+                "pill".into(),
+                shell::style_name(style).to_lowercase().into(),
+            );
         });
         if let Err(e) = saved {
             self.say(e);
@@ -570,7 +647,8 @@ impl State {
         match news {
             News::Voice(voice) => {
                 let mut scene = self.scene.borrow_mut();
-                let rebuild = scene.recording() != voice.recording || self.seconds != voice.seconds as u32;
+                let rebuild =
+                    scene.recording() != voice.recording || self.seconds != voice.seconds as u32;
                 self.seconds = voice.seconds as u32;
                 scene.hear(voice.recording, voice.level);
                 rebuild
@@ -584,17 +662,39 @@ impl State {
 
     fn answered(&mut self, ask: Ask, answer: &Value, tx: &mut Tx) {
         let ok = answer["ok"] != false;
-        let error = answer["error"].as_str().unwrap_or("That did not work").to_string();
+        let error = answer["error"]
+            .as_str()
+            .unwrap_or("That did not work")
+            .to_string();
         match ask {
             Ask::Microphones if ok => {
-                let device = |d: &Value| Some((d["id"].as_str()?.to_string(), d["label"].as_str()?.to_string()));
-                let all = answer["devices"].as_array().into_iter().flatten().filter_map(device);
+                let device = |d: &Value| {
+                    Some((
+                        d["id"].as_str()?.to_string(),
+                        d["label"].as_str()?.to_string(),
+                    ))
+                };
+                let all = answer["devices"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(device);
                 // ALSA lists every microphone many times over; this is the one entry each card has.
-                let (cards, rest): (Vec<_>, Vec<_>) = all.partition(|(id, _)| id.starts_with("alsa:sysdefault:"));
+                let (cards, rest): (Vec<_>, Vec<_>) =
+                    all.partition(|(id, _)| id.starts_with("alsa:sysdefault:"));
                 let chosen = self.settings.get("microphone").and_then(Value::as_str);
-                let kept = rest.iter().find(|(id, _)| Some(id.as_str()) == chosen).cloned();
-                let short = |(id, label): (String, String)| (id, label.split(", ").next().unwrap_or_default().to_string());
-                self.mics = if cards.is_empty() { rest } else { cards.into_iter().map(short).chain(kept).collect() };
+                let kept = rest
+                    .iter()
+                    .find(|(id, _)| Some(id.as_str()) == chosen)
+                    .cloned();
+                let short = |(id, label): (String, String)| {
+                    (id, label.split(", ").next().unwrap_or_default().to_string())
+                };
+                self.mics = if cards.is_empty() {
+                    rest
+                } else {
+                    cards.into_iter().map(short).chain(kept).collect()
+                };
             }
             Ask::Set(_) if ok => self.engine.ask(Ask::Reload),
             Ask::Set(_) => {
@@ -772,7 +872,13 @@ fn watch(s: &mut State, wake: Waker) {
             return;
         }
         wake();
-        let version = || (history.version().ok(), history::corrected_at(), transcribed::version());
+        let version = || {
+            (
+                history.version().ok(),
+                history::corrected_at(),
+                transcribed::version(),
+            )
+        };
         let mut seen = version();
         loop {
             std::thread::sleep(Duration::from_secs(1));
@@ -805,7 +911,11 @@ fn main() {
             ("night", |s| s.at(1300)),
             ("snow", |s| {
                 s.at(915);
-                s.weather(Weather { clouds: 0.72, snow: 1.0, ..Weather::default() });
+                s.weather(Weather {
+                    clouds: 0.72,
+                    snow: 1.0,
+                    ..Weather::default()
+                });
             }),
             ("find", |s| {
                 s.at(915);
@@ -886,7 +996,11 @@ mod tests {
     #[test]
     fn setup_stops_after_three_failures_and_manual_retry_can_recover() {
         let mut s = State::new();
-        for bad in [serde_json::json!({"ok":false}), serde_json::json!({}), serde_json::json!({"models":[]})] {
+        for bad in [
+            serde_json::json!({"ok":false}),
+            serde_json::json!({}),
+            serde_json::json!({"models":[]}),
+        ] {
             s.received_models(&bad);
         }
         assert_eq!(s.model_failures, MODEL_ATTEMPTS);
@@ -894,16 +1008,24 @@ mod tests {
         assert_eq!((s.page.clone(), s.tab), (Page::Settings, Tab::Model));
         s.retry_models();
         assert_eq!(s.model_failures, 0);
-        s.received_models(&serde_json::json!({"models":[{"id":"compact","selected":true,"downloaded":true}]}));
+        s.received_models(
+            &serde_json::json!({"models":[{"id":"compact","selected":true,"downloaded":true}]}),
+        );
         assert_eq!(s.setup, Setup::Done);
         assert_eq!(s.next_model_check(), None);
     }
 
     #[test]
     fn setup_download_uses_the_model_and_later_downloads_only() {
-        assert_eq!(Setup::Needed.download("parakeet_v3".into()), Ask::UseModel("parakeet_v3".into()));
+        assert_eq!(
+            Setup::Needed.download("parakeet_v3".into()),
+            Ask::UseModel("parakeet_v3".into())
+        );
         for setup in [Setup::Unknown, Setup::Ready, Setup::Done] {
-            assert_eq!(setup.download("parakeet_v3".into()), Ask::DownloadModel("parakeet_v3".into()));
+            assert_eq!(
+                setup.download("parakeet_v3".into()),
+                Ask::DownloadModel("parakeet_v3".into())
+            );
         }
         // A model that shows up downloaded (say from the command line) does not end setup by itself.
         assert_eq!(Setup::Needed.next(true, false), Setup::Needed);

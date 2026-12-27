@@ -29,9 +29,17 @@ pub struct Grid {
 
 impl Grid {
     pub fn fit(&mut self, width: f32, height: f32, size: f32) {
-        let (w, h) = ((width / size).ceil() as usize, (height / size).ceil() as usize);
+        let (w, h) = (
+            (width / size).ceil() as usize,
+            (height / size).ceil() as usize,
+        );
         if (w, h, size) != (self.w, self.h, self.size) {
-            *self = Grid { w, h, size, px: vec![0; w * h] };
+            *self = Grid {
+                w,
+                h,
+                size,
+                px: vec![0; w * h],
+            };
         }
     }
 
@@ -61,13 +69,22 @@ impl Disc {
 
 const BANDS: usize = 15;
 
-pub fn sky(g: &mut Grid, p: &Palette, horizon: f32, disc: Disc, clouds: Option<(f32, f32)>, noise: &Noise2) {
+pub fn sky(
+    g: &mut Grid,
+    p: &Palette,
+    horizon: f32,
+    disc: Disc,
+    clouds: Option<(f32, f32)>,
+    noise: &Noise2,
+) {
     let shades: [Rgb; BANDS + 1] = std::array::from_fn(|i| {
         let k = i as f32 / 5.0;
         let j = (k as usize).min(2);
         mix(p.sky[j], p.sky[j + 1], k - j as f32)
     });
-    let table = |f: &dyn Fn(Rgb) -> Rgb| -> [u32; BANDS + 1] { std::array::from_fn(|i| pixel(f(shades[i]))) };
+    let table = |f: &dyn Fn(Rgb) -> Rgb| -> [u32; BANDS + 1] {
+        std::array::from_fn(|i| pixel(f(shades[i])))
+    };
     let base = table(&|c| c);
     let glow = table(&|c| mix(c, p.sun, 0.3));
     let bright = table(&|c| mix(c, p.sun, 0.6));
@@ -76,7 +93,12 @@ pub fn sky(g: &mut Grid, p: &Palette, horizon: f32, disc: Disc, clouds: Option<(
     let sun = pixel(p.sun);
     let light = p.glow * if disc.phase.is_some() { 0.55 } else { 1.0 };
     let reach = if disc.phase.is_some() { 1.5 } else { 2.6 };
-    let (h, sx, sy, sr) = (horizon / g.size, disc.x / g.size, disc.y / g.size, disc.r / g.size);
+    let (h, sx, sy, sr) = (
+        horizon / g.size,
+        disc.x / g.size,
+        disc.y / g.size,
+        disc.r / g.size,
+    );
     let scale = 3.0 / g.size;
     for y in 0..g.h {
         let down = y as f32 / h;
@@ -88,7 +110,15 @@ pub fn sky(g: &mut Grid, p: &Palette, horizon: f32, disc: Disc, clouds: Option<(
             let d = dx.hypot(dy);
             let mut v = base[i];
             if d < sr {
-                v = if disc.lit(dx, dy, sr) { sun } else { pixel(mix(shades[((down * BANDS as f32) as usize).min(BANDS)], p.sun, 0.14)) };
+                v = if disc.lit(dx, dy, sr) {
+                    sun
+                } else {
+                    pixel(mix(
+                        shades[((down * BANDS as f32) as usize).min(BANDS)],
+                        p.sun,
+                        0.14,
+                    ))
+                };
             } else {
                 let k = light * (1.0 - (d - sr) / (sr * reach));
                 if k > 0.0 {
@@ -111,11 +141,17 @@ pub fn sky(g: &mut Grid, p: &Palette, horizon: f32, disc: Disc, clouds: Option<(
                 && down < 1.0
             {
                 let (nx, ny) = (x as f32 * 0.017 / scale + t, y as f32 * 0.06 / scale);
-                let at = |oy: f32| noise.at(nx, ny - oy) * 0.64 + noise.at(nx * 2.6 + 9.0, (ny - oy) * 2.3) * 0.36;
+                let at = |oy: f32| {
+                    noise.at(nx, ny - oy) * 0.64 + noise.at(nx * 2.6 + 9.0, (ny - oy) * 2.3) * 0.36
+                };
                 let q = at(0.0);
                 let k = (q - lerp(0.86, 0.28, cover)) * 4.2 * (1.1 - 0.75 * down);
                 if k > th {
-                    v = if at(0.22) < q - 0.02 { cloud_lit[i] } else { cloud_dark[i] };
+                    v = if at(0.22) < q - 0.02 {
+                        cloud_lit[i]
+                    } else {
+                        cloud_dark[i]
+                    };
                 }
             }
             g.px[y * g.w + x] = v;
@@ -126,7 +162,15 @@ pub fn sky(g: &mut Grid, p: &Palette, horizon: f32, disc: Disc, clouds: Option<(
 /// Lights in the sky, brighter over the mountains that are louder: northern lights at night,
 /// clouds lit by the sun in the day, and the light around the sun or moon itself.
 /// `mine` and `theirs` hold a loudness (0..1) per column.
-pub fn lights(g: &mut Grid, p: &Palette, disc: Disc, mine: &[f32], theirs: Option<&[f32]>, t: f32, noise: &Noise2) {
+pub fn lights(
+    g: &mut Grid,
+    p: &Palette,
+    disc: Disc,
+    mine: &[f32],
+    theirs: Option<&[f32]>,
+    t: f32,
+    noise: &Noise2,
+) {
     const SOFT: usize = 7;
     let night = p.stars.clamp(0.0, 1.0);
     // By way of violet: straight from the sun's colours to green is grey.
@@ -144,9 +188,15 @@ pub fn lights(g: &mut Grid, p: &Palette, disc: Disc, mine: &[f32], theirs: Optio
     let mut add = |x: usize, y: usize, c: Rgb, k: f32| {
         let o = &mut g.px[y * w + x];
         let under = unpixel(*o);
-        *o = pixel(std::array::from_fn(|i| 255.0 - (255.0 - under[i]) * (1.0 - (k * c[i] / 255.0).min(1.0))));
+        *o = pixel(std::array::from_fn(|i| {
+            255.0 - (255.0 - under[i]) * (1.0 - (k * c[i] / 255.0).min(1.0))
+        }));
     };
-    let (reach, shine) = if disc.phase.is_some() { (sr * 2.2, 0.22) } else { (sr * 3.0, 0.5) };
+    let (reach, shine) = if disc.phase.is_some() {
+        (sr * 2.2, 0.22)
+    } else {
+        (sr * 3.0, 0.5)
+    };
     for (y, x) in (0..h).flat_map(|y| (0..w).map(move |x| (y, x))) {
         let far = (x as f32 - sx).hypot(y as f32 - sy);
         if far >= sr && far < sr + reach {
@@ -160,13 +210,22 @@ pub fn lights(g: &mut Grid, p: &Palette, disc: Disc, mine: &[f32], theirs: Optio
         let u = x as f32;
         for ribbon in 0..2 {
             let r = ribbon as f32;
-            let base = 8.5 + 3.0 * r + 3.4 * (u * 0.043 + t * 0.55 + r * 2.4).sin() + 1.8 * (u * 0.105 - t * 0.8 + r).sin();
-            let ray = noise.at(u * 0.21 + t * 0.7 + r * 31.0, t * 0.35) * 0.75 + noise.at(u * 0.05 - t * 0.2, 9.0 + r) * 0.6;
+            let base = 8.5
+                + 3.0 * r
+                + 3.4 * (u * 0.043 + t * 0.55 + r * 2.4).sin()
+                + 1.8 * (u * 0.105 - t * 0.8 + r).sin();
+            let ray = noise.at(u * 0.21 + t * 0.7 + r * 31.0, t * 0.35) * 0.75
+                + noise.at(u * 0.05 - t * 0.2, 9.0 + r) * 0.6;
             let strong = gain * (0.28 + 1.25 * e) * ray * (1.0 - 0.25 * r);
             let tall = 3.0 + 7.0 * e + 2.0 * ray;
             for y in 0..h {
                 let up = base - y as f32;
-                let k = strong * if up < 0.0 { (up * 0.9).exp() } else { (-up / tall).exp() };
+                let k = strong
+                    * if up < 0.0 {
+                        (up * 0.9).exp()
+                    } else {
+                        (-up / tall).exp()
+                    };
                 let c = mix(low, high, (up / (tall * 1.1)).clamp(0.0, 1.0));
                 add(x, y, c, k);
             }
@@ -206,7 +265,9 @@ impl Shades {
         let near = r.near.clamp(0.0, 1.0);
         let far = 1.0 - near;
         let high = 1.0 - (r.near / 0.42).clamp(0.0, 1.0);
-        let mist = (lerp(0.8, 0.0, (r.near / 0.5).clamp(0.0, 1.0)) * r.mist * (1.0 + 0.9 * w.fog) + 0.25 * w.fog * high).min(0.97);
+        let mist = (lerp(0.8, 0.0, (r.near / 0.5).clamp(0.0, 1.0)) * r.mist * (1.0 + 0.9 * w.fog)
+            + 0.25 * w.fog * high)
+            .min(0.97);
         let table = |f: &dyn Fn(Rgb) -> Rgb| -> [u32; 7] {
             std::array::from_fn(|i| pixel(f(mix(base, p.mist, mist * (i as f32 / 5.0).min(1.0)))))
         };
@@ -238,7 +299,9 @@ pub fn land(g: &mut Grid, p: &Palette, w: &Weather, ridges: &[Ridge]) {
             if top >= floor {
                 continue;
             }
-            let slope = (r.shape[(x + 2).min(g.w - 1)] - r.shape[x.saturating_sub(2)]) * r.amp / size * 0.34;
+            let slope = (r.shape[(x + 2).min(g.w - 1)] - r.shape[x.saturating_sub(2)]) * r.amp
+                / size
+                * 0.34;
             for y in top..floor {
                 let d = (y - top) as f32 * size;
                 let th = dither(x, y);
@@ -252,7 +315,9 @@ pub fn land(g: &mut Grid, p: &Palette, w: &Weather, ridges: &[Ridge]) {
                         v = s.lit[i];
                     }
                 }
-                if s.snow_depth > 0.02 && d < s.snow_depth * (2.0 + 20.0 * r.shape[x] * r.shape[x]) * (0.5 + th) {
+                if s.snow_depth > 0.02
+                    && d < s.snow_depth * (2.0 + 20.0 * r.shape[x] * r.shape[x]) * (0.5 + th)
+                {
                     v = if -slope > 0.25 { s.snow_dark } else { s.snow };
                 }
                 g.px[y * g.w + x] = v;
@@ -284,7 +349,11 @@ fn glow_edge(g: &mut Grid, x: usize, top: usize, k: f32, halo: usize) {
         let y = top - d;
         if k * 0.75 * (1.0 - d as f32 / (halo + 1) as f32).powf(1.6) > dither(x, y) {
             let o = &mut g.px[y * g.w + x];
-            *o = if *o >> 24 < 255 { pixel(c) & 0xff_ffff | 0x9c00_0000 } else { pixel(c) };
+            *o = if *o >> 24 < 255 {
+                pixel(c) & 0xff_ffff | 0x9c00_0000
+            } else {
+                pixel(c)
+            };
         }
     }
 }
@@ -295,7 +364,15 @@ fn hash(i: f32) -> f32 {
 }
 
 /// Rain, snow and fog down to `limit`, at second `t`.
-pub fn fall(g: &mut Grid, p: &Palette, w: &Weather, limit: f32, horizon: f32, t: f32, noise: &Noise2) {
+pub fn fall(
+    g: &mut Grid,
+    p: &Palette,
+    w: &Weather,
+    limit: f32,
+    horizon: f32,
+    t: f32,
+    noise: &Noise2,
+) {
     if !w.falling() {
         return;
     }
@@ -321,7 +398,9 @@ pub fn fall(g: &mut Grid, p: &Palette, w: &Weather, limit: f32, horizon: f32, t:
         for y in from.max(0.0) as usize..(to as usize).min(bottom) {
             let bell = (std::f32::consts::PI * (y as f32 - from) / (to - from)).sin();
             for x in 0..g.w {
-                let d = w.fog * bell * (noise.at(x as f32 * 0.013 + t * 0.11, y as f32 * 0.1) * 1.5 - 0.35);
+                let d = w.fog
+                    * bell
+                    * (noise.at(x as f32 * 0.013 + t * 0.11, y as f32 * 0.1) * 1.5 - 0.35);
                 if d > dither(x, y) {
                     put(x as f32, y as f32, p.mist, 0.8);
                 }
@@ -338,12 +417,17 @@ pub fn fall(g: &mut Grid, p: &Palette, w: &Weather, limit: f32, horizon: f32, t:
             put(x + k * 0.28, y - k, drop, 0.5 - 0.09 * k);
         }
     }
-    let flake = if p.ink.light { [255.0; 3] } else { [236.0, 243.0, 255.0] };
+    let flake = if p.ink.light {
+        [255.0; 3]
+    } else {
+        [236.0, 243.0, 255.0]
+    };
     for n in 0..(w.snow * 170.0 * area) as usize {
         let i = n as f32;
         let z = 0.35 + 0.65 * hash(i + 0.9);
         let y = (hash(i + 0.3) * 999.0 + t * (6.0 + 13.0 * z)).rem_euclid(rows + 4.0) - 2.0;
-        let x = (hash(i + 0.7) * 999.0 * area + t * (2.0 + 3.0 * z) + (t * 0.8 + i).sin() * 3.0).rem_euclid(cols);
+        let x = (hash(i + 0.7) * 999.0 * area + t * (2.0 + 3.0 * z) + (t * 0.8 + i).sin() * 3.0)
+            .rem_euclid(cols);
         put(x, y, flake, 0.35 + 0.6 * z);
         if n % 9 == 0 {
             put(x + 1.0, y, flake, 0.8);

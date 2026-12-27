@@ -3,8 +3,8 @@
 use crate::paint::{self, Disc, Grid, Ridge};
 use crate::palette::{Moment, Palette, Rgb, Weather, lerp, mix, pixel, unpixel};
 use crate::scene::Style;
-use serde_json::{Map, Value};
 use crate::terrain::{self, Curve, Noise2};
+use serde_json::{Map, Value};
 
 pub const SIZE: f32 = 2.0;
 pub const HEIGHT: f32 = 48.0;
@@ -65,8 +65,14 @@ impl Wave {
 
     /// The saved one; missing or unknown is the mountains.
     pub fn saved(all: &Map<String, Value>) -> Wave {
-        let id = all.get(Self::KEY).and_then(Value::as_str).unwrap_or_default();
-        Self::ALL.into_iter().find(|w| w.id().eq_ignore_ascii_case(id)).unwrap_or_default()
+        let id = all
+            .get(Self::KEY)
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        Self::ALL
+            .into_iter()
+            .find(|w| w.id().eq_ignore_ascii_case(id))
+            .unwrap_or_default()
     }
 }
 
@@ -114,7 +120,15 @@ impl Art {
     }
 
     /// `drift` moves the far mountains; `clock` is in seconds.
-    pub fn paint(&mut self, width: f32, style: Style, moment: Moment, show: &Show, drift: f32, clock: f64) {
+    pub fn paint(
+        &mut self,
+        width: f32,
+        style: Style,
+        moment: Moment,
+        show: &Show,
+        drift: f32,
+        clock: f64,
+    ) {
         for g in [&mut self.grid, &mut self.sky, &mut self.land] {
             g.fit(width, HEIGHT, SIZE);
         }
@@ -137,25 +151,57 @@ impl Art {
         const DIM: [f32; 4] = [0.8, 0.62, 0.42, 0.28];
         let p = moment.palette(false);
         let night = moment.sun().elevation < -5.5;
-        let sky = Palette { sky: std::array::from_fn(|i| if bright { p.sky[i] } else { mix(p.sky[i], BACK, DIM[i]) }), glow: if self.lights.is_some() { 0.0 } else { p.glow * 0.4 }, ..p };
+        let sky = Palette {
+            sky: std::array::from_fn(|i| {
+                if bright {
+                    p.sky[i]
+                } else {
+                    mix(p.sky[i], BACK, DIM[i])
+                }
+            }),
+            glow: if self.lights.is_some() {
+                0.0
+            } else {
+                p.glow * 0.4
+            },
+            ..p
+        };
         let (n, width) = (self.grid.w, self.grid.w as f32 * SIZE);
         let (amp, mine, theirs) = match show {
             Show::Listening(v) => (v.amp, heights(v.mine, n), v.theirs.map(|t| heights(t, n))),
             _ => (0.0, vec![0.2; n], None),
         };
         let (x, y) = match show {
-            Show::Writing(k) => (lerp(-12.0, width - 44.0, *k), 30.0 - (k * std::f32::consts::PI).sin() * 14.0),
+            Show::Writing(k) => (
+                lerp(-12.0, width - 44.0, *k),
+                30.0 - (k * std::f32::consts::PI).sin() * 14.0,
+            ),
             _ if theirs.is_some() => (150.0, if night { 18.0 } else { 27.0 }),
             _ => (192.0, if night { 18.0 } else { 27.0 }),
         };
-        let disc = Disc { x, y: y - amp * 3.0, r: if night { 9.0 } else { 11.0 }, phase: night.then(|| moment.moon()) };
+        let disc = Disc {
+            x,
+            y: y - amp * 3.0,
+            r: if night { 9.0 } else { 11.0 },
+            phase: night.then(|| moment.moon()),
+        };
         paint::sky(&mut self.sky, &sky, 44.0, disc, None, &self.noise);
         if let Some(t) = self.lights {
-            paint::lights(&mut self.sky, &p, disc, &mine, theirs.as_deref(), t, &self.noise);
+            paint::lights(
+                &mut self.sky,
+                &p,
+                disc,
+                &mine,
+                theirs.as_deref(),
+                t,
+                &self.noise,
+            );
         }
 
         let along = |c: &Curve, scale: f32, speed: f32| -> Vec<f32> {
-            (0..n).map(|i| c.at((i as f32 / n as f32 * scale + drift * speed) % 1.0)).collect()
+            (0..n)
+                .map(|i| c.at((i as f32 / n as f32 * scale + drift * speed) % 1.0))
+                .collect()
         };
         // Mountains raise the land with the voices; bars are drawn over it on their own, so the land stays calm behind them.
         let listening = matches!(show, Show::Listening(_));
@@ -163,7 +209,9 @@ impl Art {
         let voiced = listening && mountains;
         let them = theirs.as_ref().filter(|_| mountains);
         let floor = vec![0.2; n];
-        let middle = them.cloned().unwrap_or_else(|| along(&self.near, 0.25, 1.4));
+        let middle = them
+            .cloned()
+            .unwrap_or_else(|| along(&self.near, 0.25, 1.4));
         let back = along(&self.far, 0.16, 0.5);
         let halo = if self.lights.is_some() { 0 } else { 10 };
         let ridge = |y, amp, shape, near, hot, rock| Ridge {
@@ -195,7 +243,10 @@ impl Art {
             ),
             ridge(46.0, 24.0, &back[..], 0.25, 0.0, None),
         ];
-        let land = Palette { mist: mix(p.mist, BACK, 0.5), ..p };
+        let land = Palette {
+            mist: mix(p.mist, BACK, 0.5),
+            ..p
+        };
         paint::land(&mut self.land, &land, &Weather::default(), &ridges);
         for ((to, sky), land) in self.grid.px.iter_mut().zip(&self.sky.px).zip(&self.land.px) {
             *to = match land >> 24 {
@@ -205,7 +256,12 @@ impl Art {
             };
         }
         if listening && !mountains {
-            self.stand(&mine, theirs.as_deref(), p.sky[1], self.wave == Wave::Centered);
+            self.stand(
+                &mine,
+                theirs.as_deref(),
+                p.sky[1],
+                self.wave == Wave::Centered,
+            );
         }
     }
 
@@ -230,7 +286,10 @@ impl Art {
                 let reach = ((v * WAVE / 2.0).round() as usize).clamp(1, half - 2);
                 (half - reach, half + reach)
             } else {
-                (rows - ((v * WAVE).round() as usize).clamp(1, rows - 2), rows)
+                (
+                    rows - ((v * WAVE).round() as usize).clamp(1, rows - 2),
+                    rows,
+                )
             };
             // Shade the pixels around the bar where what is behind is bright, so it stays apart from sky and sun.
             let mut shade = |x: usize, y: usize| {
@@ -253,9 +312,17 @@ impl Art {
                 }
             }
             let foot = mix(c, sky, STEM_SKY);
-            let tall = if centered { (end - top) as f32 / 2.0 } else { (end - top) as f32 };
+            let tall = if centered {
+                (end - top) as f32 / 2.0
+            } else {
+                (end - top) as f32
+            };
             for y in top..end {
-                let from_tip = if centered { (y - top).min(end - 1 - y) } else { y - top };
+                let from_tip = if centered {
+                    (y - top).min(end - 1 - y)
+                } else {
+                    y - top
+                };
                 self.grid.px[y * n + x] = pixel(if from_tip == 0 {
                     tip
                 } else {
@@ -306,9 +373,19 @@ impl Art {
                 Show::Listening(voice) => {
                     let mine = voice.mine[column(voice.mine, x, n)];
                     let theirs = voice.theirs.map_or(0.0, |t| t[column(t, x, n)]);
-                    if theirs > mine { (theirs, BAR_THEM) } else { (mine, BAR) }
+                    if theirs > mine {
+                        (theirs, BAR_THEM)
+                    } else {
+                        (mine, BAR)
+                    }
                 }
-                Show::Writing(_) => (0.06 + 0.1 * (x as f32 * 0.12 - (clock * 9.0 % 1000.0) as f32).sin().max(0.0), BAR),
+                Show::Writing(_) => (
+                    0.06 + 0.1
+                        * (x as f32 * 0.12 - (clock * 9.0 % 1000.0) as f32)
+                            .sin()
+                            .max(0.0),
+                    BAR,
+                ),
                 _ => (0.06, BAR),
             };
             let h = ((v * 9.0).round() as usize).clamp(1, middle);
@@ -321,12 +398,18 @@ impl Art {
 
 /// Pixels kept behind the clock in a pill `n` pixels wide.
 fn clock(n: usize) -> usize {
-    if n as f32 * SIZE > super::face::WIDTH { LONG_CLOCK } else { CLOCK }
+    if n as f32 * SIZE > super::face::WIDTH {
+        LONG_CLOCK
+    } else {
+        CLOCK
+    }
 }
 
 /// Where in the recorded heights pixel `x` of `n` looks.
 fn column(levels: &[f32], x: usize, n: usize) -> usize {
-    (levels.len() + x).saturating_sub(n - clock(n)).min(levels.len() - 1)
+    (levels.len() + x)
+        .saturating_sub(n - clock(n))
+        .min(levels.len() - 1)
 }
 
 fn heights(levels: &[f32], n: usize) -> Vec<f32> {
@@ -345,12 +428,41 @@ pub fn postcard(text: &str, moment: Moment, noise: &Noise2) -> Grid {
     let (mut grid, mut land) = (Grid::default(), Grid::default());
     grid.fit(POINTS, POINTS, SIZE);
     land.fit(POINTS, POINTS, SIZE);
-    paint::sky(&mut grid, &p, 26.0, Disc { x: 20.0, y: 10.0, r: 4.0, phase: None }, None, noise);
+    paint::sky(
+        &mut grid,
+        &p,
+        26.0,
+        Disc {
+            x: 20.0,
+            y: 10.0,
+            r: 4.0,
+            phase: None,
+        },
+        None,
+        noise,
+    );
     let seed = terrain::seed(text);
     let shape = terrain::columns(&terrain::ridge(text), grid.w, seed);
     let back = terrain::columns(&terrain::ridge(text), grid.w, seed.wrapping_add(3));
-    let ridge = |y, amp, shape, near| Ridge { y, amp, shape, near, mist: 1.0, hot: 0.0, halo: 0, rock: None };
-    paint::land(&mut land, &p, &Weather::default(), &[ridge(32.0, 18.0, &shape, 1.0), ridge(26.0, 12.0, &back, 0.35)]);
+    let ridge = |y, amp, shape, near| Ridge {
+        y,
+        amp,
+        shape,
+        near,
+        mist: 1.0,
+        hot: 0.0,
+        halo: 0,
+        rock: None,
+    };
+    paint::land(
+        &mut land,
+        &p,
+        &Weather::default(),
+        &[
+            ridge(32.0, 18.0, &shape, 1.0),
+            ridge(26.0, 12.0, &back, 0.35),
+        ],
+    );
     for (to, from) in grid.px.iter_mut().zip(&land.px) {
         if *from != 0 {
             *to = *from;
@@ -374,12 +486,18 @@ mod tests {
         assert_eq!(saved("{}"), Wave::Mountains);
         assert_eq!(saved(r#"{"pill_waveform": "mountains"}"#), Wave::Mountains);
         assert_eq!(saved(r#"{"pill_waveform": "bottom"}"#), Wave::Bottom);
-        assert_eq!(saved(r#"{"pill_waveform": "Centered", "pill": "full"}"#), Wave::Centered);
+        assert_eq!(
+            saved(r#"{"pill_waveform": "Centered", "pill": "full"}"#),
+            Wave::Centered
+        );
         assert_eq!(saved(r#"{"pill_waveform": "zigzag"}"#), Wave::Mountains);
         assert_eq!(saved(r#"{"pill_waveform": 2}"#), Wave::Mountains);
         assert_eq!(saved(r#"{"pill_waveform": null}"#), Wave::Mountains);
         for wave in Wave::ALL {
-            assert_eq!(saved(&format!(r#"{{"pill_waveform": "{}"}}"#, wave.id())), wave);
+            assert_eq!(
+                saved(&format!(r#"{{"pill_waveform": "{}"}}"#, wave.id())),
+                wave
+            );
         }
     }
 
@@ -387,8 +505,24 @@ mod tests {
     fn frame(wave: Wave, mine: &[f32], theirs: Option<&[f32]>) -> Grid {
         let mut art = Art::new();
         art.wave = wave;
-        let moment = Moment { day_of_year: 172, minute: 915, utc_offset_minutes: 0, unix: 0 };
-        art.paint(WIDTH, Style::Full, moment, &Show::Listening(Voice { mine, theirs, amp: 0.4 }), 0.0, 0.0);
+        let moment = Moment {
+            day_of_year: 172,
+            minute: 915,
+            utc_offset_minutes: 0,
+            unix: 0,
+        };
+        art.paint(
+            WIDTH,
+            Style::Full,
+            moment,
+            &Show::Listening(Voice {
+                mine,
+                theirs,
+                amp: 0.4,
+            }),
+            0.0,
+            0.0,
+        );
         art.grid
     }
 
@@ -398,12 +532,22 @@ mod tests {
 
     /// Talk that rises and falls, loud only where `loud` says.
     fn talk(loud: impl Fn(usize) -> bool) -> Vec<f32> {
-        (0..n()).map(|x| if loud(x) { 0.35 + 0.6 * (x as f32 * 0.37).sin().abs() } else { 0.0 }).collect()
+        (0..n())
+            .map(|x| {
+                if loud(x) {
+                    0.35 + 0.6 * (x as f32 * 0.37).sin().abs()
+                } else {
+                    0.0
+                }
+            })
+            .collect()
     }
 
     /// The rows of column `x` that hold a bar's tip of this color.
     fn tips(g: &Grid, x: usize, tip: Rgb) -> Vec<usize> {
-        (0..g.h).filter(|y| g.px[y * g.w + x] == pixel(tip)).collect()
+        (0..g.h)
+            .filter(|y| g.px[y * g.w + x] == pixel(tip))
+            .collect()
     }
 
     fn count(g: &Grid, tip: Rgb) -> usize {
@@ -417,7 +561,10 @@ mod tests {
             let quiet = frame(wave, &silence, Some(&silence));
             assert_eq!(count(&quiet, TIP) + count(&quiet, TIP_THEM), 0, "{wave:?}");
             // With nothing to draw, every waveform of bars shows the same calm land.
-            assert!(quiet.px == frame(Wave::Bottom, &silence, Some(&silence)).px, "{wave:?}");
+            assert!(
+                quiet.px == frame(Wave::Bottom, &silence, Some(&silence)).px,
+                "{wave:?}"
+            );
         }
         let mountains = frame(Wave::Mountains, &silence, None);
         assert_eq!(count(&mountains, TIP), 0);
@@ -428,9 +575,16 @@ mod tests {
         let silence = vec![0.0; n()];
         let speech = talk(|_| true);
         // Mountains: the voice lifts the land into the sky; no bars.
-        let (still, loud) = (frame(Wave::Mountains, &silence, None), frame(Wave::Mountains, &speech, None));
+        let (still, loud) = (
+            frame(Wave::Mountains, &silence, None),
+            frame(Wave::Mountains, &speech, None),
+        );
         let top = |g: &Grid| g.px[..g.w * g.h / 2].to_vec();
-        let lifted = top(&still).iter().zip(top(&loud)).filter(|(a, b)| **a != *b).count();
+        let lifted = top(&still)
+            .iter()
+            .zip(top(&loud))
+            .filter(|(a, b)| **a != *b)
+            .count();
         assert!(lifted > n(), "mountains barely moved: {lifted}");
         assert_eq!(count(&loud, TIP), 0);
 
@@ -440,7 +594,10 @@ mod tests {
         let (rows, half) = (bottom.h, bottom.h / 2);
         let mut bars = 0;
         for x in 0..n() {
-            match (tips(&bottom, x, TIP).as_slice(), tips(&centered, x, TIP).as_slice()) {
+            match (
+                tips(&bottom, x, TIP).as_slice(),
+                tips(&centered, x, TIP).as_slice(),
+            ) {
                 ([], []) => {}
                 // One tip on a bar standing on the bottom; two, mirrored about the middle.
                 (&[b], &[c0, c1]) => {
@@ -449,7 +606,11 @@ mod tests {
                     assert_eq!(c0 + c1, 2 * half - 1, "centered tips {c0} and {c1} at {x}");
                     assert!(c0 >= 2 && c0 < half);
                     for y in b + 1..rows {
-                        assert_ne!(bottom.px[y * n() + x], quiet.px[y * n() + x], "empty stem at {x},{y}");
+                        assert_ne!(
+                            bottom.px[y * n() + x],
+                            quiet.px[y * n() + x],
+                            "empty stem at {x},{y}"
+                        );
                     }
                 }
                 other => panic!("column {x}: {other:?}"),
@@ -461,7 +622,10 @@ mod tests {
             assert!(g.px[..g.w] == quiet.px[..g.w], "sky covered");
             for y in 0..rows {
                 let corner = y * n() + n() - clock(n()) + 1..(y + 1) * n();
-                assert!(g.px[corner.clone()] == quiet.px[corner], "clock covered in row {y}");
+                assert!(
+                    g.px[corner.clone()] == quiet.px[corner],
+                    "clock covered in row {y}"
+                );
             }
         }
     }
@@ -471,19 +635,37 @@ mod tests {
         let half = n() / 2;
         let mine = talk(|x| x < half);
         let theirs = talk(|x| x >= half);
-        let side = |g: &Grid, tip: Rgb, range: std::ops::Range<usize>| range.map(|x| tips(g, x, tip).len()).sum::<usize>();
+        let side = |g: &Grid, tip: Rgb, range: std::ops::Range<usize>| {
+            range.map(|x| tips(g, x, tip).len()).sum::<usize>()
+        };
         // The newest sound comes in at the clock, so level `i` shows at pixel `i - clock`.
         let split = half - clock(n());
         for wave in [Wave::Bottom, Wave::Centered] {
             let g = frame(wave, &mine, Some(&theirs));
-            assert!(side(&g, TIP, 0..split) > 0 && side(&g, TIP_THEM, 0..split) == 0, "{wave:?}: my half");
-            assert!(side(&g, TIP_THEM, split..n()) > 0 && side(&g, TIP, split..n()) == 0, "{wave:?}: their half");
+            assert!(
+                side(&g, TIP, 0..split) > 0 && side(&g, TIP_THEM, 0..split) == 0,
+                "{wave:?}: my half"
+            );
+            assert!(
+                side(&g, TIP_THEM, split..n()) > 0 && side(&g, TIP, split..n()) == 0,
+                "{wave:?}: their half"
+            );
         }
         // Mountains: their voice raises its own blue range behind mine.
-        let blue = |g: &Grid| g.px.iter().map(|p| unpixel(*p)).filter(|c| c[2] > c[0] + 40.0 && c[2] > 120.0).count();
+        let blue = |g: &Grid| {
+            g.px.iter()
+                .map(|p| unpixel(*p))
+                .filter(|c| c[2] > c[0] + 40.0 && c[2] > 120.0)
+                .count()
+        };
         let alone = frame(Wave::Mountains, &mine, None);
         let meeting = frame(Wave::Mountains, &mine, Some(&theirs));
-        assert!(blue(&meeting) > blue(&alone) + n(), "{} vs {}", blue(&meeting), blue(&alone));
+        assert!(
+            blue(&meeting) > blue(&alone) + n(),
+            "{} vs {}",
+            blue(&meeting),
+            blue(&alone)
+        );
         assert_eq!(count(&meeting, TIP_THEM), 0);
     }
 }

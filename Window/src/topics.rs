@@ -30,7 +30,11 @@ impl Topics {
     /// Reads the days that changed, and names them all.
     pub fn name(&mut self, history: &History, days: &mut [Day]) -> rusqlite::Result<()> {
         for day in days.iter() {
-            if self.0.get(&day.date).is_none_or(|(count, _)| *count != day.count) {
+            if self
+                .0
+                .get(&day.date)
+                .is_none_or(|(count, _)| *count != day.count)
+            {
                 let mut words = Words::new();
                 for sentence in history.day(&day.date)? {
                     count(&mut words, &sentence.text);
@@ -38,7 +42,8 @@ impl Topics {
                 self.0.insert(day.date.clone(), (day.count, words));
             }
         }
-        self.0.retain(|date, _| days.iter().any(|d| d.date == *date));
+        self.0
+            .retain(|date, _| days.iter().any(|d| d.date == *date));
         if days.len() < DAYS {
             return Ok(());
         }
@@ -54,15 +59,25 @@ impl Topics {
         }
         let total = days.len() as f32;
         for day in days {
-            let Some((_, words)) = self.0.get(&day.date) else { continue };
+            let Some((_, words)) = self.0.get(&day.date) else {
+                continue;
+            };
             let mut best: Vec<(f32, &str)> = words
                 .iter()
                 .filter(|(_, u)| u.sentences > 1)
                 .filter_map(|(word, u)| {
                     let (on, sum) = all.get(word.as_str())?;
                     let name = sum.names > 2 * sum.plain;
-                    let weight = u.sentences as f32 * (total / on).ln() * if name { 2.2 } else { 1.0 };
-                    (*on <= total * COMMON).then_some((weight, if name { sum.form.as_str() } else { word.as_str() }))
+                    let weight =
+                        u.sentences as f32 * (total / on).ln() * if name { 2.2 } else { 1.0 };
+                    (*on <= total * COMMON).then_some((
+                        weight,
+                        if name {
+                            sum.form.as_str()
+                        } else {
+                            word.as_str()
+                        },
+                    ))
                 })
                 .collect();
             best.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(b.1)));
@@ -105,8 +120,19 @@ mod tests {
     #[test]
     fn words_count_once_a_sentence_and_names_are_noticed() {
         let mut words = Words::new();
-        count(&mut words, "Cabins near Oslo, nice cabins. Book it's cabins");
+        count(
+            &mut words,
+            "Cabins near Oslo, nice cabins. Book it's cabins",
+        );
         let get = |w: &str| words.get(w).cloned().unwrap_or_default();
-        assert_eq!((get("cabins").sentences, get("oslo").names, get("book").names, get("it's").sentences), (1, 1, 0, 0));
+        assert_eq!(
+            (
+                get("cabins").sentences,
+                get("oslo").names,
+                get("book").names,
+                get("it's").sentences
+            ),
+            (1, 1, 0, 0)
+        );
     }
 }

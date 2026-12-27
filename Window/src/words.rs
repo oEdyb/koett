@@ -12,8 +12,15 @@ pub fn list(settings: &Map<String, Value>) -> Vec<Word> {
     entries(settings)
         .iter()
         .filter_map(|e| {
-            let heard: Vec<&str> = e["sounds_like"].as_array()?.iter().filter_map(Value::as_str).collect();
-            Some(Word { term: e["term"].as_str()?.to_string(), heard: heard.join(", ") })
+            let heard: Vec<&str> = e["sounds_like"]
+                .as_array()?
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            Some(Word {
+                term: e["term"].as_str()?.to_string(),
+                heard: heard.join(", "),
+            })
         })
         .collect()
 }
@@ -24,10 +31,17 @@ pub fn put(settings: &mut Map<String, Value>, replaces: Option<&str>, term: &str
     if term.is_empty() {
         return;
     }
-    let forms: Vec<String> = heard.split(',').map(clean).filter(|f| !f.is_empty() && *f != term).collect();
+    let forms: Vec<String> = heard
+        .split(',')
+        .map(clean)
+        .filter(|f| !f.is_empty() && *f != term)
+        .collect();
     let entry = json!({ "term": term, "sounds_like": forms });
     let mut all = entries(settings).to_vec();
-    let place = all.iter().position(|e| e["term"].as_str() == replaces.or(Some(&term))).unwrap_or(usize::MAX);
+    let place = all
+        .iter()
+        .position(|e| e["term"].as_str() == replaces.or(Some(&term)))
+        .unwrap_or(usize::MAX);
     if place == usize::MAX {
         all.insert(0, entry);
     } else {
@@ -37,12 +51,19 @@ pub fn put(settings: &mut Map<String, Value>, replaces: Option<&str>, term: &str
 }
 
 pub fn remove(settings: &mut Map<String, Value>, term: &str) {
-    let left = entries(settings).iter().filter(|e| e["term"].as_str() != Some(term)).cloned().collect();
+    let left = entries(settings)
+        .iter()
+        .filter(|e| e["term"].as_str() != Some(term))
+        .cloned()
+        .collect();
     settings.insert("dictionary".into(), Value::Array(left));
 }
 
 fn entries(settings: &Map<String, Value>) -> &[Value] {
-    settings.get("dictionary").and_then(Value::as_array).map_or(&[], Vec::as_slice)
+    settings
+        .get("dictionary")
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice)
 }
 
 fn clean(s: &str) -> String {
@@ -60,8 +81,14 @@ mod tests {
         put(&mut all, None, "niri", "neary");
         put(&mut all, None, " Koett ", "coet,  coats ,");
         put(&mut all, Some("niri"), "Niri", "near he");
-        let word = |t: &str, h: &str| Word { term: t.into(), heard: h.into() };
-        assert_eq!(list(&all), [word("Koett", "coet, coats"), word("Niri", "near he")]);
+        let word = |t: &str, h: &str| Word {
+            term: t.into(),
+            heard: h.into(),
+        };
+        assert_eq!(
+            list(&all),
+            [word("Koett", "coet, coats"), word("Niri", "near he")]
+        );
         remove(&mut all, "Koett");
         assert_eq!((list(&all).len(), all.len()), (1, 2));
     }

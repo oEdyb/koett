@@ -28,7 +28,10 @@ pub fn load(name: &str) -> Result<Map<String, Value>, String> {
 }
 
 /// Reads the file, lets `change` edit it, and replaces it in one step.
-pub fn edit(name: &str, change: impl FnOnce(&mut Map<String, Value>)) -> Result<Map<String, Value>, String> {
+pub fn edit(
+    name: &str,
+    change: impl FnOnce(&mut Map<String, Value>),
+) -> Result<Map<String, Value>, String> {
     let path = path(name).ok_or("no home folder")?;
     let mut all = load(name)?;
     change(&mut all);

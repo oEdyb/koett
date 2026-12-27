@@ -47,10 +47,15 @@ impl OutlinePen for Pen<'_> {
         self.path.push(Command::LineTo(self.at(x, y)));
     }
     fn quad_to(&mut self, a: f32, b: f32, x: f32, y: f32) {
-        self.path.push(Command::QuadTo(self.at(a, b), self.at(x, y)));
+        self.path
+            .push(Command::QuadTo(self.at(a, b), self.at(x, y)));
     }
     fn curve_to(&mut self, a: f32, b: f32, c: f32, d: f32, x: f32, y: f32) {
-        self.path.push(Command::CurveTo(self.at(a, b), self.at(c, d), self.at(x, y)));
+        self.path.push(Command::CurveTo(
+            self.at(a, b),
+            self.at(c, d),
+            self.at(x, y),
+        ));
     }
     fn close(&mut self) {
         self.path.push(Command::Close);
@@ -61,13 +66,30 @@ impl Letters {
     /// `text` on one line between `from` and `to`, fading out when it is too long.
     pub fn set(text: &str, wide: f32, from: f32, to: f32) -> Self {
         let w = (wide as usize) * DENSITY;
-        let mut all = Letters { w, ink: vec![0; w * HIGH], soft: vec![0; w * HIGH], from, to: from };
-        let Ok(font) = FontRef::new(FONT) else { return all };
+        let mut all = Letters {
+            w,
+            ink: vec![0; w * HIGH],
+            soft: vec![0; w * HIGH],
+            from,
+            to: from,
+        };
+        let Ok(font) = FontRef::new(FONT) else {
+            return all;
+        };
         let place = font.axes().location([("wght", 600.0)]);
         let place = LocationRef::from(&place);
         let size = Size::new(SIZE * DENSITY as f32);
-        let (map, widths, outlines) = (font.charmap(), font.glyph_metrics(size, place), font.outline_glyphs());
-        let advance = |c: char| map.map(c).and_then(|g| widths.advance_width(g)).unwrap_or(0.0) / DENSITY as f32;
+        let (map, widths, outlines) = (
+            font.charmap(),
+            font.glyph_metrics(size, place),
+            font.outline_glyphs(),
+        );
+        let advance = |c: char| {
+            map.map(c)
+                .and_then(|g| widths.advance_width(g))
+                .unwrap_or(0.0)
+                / DENSITY as f32
+        };
         let mut path = Vec::new();
         let mut x = from;
         for c in text.chars() {
@@ -75,14 +97,20 @@ impl Letters {
                 break;
             }
             if let Some(glyph) = map.map(c).and_then(|g| outlines.get(g)) {
-                let mut pen = Pen { path: &mut path, x: x * DENSITY as f32, y: BASELINE * DENSITY as f32 };
+                let mut pen = Pen {
+                    path: &mut path,
+                    x: x * DENSITY as f32,
+                    y: BASELINE * DENSITY as f32,
+                };
                 // A glyph that will not draw is a gap.
                 let _ = glyph.draw(DrawSettings::unhinted(size, place), &mut pen);
             }
             x += advance(c);
         }
         all.to = x.min(to);
-        Mask::new(&path[..]).size(w as u32, HIGH as u32).render_into(&mut all.ink, None);
+        Mask::new(&path[..])
+            .size(w as u32, HIGH as u32)
+            .render_into(&mut all.ink, None);
         if x > to {
             let end = to * DENSITY as f32;
             for (i, ink) in all.ink.iter_mut().enumerate() {
@@ -96,13 +124,19 @@ impl Letters {
 
     /// How much of the square at `x`, `y` is letter, 0..1.
     pub fn ink_in(&self, x: usize, y: usize, side: usize) -> f32 {
-        let all = (0..side * side).map(|i| f32::from(self.ink[(y + i / side) * self.w + x + i % side]));
+        let all =
+            (0..side * side).map(|i| f32::from(self.ink[(y + i / side) * self.w + x + i % side]));
         all.sum::<f32>() / (side * side) as f32 / 255.0
     }
 
     /// Red: the letters. Green: the light around them.
     pub fn picture(&self) -> (u32, u32, Vec<u8>) {
-        let bytes = self.ink.iter().zip(&self.soft).flat_map(|(ink, soft)| [*ink, *soft, 0, 255]).collect();
+        let bytes = self
+            .ink
+            .iter()
+            .zip(&self.soft)
+            .flat_map(|(ink, soft)| [*ink, *soft, 0, 255])
+            .collect();
         (self.w as u32, HIGH as u32, bytes)
     }
 }

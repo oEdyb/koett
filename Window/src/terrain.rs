@@ -22,7 +22,9 @@ impl Rng {
 }
 
 pub fn seed(text: &str) -> u32 {
-    text.chars().fold(2_166_136_261, |a, c| (a ^ c as u32).wrapping_mul(16_777_619))
+    text.chars().fold(2_166_136_261, |a, c| {
+        (a ^ c as u32).wrapping_mul(16_777_619)
+    })
 }
 
 /// Smooth random curve over 0..1 with `n` bumps.
@@ -39,7 +41,11 @@ impl Curve {
         let last = self.0.len() - 1;
         let i = (x as usize).min(last);
         let f = x.fract();
-        lerp(self.0[i], self.0[(i + 1).min(last)], f * f * (3.0 - 2.0 * f))
+        lerp(
+            self.0[i],
+            self.0[(i + 1).min(last)],
+            f * f * (3.0 - 2.0 * f),
+        )
     }
 }
 
@@ -60,7 +66,11 @@ pub fn ridge(text: &str) -> Vec<f32> {
         a.extend((0..n).map(|i| {
             loud * (0.35 + 0.65 * (std::f32::consts::PI * (i as f32 + 0.5) / n as f32).sin())
         }));
-        let pause = if word.contains(['.', ',', '?', '!']) { 4 } else { 1 };
+        let pause = if word.contains(['.', ',', '?', '!']) {
+            4
+        } else {
+            1
+        };
         a.extend(std::iter::repeat_n(0.04, pause));
     }
     if a.is_empty() {
@@ -85,7 +95,10 @@ pub fn ridge(text: &str) -> Vec<f32> {
 /// A ridge drawn over `n` pixel columns, roughened so it reads as rock.
 pub fn columns(ridge: &[f32], n: usize, seed: u32) -> Vec<f32> {
     let fine = Curve::new(seed, (n as f32 / 5.0).round().max(1.0) as usize);
-    let coarse = Curve::new(seed.wrapping_add(9), (n as f32 / 14.0).round().max(1.0) as usize);
+    let coarse = Curve::new(
+        seed.wrapping_add(9),
+        (n as f32 / 14.0).round().max(1.0) as usize,
+    );
     let step = (ridge.len() - 1) as f32 / n.max(2).saturating_sub(1) as f32;
     (0..n)
         .map(|i| {

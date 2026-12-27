@@ -15,7 +15,9 @@ pub fn listen(app: rune::AppHandle<State>) {
     }
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines().map_while(Result::ok) {
-            let Ok(request) = serde_json::from_str::<Request>(&line) else { continue };
+            let Ok(request) = serde_json::from_str::<Request>(&line) else {
+                continue;
+            };
             app.update(move |s, _| s.request_page(&request.page));
             if let Some(token) = request.token.filter(|token| !token.is_empty()) {
                 app.activate(token);
@@ -29,7 +31,12 @@ pub fn listen(app: rune::AppHandle<State>) {
 impl State {
     pub(super) fn request_page(&mut self, page: &str) {
         // Restore the window without dismissing a correction, report or unfinished word.
-        if self.panel.is_some() || (self.page == Page::Words && (self.editing.is_some() || !self.word_term.text.is_empty() || !self.word_heard.text.is_empty())) {
+        if self.panel.is_some()
+            || (self.page == Page::Words
+                && (self.editing.is_some()
+                    || !self.word_term.text.is_empty()
+                    || !self.word_heard.text.is_empty()))
+        {
             return;
         }
         let setup = self.needs_picker();
@@ -60,7 +67,11 @@ mod tests {
         s.request_page("today");
         assert_eq!((s.page.clone(), s.tab), (Page::Settings, Tab::Model));
         s.setup = Setup::Done;
-        for (page, tab) in [("general", Tab::General), ("model", Tab::Model), ("dictation", Tab::Dictation)] {
+        for (page, tab) in [
+            ("general", Tab::General),
+            ("model", Tab::Model),
+            ("dictation", Tab::Dictation),
+        ] {
             s.request_page(page);
             assert_eq!((s.page.clone(), s.tab), (Page::Settings, tab));
         }

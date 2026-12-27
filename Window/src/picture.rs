@@ -20,7 +20,16 @@ pub struct Layer {
 
 impl Layer {
     pub fn ridge(&self) -> Ridge<'_> {
-        Ridge { y: self.y, amp: self.amp, shape: &self.shape, near: self.near, mist: self.mist, hot: self.hot, halo: 10, rock: None }
+        Ridge {
+            y: self.y,
+            amp: self.amp,
+            shape: &self.shape,
+            near: self.near,
+            mist: self.mist,
+            hot: self.hot,
+            halo: 10,
+            rock: None,
+        }
     }
 }
 
@@ -46,7 +55,11 @@ pub struct Change {
 
 impl Change {
     pub fn new(from: Picture) -> Self {
-        Change { from, start: None, at: 0.0 }
+        Change {
+            from,
+            start: None,
+            at: 0.0,
+        }
     }
 
     /// Advances to `clock`; true once it has arrived.
@@ -87,8 +100,16 @@ impl Change {
             if b.shape.len() != to.layers.first().map_or(0, |l| l.shape.len()) {
                 continue;
             }
-            let end = if b.near > FOREGROUND { height + 20.0 } else { to.horizon };
-            to.layers.push(Layer { y: lerp(b.y, end, k), amp: b.amp * (1.0 - k), ..b.clone() });
+            let end = if b.near > FOREGROUND {
+                height + 20.0
+            } else {
+                to.horizon
+            };
+            to.layers.push(Layer {
+                y: lerp(b.y, end, k),
+                amp: b.amp * (1.0 - k),
+                ..b.clone()
+            });
         }
         to.layers.sort_by(|a, b| b.y.total_cmp(&a.y));
         to.palette = from.palette.mixed(&to.palette, self.eased(BLEND));

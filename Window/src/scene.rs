@@ -85,7 +85,11 @@ struct Mountain {
 
 impl Mountain {
     fn new(text: &str) -> Self {
-        Mountain { seed: terrain::seed(text), shape: terrain::ridge(text), columns: RefCell::new(Rc::from([])) }
+        Mountain {
+            seed: terrain::seed(text),
+            shape: terrain::ridge(text),
+            columns: RefCell::new(Rc::from([])),
+        }
     }
 
     fn columns(&self, n: usize) -> Rc<[f32]> {
@@ -183,7 +187,11 @@ pub fn zoom(w: f32, h: f32) -> f32 {
 
 /// Far rows crowd together at the horizon.
 fn squeeze(y: f32, z: f32, far: f32) -> f32 {
-    if y >= z { y } else { far + (z - far) * ((y - z) / (z - far)).exp() }
+    if y >= z {
+        y
+    } else {
+        far + (z - far) * ((y - z) / (z - far)).exp()
+    }
 }
 
 fn smooth(x: f32) -> f32 {
@@ -218,7 +226,10 @@ impl Scene {
             glow: 0.0,
             swell: Swell::default(),
             still: false,
-            voice: Voice { levels: vec![0.0; 72], ..Voice::default() },
+            voice: Voice {
+                levels: vec![0.0; 72],
+                ..Voice::default()
+            },
             clock: 0.0,
             noise: Noise2::new(),
             sky_grid: Grid::default(),
@@ -239,7 +250,11 @@ impl Scene {
 
     pub fn palette(&self) -> Palette {
         let p = self.now().palette(self.light_days);
-        if self.style == Style::Full { p } else { p.calm() }
+        if self.style == Style::Full {
+            p
+        } else {
+            p.calm()
+        }
     }
 
     pub fn plain(&self) -> bool {
@@ -270,7 +285,9 @@ impl Scene {
 
     /// The newest sentences, newest first: the mountains behind the other pages.
     pub fn set_backdrop<'a>(&mut self, newest: impl Iterator<Item = (&'a str, &'a str)>) {
-        self.backdrop = newest.map(|(id, text)| (terrain::seed(id), self.mountain(id, text))).collect();
+        self.backdrop = newest
+            .map(|(id, text)| (terrain::seed(id), self.mountain(id, text)))
+            .collect();
     }
 
     fn mountain(&mut self, id: &str, text: &str) -> Rc<Mountain> {
@@ -313,14 +330,22 @@ impl Scene {
                 })
                 .unwrap_or(284.0 * s)
         };
-        let mut old: HashMap<String, RowLive> = self.rows.drain(..).map(|r| (r.id, r.live)).collect();
+        let mut old: HashMap<String, RowLive> =
+            self.rows.drain(..).map(|r| (r.id, r.live)).collect();
         let mut top = self.pad;
         for p in placed {
             let ridge = Some(self.mountain(&p.id, &p.text));
-            let live = old
-                .remove(&p.id)
-                .unwrap_or_else(|| RowLive { opacity: Live::new(1.0), time: Live::new(0.6) });
-            self.rows.push(Row { id: p.id, top, height: p.height, ridge, live });
+            let live = old.remove(&p.id).unwrap_or_else(|| RowLive {
+                opacity: Live::new(1.0),
+                time: Live::new(0.6),
+            });
+            self.rows.push(Row {
+                id: p.id,
+                top,
+                height: p.height,
+                ridge,
+                live,
+            });
             top += p.height;
         }
     }
@@ -333,7 +358,11 @@ impl Scene {
 
     /// Where a page's content starts.
     pub fn page_top(&self, size: (f32, f32)) -> f32 {
-        if self.plain() { 92.0 } else { 196.0 * zoom(size.0, size.1) }
+        if self.plain() {
+            92.0
+        } else {
+            196.0 * zoom(size.0, size.1)
+        }
     }
 
     /// The list moved. Runs before the frame that shows it, so the land moves with the text.
@@ -363,7 +392,9 @@ impl Scene {
     /// The pointer is over the page's column, where the lines are.
     fn over_column(&self) -> bool {
         let (left, width) = crate::look::frame(self.size.0, self.size.1);
-        self.cursor.inside && self.cursor.x >= left - COLUMN_REACH && self.cursor.x <= left + width + COLUMN_REACH
+        self.cursor.inside
+            && self.cursor.x >= left - COLUMN_REACH
+            && self.cursor.x <= left + width + COLUMN_REACH
     }
 
     /// Each row's live values, in the order placed.
@@ -393,12 +424,17 @@ impl Scene {
         self.clock = clock;
         let ease = |v: &mut f32, to: f32, speed: f32| {
             let moving = (to - *v).abs() > 0.004;
-            *v = if moving { lerp(*v, to, 1.0 - (-dt * speed).exp()) } else { to };
+            *v = if moving {
+                lerp(*v, to, 1.0 - (-dt * speed).exp())
+            } else {
+                to
+            };
             moving
         };
         let lit = if self.over_column() { 1.0 } else { 0.0 };
         let mut moving = ease(&mut self.glow, lit, 14.0);
-        let pointer = (self.cursor.inside && !self.still && !self.plain()).then_some([self.cursor.x, self.cursor.y]);
+        let pointer = (self.cursor.inside && !self.still && !self.plain())
+            .then_some([self.cursor.x, self.cursor.y]);
         moving |= self.swell.step(pointer, dt);
         moving |= ease(&mut self.find, if self.finding { 1.0 } else { 0.0 }, 10.0);
         moving |= self.speak(clock);
@@ -453,12 +489,21 @@ impl Scene {
         let w = self.size.0;
         let now = self.now();
         let sun = now.sun().elevation;
-        let lift = if self.stage == Stage::Page { 46.0 } else { 30.0 };
+        let lift = if self.stage == Stage::Page {
+            46.0
+        } else {
+            30.0
+        };
         if sun < -5.5 {
             let night = ((now.minute + 720) % 1440) as f32 / 1440.0;
             let k = ((night - 0.15) / 0.7).clamp(0.0, 1.0);
             let up = (88.0 + 26.0 * (k * std::f32::consts::PI).sin()) * s;
-            return Disc { x: w * lerp(0.7, 0.8, k), y: (far - up).max(44.0 * s), r: 30.0 * s, phase: Some(now.moon()) };
+            return Disc {
+                x: w * lerp(0.7, 0.8, k),
+                y: (far - up).max(44.0 * s),
+                r: 30.0 * s,
+                phase: Some(now.moon()),
+            };
         }
         let k = ((now.minute - 480) as f32 / 480.0).clamp(0.0, 1.0);
         Disc {
@@ -490,9 +535,15 @@ impl Scene {
         self.land_grid.fit(w, h, px);
         let n = self.land_grid.w;
 
-        let first = self.rows.iter().find(|r| r.ridge.is_some()).map(|r| r.top - self.scroll);
+        let first = self
+            .rows
+            .iter()
+            .find(|r| r.ridge.is_some())
+            .map(|r| r.top - self.scroll);
         let squeezed = |y: f32| squeeze(y, z, far);
-        let horizon = first.map_or(far + 46.0, |y| (far + 46.0).max(squeezed(y) + 30.0)).round();
+        let horizon = first
+            .map_or(far + 46.0, |y| (far + 46.0).max(squeezed(y) + 30.0))
+            .round();
         let target = Picture {
             layers: match self.stage {
                 Stage::Page => {
@@ -506,7 +557,10 @@ impl Scene {
             disc: self.disc(e, far),
         };
         if self.change.is_none()
-            && self.last.as_ref().is_some_and(|l| l.palette.ink.light != target.palette.ink.light)
+            && self
+                .last
+                .as_ref()
+                .is_some_and(|l| l.palette.ink.light != target.palette.ink.light)
         {
             self.begin_change();
         }
@@ -518,10 +572,26 @@ impl Scene {
         self.paint_sky(&p, picture.horizon, picture.disc, px);
         self.paint_land(&picture);
         if self.style == Style::Full && !matches!(self.stage, Stage::Past(_)) {
-            let limit = if self.stage == Stage::Page { 250.0 * s } else { z + 60.0 };
-            paint::fall(&mut self.land_grid, &p, &self.weather, limit, picture.horizon, self.clock as f32, &self.noise);
+            let limit = if self.stage == Stage::Page {
+                250.0 * s
+            } else {
+                z + 60.0
+            };
+            paint::fall(
+                &mut self.land_grid,
+                &p,
+                &self.weather,
+                limit,
+                picture.horizon,
+                self.clock as f32,
+                &self.noise,
+            );
         }
-        self.land.set(self.land_grid.w as u32, self.land_grid.h as u32, self.land_grid.bytes());
+        self.land.set(
+            self.land_grid.w as u32,
+            self.land_grid.h as u32,
+            self.land_grid.bytes(),
+        );
         self.last = Some(picture);
         self.place_live(z);
     }
@@ -531,7 +601,11 @@ impl Scene {
         let h = self.size.1;
         let s = zoom(self.size.0, h);
         let speaking = self.voice.recording || self.voice.amp > 0.0;
-        let ground = if speaking { self.voice_shape(n) } else { rest(n) };
+        let ground = if speaking {
+            self.voice_shape(n)
+        } else {
+            rest(n)
+        };
         let mut layers = vec![Layer {
             key: GROUND_KEY,
             y: h - GROUND,
@@ -539,15 +613,25 @@ impl Scene {
             shape: ground.into(),
             near: 1.0,
             mist: 1.0,
-            hot: if self.voice.recording { 1.0 } else { self.voice.amp },
+            hot: if self.voice.recording {
+                1.0
+            } else {
+                self.voice.amp
+            },
         }];
         let mut plain_placed = false;
         self.listed.clear();
         for row in self.rows.iter().rev() {
             let y = row.top - self.scroll;
-            let Some(mountain) = row.ridge.as_ref().filter(|_| y > -1500.0 && y < h + 60.0) else { continue };
+            let Some(mountain) = row.ridge.as_ref().filter(|_| y > -1500.0 && y < h + 60.0) else {
+                continue;
+            };
             let below = y >= z;
-            let q = if below { 1.0 } else { ((y - z) / (240.0 * s)).exp() };
+            let q = if below {
+                1.0
+            } else {
+                ((y - z) / (240.0 * s)).exp()
+            };
             let depth = ((y - z) / (h - z - 60.0)).clamp(0.0, 1.0);
             // Rows of the list keep the words clear; a row rises whole into the far range.
             let rising = ((z - LIST_TOP - y) / RISE).clamp(0.0, 1.0);
@@ -565,14 +649,26 @@ impl Scene {
                 amp: lerp(lerp(56.0, 34.0, e), 36.0, q) * s.min(1.35),
                 shape: mountain.columns(n),
                 near: if below { 0.36 + 0.62 * depth } else { 0.36 * q },
-                mist: if below { 1.0 - ((y - z) / 120.0).clamp(0.0, 1.0) } else { 1.0 },
+                mist: if below {
+                    1.0 - ((y - z) / 120.0).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                },
                 hot: 0.0,
             });
         }
         if layers.len() == 1 {
             layers.extend(distant(n).into_iter().enumerate().map(|(i, shape)| {
                 let k = i as f32;
-                Layer { key: 1 + i as u32, y: z - k * 26.0 * s, amp: (56.0 - k * 8.0) * s, shape: shape.into(), near: 0.5 - k * 0.2, mist: 1.0, hot: 0.0 }
+                Layer {
+                    key: 1 + i as u32,
+                    y: z - k * 26.0 * s,
+                    amp: (56.0 - k * 8.0) * s,
+                    shape: shape.into(),
+                    near: 0.5 - k * 0.2,
+                    mist: 1.0,
+                    hot: 0.0,
+                }
             }));
         }
         if !plain_placed {
@@ -584,7 +680,8 @@ impl Scene {
     /// How much of the margin's mountains show at `x` points, 0..1: whole out in the margin, none from just before the words.
     fn margin_at(&self, x: f32) -> f32 {
         let end = self.words_at - MARGIN_CLEAR;
-        let width = (end * MARGIN_SHARE).clamp(MARGIN_CLEAR, MARGIN_MOST * zoom(self.size.0, self.size.1));
+        let width =
+            (end * MARGIN_SHARE).clamp(MARGIN_CLEAR, MARGIN_MOST * zoom(self.size.0, self.size.1));
         smooth((end - x) / width)
     }
 
@@ -592,19 +689,43 @@ impl Scene {
     /// whole while the pointer is on its line; the ranges rise only around the pointer.
     fn raised(&self, picture: &Picture) -> Vec<Rc<[f32]>> {
         let s = zoom(self.size.0, self.size.1);
-        let calm = if self.style == Style::Full { 1.0 } else { SWELL_CALM };
-        picture.layers.iter().map(|l| {
-            if matches!(l.key, GROUND_KEY | PLAIN_KEY) {
-                return l.shape.clone();
-            }
-            let (reach, rise) = match self.listed.get(&l.key) {
-                Some((rising, height)) if *rising <= 0.0 => {
-                    (Reach { band: (l.y, l.y + height), tall: SWELL_TALL * 0.5 * s, wide: f32::INFINITY, least: 0.0 }, SENTENCE_RISE)
+        let calm = if self.style == Style::Full {
+            1.0
+        } else {
+            SWELL_CALM
+        };
+        picture
+            .layers
+            .iter()
+            .map(|l| {
+                if matches!(l.key, GROUND_KEY | PLAIN_KEY) {
+                    return l.shape.clone();
                 }
-                _ => (Reach { band: (l.y - l.amp, l.y), tall: SWELL_TALL * s, wide: SWELL_WIDE * s, least: SWELL_LEAST }, RANGE_RISE),
-            };
-            self.swell.raise(&l.shape, self.land_grid.size, l.near, &reach, rise * calm).map_or_else(|| l.shape.clone(), Into::into)
-        }).collect()
+                let (reach, rise) = match self.listed.get(&l.key) {
+                    Some((rising, height)) if *rising <= 0.0 => (
+                        Reach {
+                            band: (l.y, l.y + height),
+                            tall: SWELL_TALL * 0.5 * s,
+                            wide: f32::INFINITY,
+                            least: 0.0,
+                        },
+                        SENTENCE_RISE,
+                    ),
+                    _ => (
+                        Reach {
+                            band: (l.y - l.amp, l.y),
+                            tall: SWELL_TALL * s,
+                            wide: SWELL_WIDE * s,
+                            least: SWELL_LEAST,
+                        },
+                        RANGE_RISE,
+                    ),
+                };
+                self.swell
+                    .raise(&l.shape, self.land_grid.size, l.near, &reach, rise * calm)
+                    .map_or_else(|| l.shape.clone(), Into::into)
+            })
+            .collect()
     }
 
     /// Draws the land. A list is drawn twice, level under the words and with its sentences' mountains whole,
@@ -612,11 +733,31 @@ impl Scene {
     fn paint_land(&mut self, picture: &Picture) {
         let p = picture.palette;
         let size = self.land_grid.size;
-        let weights: Vec<f32> = (0..self.land_grid.w).map(|x| self.margin_at((x as f32 + 0.5) * size)).collect();
+        let weights: Vec<f32> = (0..self.land_grid.w)
+            .map(|x| self.margin_at((x as f32 + 0.5) * size))
+            .collect();
         let shapes = self.raised(picture);
-        let flat: Vec<Option<Rc<[f32]>>> = picture.layers.iter().zip(&shapes).map(|(l, shape)| self.listed.get(&l.key).map(|(risen, _)| level(shape, *risen))).collect();
+        let flat: Vec<Option<Rc<[f32]>>> = picture
+            .layers
+            .iter()
+            .zip(&shapes)
+            .map(|(l, shape)| {
+                self.listed
+                    .get(&l.key)
+                    .map(|(risen, _)| level(shape, *risen))
+            })
+            .collect();
         let ridges = |under_words: bool| -> Vec<Ridge> {
-            picture.layers.iter().zip(&shapes).zip(level_shapes(&flat, under_words)).map(|((l, whole), level)| Ridge { shape: level.unwrap_or(whole), ..l.ridge() }).collect()
+            picture
+                .layers
+                .iter()
+                .zip(&shapes)
+                .zip(level_shapes(&flat, under_words))
+                .map(|((l, whole), level)| Ridge {
+                    shape: level.unwrap_or(whole),
+                    ..l.ridge()
+                })
+                .collect()
         };
         paint::land(&mut self.land_grid, &p, &self.weather, &ridges(true));
         if flat.iter().all(Option::is_none) || weights.first().is_none_or(|w| *w <= 0.0) {
@@ -639,13 +780,29 @@ impl Scene {
             let d = i as f32 / (count - 1).max(1) as f32;
             let y = lerp(372.0, 172.0, 1.0 - (1.0 - d).powf(2.1));
             let near = (0.02 + (y - 172.0) / 150.0).clamp(0.0, 1.0).powf(0.74);
-            Layer { key, y: y * s, amp: lerp(22.0, 40.0, d) * s, shape, near, mist: 1.0, hot: 0.0 }
+            Layer {
+                key,
+                y: y * s,
+                amp: lerp(22.0, 40.0, d) * s,
+                shape,
+                near,
+                mist: 1.0,
+                hot: 0.0,
+            }
         };
         if self.backdrop.is_empty() {
-            return distant(n).into_iter().enumerate().map(|(i, shape)| place(i, 3, 1 + i as u32, shape.into())).collect();
+            return distant(n)
+                .into_iter()
+                .enumerate()
+                .map(|(i, shape)| place(i, 3, 1 + i as u32, shape.into()))
+                .collect();
         }
         let count = self.backdrop.len();
-        self.backdrop.iter().enumerate().map(|(i, (key, m))| place(i, count, *key, m.columns(n))).collect()
+        self.backdrop
+            .iter()
+            .enumerate()
+            .map(|(i, (key, m))| place(i, count, *key, m.columns(n)))
+            .collect()
     }
 
     fn place_live(&mut self, z: f32) {
@@ -658,29 +815,47 @@ impl Scene {
             });
             let middle = y + r.height / 2.0;
             let off = ((self.cursor.y - middle).abs() - r.height / 2.0 + 12.0) / 24.0;
-            r.live.time.set(lerp(0.62, 1.0, smooth(1.0 - off) * self.glow));
+            r.live
+                .time
+                .set(lerp(0.62, 1.0, smooth(1.0 - off) * self.glow));
         }
     }
 
     fn paint_sky(&mut self, p: &Palette, horizon: f32, disc: Disc, px: f32) {
         let cloudy = self.weather.clouds > 0.02 && !matches!(self.stage, Stage::Past(_));
-        let key = SkyKey { size: self.size, palette: *p, disc, horizon, clouds: cloudy.then_some((self.clock * 24.0) as u64) };
+        let key = SkyKey {
+            size: self.size,
+            palette: *p,
+            disc,
+            horizon,
+            clouds: cloudy.then_some((self.clock * 24.0) as u64),
+        };
         if self.sky_key.as_ref() == Some(&key) {
             return;
         }
         self.sky_grid.fit(self.size.0, horizon + 30.0, px);
         let clouds = cloudy.then_some((self.weather.clouds, (self.clock / 52.0) as f32 + 0.4));
         paint::sky(&mut self.sky_grid, p, horizon, disc, clouds, &self.noise);
-        self.sky.set(self.sky_grid.w as u32, self.sky_grid.h as u32, self.sky_grid.bytes());
+        self.sky.set(
+            self.sky_grid.w as u32,
+            self.sky_grid.h as u32,
+            self.sky_grid.bytes(),
+        );
         self.sky_key = Some(key);
     }
 
     pub fn sky_size(&self) -> (f32, f32) {
-        (self.sky_grid.w as f32 * self.sky_grid.size, self.sky_grid.h as f32 * self.sky_grid.size)
+        (
+            self.sky_grid.w as f32 * self.sky_grid.size,
+            self.sky_grid.h as f32 * self.sky_grid.size,
+        )
     }
 
     pub fn land_size(&self) -> (f32, f32) {
-        (self.land_grid.w as f32 * self.land_grid.size, self.land_grid.h as f32 * self.land_grid.size)
+        (
+            self.land_grid.w as f32 * self.land_grid.size,
+            self.land_grid.h as f32 * self.land_grid.size,
+        )
     }
 
     fn voice_shape(&self, n: usize) -> Vec<f32> {
@@ -688,7 +863,8 @@ impl Scene {
         (0..n)
             .map(|i| {
                 let u = i as f32 / (n - 1).max(1) as f32;
-                terrain::sample(a, u * (a.len() - 1) as f32) * (u * 12.0).min((1.0 - u) * 26.0 + 0.15).min(1.0)
+                terrain::sample(a, u * (a.len() - 1) as f32)
+                    * (u * 12.0).min((1.0 - u) * 26.0 + 0.15).min(1.0)
             })
             .collect()
     }
@@ -697,7 +873,9 @@ impl Scene {
 /// The ground when nobody is speaking.
 fn rest(n: usize) -> Vec<f32> {
     let c = terrain::Curve::new(77, 9);
-    (0..n).map(|i| 0.04 + 0.2 * c.at(i as f32 / n as f32)).collect()
+    (0..n)
+        .map(|i| 0.04 + 0.2 * c.at(i as f32 / n as f32))
+        .collect()
 }
 
 /// The level land's pixel `level` with `k` (0..1) of the margin's pixel over it: opaque land mixes evenly,
@@ -717,17 +895,31 @@ fn blend(level: u32, margin: u32, k: f32, dither: f32) -> u32 {
 /// A row's mountain where the land under the words lies level: gone while it is a row of the list,
 /// standing as far as it has `risen` into the far range.
 fn level(shape: &[f32], risen: f32) -> Rc<[f32]> {
-    shape.iter().map(|v| if risen <= 0.0 { HIDDEN } else { v * risen }).collect()
+    shape
+        .iter()
+        .map(|v| if risen <= 0.0 { HIDDEN } else { v * risen })
+        .collect()
 }
 
 /// The shapes to draw in place of each layer's own: the level ones, or none for the margin's whole mountains.
 fn level_shapes(shapes: &[Option<Rc<[f32]>>], level: bool) -> Vec<Option<&[f32]>> {
-    shapes.iter().map(|s| s.as_deref().filter(|_| level)).collect()
+    shapes
+        .iter()
+        .map(|s| s.as_deref().filter(|_| level))
+        .collect()
 }
 
 /// Level land under the words of the list, nearer than the far range.
 fn plain(n: usize, z: f32, s: f32) -> Layer {
-    Layer { key: PLAIN_KEY, y: z - LIST_TOP + 10.0 * s, amp: 10.0 * s, shape: rest(n).into(), near: PLAIN_NEAR, mist: 1.0, hot: 0.0 }
+    Layer {
+        key: PLAIN_KEY,
+        y: z - LIST_TOP + 10.0 * s,
+        amp: 10.0 * s,
+        shape: rest(n).into(),
+        near: PLAIN_NEAR,
+        mist: 1.0,
+        hot: 0.0,
+    }
 }
 
 /// Mountains for a day with nothing said yet.
@@ -743,7 +935,12 @@ mod tests {
     use super::*;
 
     fn scene(words_at: f32) -> Scene {
-        let mut scene = Scene::new(Moment { day_of_year: 1, minute: 600, utc_offset_minutes: 0, unix: 0 });
+        let mut scene = Scene::new(Moment {
+            day_of_year: 1,
+            minute: 600,
+            utc_offset_minutes: 0,
+            unix: 0,
+        });
         (scene.size, scene.words_at) = ((1000.0, 660.0), words_at);
         scene
     }
@@ -751,13 +948,27 @@ mod tests {
     #[test]
     fn the_margin_keeps_its_mountains_and_dissolves_them_before_the_words() {
         let wide = scene(300.0);
-        assert_eq!(wide.margin_at(20.0), 1.0, "out in the margin the mountains stand whole");
-        assert_eq!(wide.margin_at(300.0 - MARGIN_CLEAR), 0.0, "nothing reaches the words");
+        assert_eq!(
+            wide.margin_at(20.0),
+            1.0,
+            "out in the margin the mountains stand whole"
+        );
+        assert_eq!(
+            wide.margin_at(300.0 - MARGIN_CLEAR),
+            0.0,
+            "nothing reaches the words"
+        );
         assert_eq!(wide.margin_at(600.0), 0.0);
         // The fade runs over many pixels, never in one step.
         let steps: Vec<f32> = (0..300).map(|x| wide.margin_at(x as f32)).collect();
-        assert!(steps.windows(2).all(|w| w[1] <= w[0] && w[0] - w[1] < 0.05), "the margin fades gradually");
-        assert!(steps.iter().filter(|w| **w > 0.0 && **w < 1.0).count() >= 40, "over a wide band");
+        assert!(
+            steps.windows(2).all(|w| w[1] <= w[0] && w[0] - w[1] < 0.05),
+            "the margin fades gradually"
+        );
+        assert!(
+            steps.iter().filter(|w| **w > 0.0 && **w < 1.0).count() >= 40,
+            "over a wide band"
+        );
         // A wide screen's fade is wider in points, a small one never fades past its own margin.
         assert!(scene(80.0).margin_at(0.0) > 0.9);
     }
@@ -767,17 +978,31 @@ mod tests {
         let (dark, light) = (pixel([10.0, 20.0, 40.0]), pixel([30.0, 40.0, 80.0]));
         assert_eq!(blend(dark, light, 0.5, 0.9), pixel([20.0, 30.0, 60.0]));
         assert_eq!(blend(dark, light, 0.0, 0.0), dark);
-        assert_eq!(blend(0, light, 0.4, 0.5), 0, "sky stays clear under the threshold");
+        assert_eq!(
+            blend(0, light, 0.4, 0.5),
+            0,
+            "sky stays clear under the threshold"
+        );
         assert_eq!(blend(0, light, 0.6, 0.5), light);
     }
 
     #[test]
     fn the_land_under_the_words_lies_level() {
         let shape = [0.2, 0.8, 0.5];
-        assert!(level(&shape, 0.0).iter().all(|v| *v == HIDDEN), "a row of the list has no mountain under the words");
-        assert_eq!(&*level(&shape, 0.5), &[0.1, 0.4, 0.25], "a row rising into the far range grows back");
+        assert!(
+            level(&shape, 0.0).iter().all(|v| *v == HIDDEN),
+            "a row of the list has no mountain under the words"
+        );
+        assert_eq!(
+            &*level(&shape, 0.5),
+            &[0.1, 0.4, 0.25],
+            "a row rising into the far range grows back"
+        );
         let shapes = vec![None, Some(level(&shape, 0.0))];
-        assert!(level_shapes(&shapes, false).iter().all(Option::is_none), "the margin draws every mountain whole");
+        assert!(
+            level_shapes(&shapes, false).iter().all(Option::is_none),
+            "the margin draws every mountain whole"
+        );
         assert_eq!(level_shapes(&shapes, true)[1].map(<[f32]>::len), Some(3));
     }
 }

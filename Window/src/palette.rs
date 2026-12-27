@@ -3,7 +3,11 @@
 pub type Rgb = [f32; 3];
 
 const fn hx(v: u32) -> Rgb {
-    [(v >> 16 & 255) as f32, (v >> 8 & 255) as f32, (v & 255) as f32]
+    [
+        (v >> 16 & 255) as f32,
+        (v >> 8 & 255) as f32,
+        (v & 255) as f32,
+    ]
 }
 
 pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
@@ -11,7 +15,11 @@ pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
 }
 
 pub fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
-    [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)]
+    [
+        lerp(a[0], b[0], t),
+        lerp(a[1], b[1], t),
+        lerp(a[2], b[2], t),
+    ]
 }
 
 /// Opaque pixel, little-endian RGBA.
@@ -21,7 +29,11 @@ pub fn pixel(c: Rgb) -> u32 {
 }
 
 pub fn unpixel(v: u32) -> Rgb {
-    [(v & 255) as f32, (v >> 8 & 255) as f32, (v >> 16 & 255) as f32]
+    [
+        (v & 255) as f32,
+        (v >> 8 & 255) as f32,
+        (v >> 16 & 255) as f32,
+    ]
 }
 
 /// Colours the controls and text draw in; they switch halfway through a blend.
@@ -47,7 +59,14 @@ pub struct Palette {
 }
 
 const fn dark(ink: u32, big: u32, pop: u32, hot: u32) -> Ink {
-    Ink { ink: hx(ink), big: hx(big), top: hx(0xffffff), pop: hx(pop), hot: hx(hot), light: false }
+    Ink {
+        ink: hx(ink),
+        big: hx(big),
+        top: hx(0xffffff),
+        pop: hx(pop),
+        hot: hx(hot),
+        light: false,
+    }
 }
 
 const fn four(a: u32, b: u32, c: u32, d: u32) -> [Rgb; 4] {
@@ -132,7 +151,15 @@ impl Palette {
         const SKY: [f32; 4] = [0.86, 0.82, 0.76, 0.68];
         const GROUND: [f32; 4] = [0.62, 0.55, 0.45, 0.0];
         let near = self.near();
-        let ink = if self.ink.light { self.ink } else { Ink { big: mix(near, [255.0; 3], 0.82), top: mix(near, [255.0; 3], 0.75), ..self.ink } };
+        let ink = if self.ink.light {
+            self.ink
+        } else {
+            Ink {
+                big: mix(near, [255.0; 3], 0.82),
+                top: mix(near, [255.0; 3], 0.75),
+                ..self.ink
+            }
+        };
         Palette {
             sky: std::array::from_fn(|i| mix(self.sky[i], near, SKY[i])),
             ground: std::array::from_fn(|i| mix(self.ground[i], near, GROUND[i])),
@@ -162,7 +189,11 @@ impl Palette {
         const STOPS: [f32; 4] = [0.0, 0.2, 0.42, 1.0];
         let t = t.clamp(0.0, 1.0);
         let i = (0..2).find(|&i| t <= STOPS[i + 1]).unwrap_or(2);
-        mix(self.ground[i], self.ground[i + 1], (t - STOPS[i]) / (STOPS[i + 1] - STOPS[i]))
+        mix(
+            self.ground[i],
+            self.ground[i + 1],
+            (t - STOPS[i]) / (STOPS[i + 1] - STOPS[i]),
+        )
     }
 
     pub fn near(&self) -> Rgb {
@@ -242,10 +273,14 @@ impl Moment {
     pub fn sun(&self) -> Sun {
         let rad = std::f32::consts::PI / 180.0;
         let decl = -23.44 * (std::f32::consts::TAU / 365.0 * (self.day_of_year + 10) as f32).cos();
-        let hour = (self.minute as f32 + 4.0 * Self::LON - self.utc_offset_minutes as f32) / 4.0 - 180.0;
+        let hour =
+            (self.minute as f32 + 4.0 * Self::LON - self.utc_offset_minutes as f32) / 4.0 - 180.0;
         let (lat, dec) = (Self::LAT * rad, decl * rad);
         let s = lat.sin() * dec.sin() + lat.cos() * dec.cos() * (hour * rad).cos();
-        Sun { elevation: s.asin() / rad, rising: hour < 0.0 }
+        Sun {
+            elevation: s.asin() / rad,
+            rising: hour < 0.0,
+        }
     }
 
     /// Age of the moon as a fraction of its cycle; 0 is new, 0.5 full.
@@ -276,7 +311,12 @@ impl Moment {
     }
 }
 
-const HOT: [Rgb; 4] = [[150.0, 104.0, 220.0], [230.0, 96.0, 140.0], [255.0, 112.0, 92.0], [255.0, 190.0, 104.0]];
+const HOT: [Rgb; 4] = [
+    [150.0, 104.0, 220.0],
+    [230.0, 96.0, 140.0],
+    [255.0, 112.0, 92.0],
+    [255.0, 190.0, 104.0],
+];
 
 /// The voice colours, violet to amber across the window.
 pub fn hot(t: f32) -> Rgb {
