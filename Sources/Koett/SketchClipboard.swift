@@ -25,7 +25,7 @@ struct SketchClipboard: Sendable {
 
     @MainActor
     @discardableResult
-    func write(to pasteboard: NSPasteboard = .general) -> Bool {
+    func write(to pasteboard: NSPasteboard = .general, recovery: ClipboardRestore? = nil) -> Bool {
         let item = NSPasteboardItem()
         guard item.setString(text, forType: .string) else { return false }
         if let png {
@@ -34,6 +34,9 @@ struct SketchClipboard: Sendable {
             if let tiff = NSBitmapImageRep(data: png)?.tiffRepresentation {
                 guard item.setData(tiff, forType: .tiff) else { return false }
             }
+        }
+        if let recovery {
+            return recovery.write(item, transient: false) && matches(pasteboard)
         }
         pasteboard.clearContents()
         return pasteboard.writeObjects([item]) && matches(pasteboard)

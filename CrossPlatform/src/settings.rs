@@ -185,6 +185,8 @@ pub struct Settings {
     #[serde(deserialize_with = "sounds_volume_or_default")]
     pub recording_sounds_volume: u32,
     pub paste_shortcut: PasteShortcut,
+    #[serde(default = "default_true")]
+    pub restore_clipboard_after_paste: bool,
     pub image_paste_shortcuts: std::collections::BTreeMap<String, PasteShortcut>,
     /// Off by default: drawing takes keyboard focus while recording.
     pub draw_while_dictating: bool,
@@ -232,6 +234,7 @@ impl Default for Settings {
             recording_sounds: false,
             recording_sounds_volume: DEFAULT_RECORDING_SOUNDS_VOLUME,
             paste_shortcut: PasteShortcut::default(),
+            restore_clipboard_after_paste: true,
             image_paste_shortcuts: Default::default(),
             draw_while_dictating: false,
             draw_key: DrawKey::default(),
@@ -405,6 +408,9 @@ impl Settings {
         }
         if self.paste_shortcut != opened.paste_shortcut {
             merged.paste_shortcut = self.paste_shortcut;
+        }
+        if self.restore_clipboard_after_paste != opened.restore_clipboard_after_paste {
+            merged.restore_clipboard_after_paste = self.restore_clipboard_after_paste;
         }
         if self.image_paste_shortcuts != opened.image_paste_shortcuts {
             merged.image_paste_shortcuts = self.image_paste_shortcuts;
@@ -920,6 +926,24 @@ mod tests {
         assert_eq!(
             merged.image_paste_shortcuts["org.example.Editor"],
             PasteShortcut::CtrlShiftV
+        );
+    }
+
+    #[test]
+    fn clipboard_restore_defaults_on_and_preserves_an_explicit_opt_out() {
+        assert!(Settings::default().restore_clipboard_after_paste);
+        let old: Settings = serde_json::from_str(r#"{"shortcut":"Alt+Space"}"#).unwrap();
+        assert!(old.restore_clipboard_after_paste);
+        let mut edited = old.clone();
+        edited.restore_clipboard_after_paste = false;
+        let saved = edited.merge_editor(&old, old.clone());
+        let json = serde_json::to_string(&saved).unwrap();
+        let reloaded: Settings = serde_json::from_str(&json).unwrap();
+        assert!(!reloaded.restore_clipboard_after_paste);
+        assert!(
+            !old.clone()
+                .merge_editor(&old, reloaded)
+                .restore_clipboard_after_paste
         );
     }
 

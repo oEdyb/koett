@@ -269,10 +269,10 @@ extension KoettController {
             TranscriptPersistence.Outcome(historySaved: false, recoveryURL: nil, lastTranscriptSaved: false, warning: nil)
         }
     ) async throws -> SketchDelivery {
-        let target = automaticPasteTarget?.identity.bundleID ?? NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        let target = pasteTargetBundleID
         let chord = SketchPasteChord.forApp(target, overrides: SketchPasteChord.overrides(in: .standard))
         return try await SketchPaste.deliver(
-            png: png, text: text, pasteboard: pasteboard,
+            png: png, text: text, pasteboard: pasteboard, targetBundleID: target, defaults: microphoneDefaults,
             postImage: { self.postPasteKey(flags: chord.flags) },
             postText: pasteAtCursor,
             prepareImage: {

@@ -157,6 +157,10 @@ pub fn focused_identity() -> Option<(u32, String)> {
     let window = focused_window_info()?;
     Some((window.id?, window.app_id))
 }
+pub(super) fn target_app_id(target: Option<u32>) -> Option<String> {
+    let (focused, app) = focused_identity()?;
+    (target == Some(focused)).then_some(app)
+}
 pub fn focused_window() -> Option<u32> {
     focused_identity().map(|(id, _)| id)
 }
@@ -169,9 +173,27 @@ pub fn deliver(
     shortcut: PasteShortcut,
     earliest_post: Option<std::time::Instant>,
 ) -> Result<(), String> {
+    deliver_tracked(
+        text,
+        target,
+        shortcut,
+        earliest_post,
+        super::clipboard_owner::Payload::tracked_text(text),
+    )
+}
+
+pub(super) fn deliver_tracked(
+    text: &str,
+    target: Option<u32>,
+    shortcut: PasteShortcut,
+    earliest_post: Option<std::time::Instant>,
+    (payload, read): (
+        super::clipboard_owner::Payload,
+        super::clipboard_owner::ImageRead,
+    ),
+) -> Result<(), String> {
     let mut trace = DeliveryStep::new("text", "fallback", text.len());
     // Koett serves the text itself, so it can see whether the target reads it.
-    let (payload, read) = super::clipboard_owner::Payload::tracked_text(text);
     let read = match super::clipboard_owner::offer(payload) {
         Ok(()) => Some(read),
         Err(error) => {
@@ -233,9 +255,11 @@ fn copy_with_wl_copy(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Outcome of pasting a contact sheet on the fallback Wayland path.
+/// Outcome of pasting a contact sheet on Wayland.
 pub struct ImageDelivery {
     pub result: Result<(), String>,
+    /// The keyboard backend confirmed sending the paste chord.
+    pub posted: bool,
     pub read_started: bool,
     /// When the full PNG pipe write completed; `None` if untracked or timed out.
     pub completed_at: Option<std::time::Instant>,
@@ -246,11 +270,13 @@ pub struct ImageDelivery {
 /// Also says whether the target started reading the drawing, even when the transfer then
 /// timed out: such a target may still be attaching it.
 pub fn deliver_image(png: &[u8], target: Option<u32>) -> ImageDelivery {
+    let mut posted = false;
     let mut started = false;
     let mut completed_at = None;
-    let result = deliver_image_tracked(png, target, &mut started, &mut completed_at);
+    let result = deliver_image_tracked(png, target, &mut posted, &mut started, &mut completed_at);
     ImageDelivery {
         result,
+        posted,
         read_started: started,
         completed_at,
     }
@@ -259,6 +285,7 @@ pub fn deliver_image(png: &[u8], target: Option<u32>) -> ImageDelivery {
 fn deliver_image_tracked(
     png: &[u8],
     target: Option<u32>,
+    posted: &mut bool,
     started: &mut bool,
     completed_at: &mut Option<std::time::Instant>,
 ) -> Result<(), String> {
@@ -268,17 +295,21 @@ fn deliver_image_tracked(
     trace.prepare_paste(target)?;
     let chord = trace.image_chord(target)?;
     let tracked = trace.keep_owned(&["image/png"], png)?;
-    let mut posted = None;
-    trace.send_fallback_tracked(
+    let mut armed_at = None;
+    let sent = trace.send_fallback_tracked(
         chord,
         None,
         |_| Ok(()),
         || {
             read.arm();
-            posted = Some(std::time::Instant::now());
+            armed_at = Some(std::time::Instant::now());
         },
-    )?;
-    let posted = posted.ok_or("Image paste was not posted")?;
+    );
+    // A key release may fail after the target has already requested the image.
+    *started = read.started() || (!tracked && armed_at.is_some());
+    sent?;
+    let armed_at = armed_at.ok_or("Image paste was not posted")?;
+    *posted = true;
     if !tracked {
         // Another app serves the drawing, so its read can't be seen. The target may be
         // attaching it, so the text still waits out the settle.
@@ -288,15 +319,18 @@ fn deliver_image_tracked(
         return Err("The drawing's paste couldn't be confirmed".into());
     }
     trace.log("image_wait_begin");
-    let complete = read.wait(posted, UNKNOWN_IMAGE_READ_WAIT, IMAGE_READ_TIMEOUT);
+    let complete = read.wait(armed_at, UNKNOWN_IMAGE_READ_WAIT, IMAGE_READ_TIMEOUT);
     *started = read.started();
-    if !complete && read.started() {
+    if !complete && *started {
         trace.finish(false);
         trace.reason = "image_transfer_timeout";
         trace.log("image_wait_end");
         return Err("Image transfer did not complete; use Paste or Copy".into());
     }
     if !complete {
+        // A copy during the read wait wins too. A manager serving the same
+        // image may have received a request we cannot observe.
+        *started = !trace.keep_owned(&["image/png"], png)?;
         return trace.image_unread();
     }
     *completed_at = Some(std::time::Instant::now());

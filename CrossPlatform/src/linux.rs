@@ -375,6 +375,7 @@ mod browser_media;
 pub(crate) mod child;
 mod cli;
 mod clipboard_owner;
+mod clipboard_restore;
 mod completed_text;
 mod completion;
 mod control;
@@ -406,6 +407,7 @@ mod permissions_view;
 mod recording_overlay;
 mod recovery;
 mod sketch;
+mod sketch_fallback;
 mod sounds;
 mod theme;
 mod updates;
@@ -1363,6 +1365,7 @@ async fn run_wayland(
         }
     }
     let _clipboard_shutdown = ClipboardShutdown;
+    let mut restore = clipboard_restore::ClipboardRestore::default();
     let (shortcut_sender, shortcut_receiver) = mpsc::channel();
     let live = LiveSettings::new(settings);
     let shortcut_settings = live.clone();
@@ -1383,6 +1386,7 @@ async fn run_wayland(
     let mut escape = escape::EscapeMonitor::default();
     loop {
         timer.tick().await;
+        restore.tick(output.as_ref()).await;
         if shortcut_task
             .as_ref()
             .is_some_and(|task| task.is_finished())
@@ -1438,25 +1442,22 @@ async fn run_wayland(
                                 png.is_some(),
                                 output::capture_target,
                             );
-                            let pasted = paste_result(
+                            paste_result(
+                                &mut restore,
                                 output.as_ref(),
                                 &text,
                                 png.as_deref(),
                                 now,
                                 paste_shortcut,
                             )
-                            .await;
-                            let reply = paste_reply(&pasted);
-                            (
-                                settle_result(output.as_ref(), &text, png.as_deref(), pasted).await,
-                                reply,
-                            )
+                            .await
                         }
                         Err(error) => (Outcome::Failed(error.clone()), Err(error)),
                     };
                     finish_recovery_paste(tray, request, outcome, pasted);
                 }
                 DispatchControl::CopyLast => {
+                    restore.keep();
                     let bundle = recovery::last_text()
                         .ok()
                         .and_then(|text| feedback::sketch_for(&text).map(|png| (png, text)));
@@ -1525,7 +1526,8 @@ async fn run_wayland(
             let Some((text, raw, sheet)) = begin_completion(tray, session, prepared) else {
                 continue;
             };
-            let delivered = paste_result(
+            let (outcome, _) = paste_result(
+                &mut restore,
                 output.as_ref(),
                 &text,
                 sheet.as_deref(),
@@ -1533,7 +1535,6 @@ async fn run_wayland(
                 settings.paste_shortcut,
             )
             .await;
-            let outcome = settle_result(output.as_ref(), &text, sheet.as_deref(), delivered).await;
             finish_completion(tray, &model, &text, raw.as_deref(), session, outcome);
         }
         app.finish_delivery();
@@ -2695,45 +2696,21 @@ struct WaylandOutput {
     clipboard: Arc<Clipboard>,
     remote_desktop: RemoteDesktop,
     session: Session<RemoteDesktop>,
-    current: Arc<RwLock<ClipboardPayload>>,
-    served: Arc<std::sync::atomic::AtomicU64>,
+    current: Arc<RwLock<clipboard_owner::Payload>>,
+    reads: Arc<PortalReads>,
 }
 
-/// What the portal clipboard currently offers: text or a contact sheet PNG.
 #[derive(Default)]
-struct ClipboardPayload {
-    image: bool,
-    bytes: Vec<u8>,
-    text: Option<Vec<u8>>,
-    html: Option<Vec<u8>>,
-}
-
-impl ClipboardPayload {
-    fn bytes_for(&self, mime_type: &str) -> Option<&[u8]> {
-        match mime_type {
-            "image/png" if self.image => Some(&self.bytes),
-            "text/html" if self.image => self.html.as_deref(),
-            "text/plain" | "text/plain;charset=utf-8" => {
-                if self.image {
-                    self.text.as_deref()
-                } else {
-                    Some(&self.bytes)
-                }
-            }
-            _ => None,
-        }
-    }
+struct PortalReads {
+    image_requested: std::sync::atomic::AtomicU64,
+    image_served: std::sync::atomic::AtomicU64,
+    text_served: std::sync::atomic::AtomicU64,
 }
 
 #[cfg(test)]
 #[test]
 fn repeated_sketch_offer_serves_png_and_text_without_confusing_the_bytes() {
-    let sketch = ClipboardPayload {
-        image: true,
-        bytes: vec![137, 80, 78, 71],
-        text: Some(b"- #1 words".to_vec()),
-        html: Some(feedback::sketch_html("- #1 words", &[137, 80, 78, 71]).into_bytes()),
-    };
+    let sketch = clipboard_owner::Payload::bundle(&[137, 80, 78, 71], "- #1 words");
     assert_eq!(
         sketch.bytes_for("image/png"),
         Some([137, 80, 78, 71].as_slice())
@@ -2750,12 +2727,7 @@ fn repeated_sketch_offer_serves_png_and_text_without_confusing_the_bytes() {
         sketch.bytes_for("text/html"),
         Some(feedback::sketch_html("- #1 words", &[137, 80, 78, 71]).as_bytes())
     );
-    let plain = ClipboardPayload {
-        image: false,
-        bytes: b"plain".to_vec(),
-        text: None,
-        html: None,
-    };
+    let plain = clipboard_owner::Payload::text("plain");
     assert_eq!(plain.bytes_for("image/png"), None);
     assert_eq!(plain.bytes_for("text/html"), None);
     assert_eq!(plain.bytes_for("text/plain"), Some(b"plain".as_slice()));
@@ -2777,47 +2749,13 @@ async fn restore_sketch_clipboard(
         },
         png.map_or(0, <[u8]>::len) + text.len(),
     );
-    let result = if let Some(output) = output {
-        *output
-            .current
-            .write()
-            .map_err(|_| "the clipboard lock failed")? = match png {
-            Some(png) => ClipboardPayload {
-                image: true,
-                bytes: png.to_vec(),
-                text: Some(text.as_bytes().to_vec()),
-                html: Some(feedback::sketch_html(text, png).into_bytes()),
-            },
-            None => ClipboardPayload {
-                image: false,
-                bytes: text.as_bytes().to_vec(),
-                text: None,
-                html: None,
-            },
-        };
-        let types: &[&str] = if png.is_some() {
-            &[
-                "image/png",
-                "text/html",
-                "text/plain;charset=utf-8",
-                "text/plain",
-            ]
-        } else {
-            &["text/plain;charset=utf-8", "text/plain"]
-        };
-        output
-            .clipboard
-            .set_selection(
-                &output.session,
-                SetSelectionOptions::default().set_mime_types(types),
-            )
-            .await
-            .map_err(|error| format!("could not preserve the sketch clipboard: {error}"))
-    } else {
-        clipboard_owner::replace(match png {
-            Some(png) => clipboard_owner::Payload::bundle(png, text),
-            None => clipboard_owner::Payload::text(text),
-        })
+    let payload = match png {
+        Some(png) => clipboard_owner::Payload::bundle(png, text),
+        None => clipboard_owner::Payload::text(text),
+    };
+    let result = match output {
+        Some(output) => output.offer(payload).await,
+        None => clipboard_owner::replace(payload),
     };
     trace.finish(result.is_ok());
     result
@@ -2828,37 +2766,56 @@ async fn restore_sketch_clipboard(
 /// lets T3 Code finish attaching the image first, since its editor reset at the end of
 /// that would wipe a text pasted meanwhile.
 async fn paste_result(
+    restore: &mut clipboard_restore::ClipboardRestore,
     output: Option<&WaylandOutput>,
     text: &str,
     png: Option<&[u8]>,
     target: Option<u32>,
     shortcut: PasteShortcut,
-) -> Result<Pasted, String> {
+) -> (Outcome, Result<(), String>) {
+    let transient = match restore.prepare() {
+        clipboard_restore::PrepareOutcome::Ready { has_snapshot } => has_snapshot,
+        clipboard_restore::PrepareOutcome::SelectionChanged => {
+            return (
+                Outcome::Failed(output::CLIPBOARD_TAKEN.into()),
+                Err(output::CLIPBOARD_TAKEN.into()),
+            );
+        }
+    };
     let mut earliest_text_post = None;
+    let mut paste_text = std::borrow::Cow::Borrowed(text);
+    let mut fallback_path = None;
     let drawing = match png {
         Some(png) => {
-            let (drawing, read_started, completed_at) = match output {
-                Some(output) => {
-                    let drawing = output.deliver_image(png, target).await;
-                    let read = drawing.is_ok();
-                    (drawing, read, None)
-                }
-                None => {
-                    let delivery = output::deliver_image(png, target);
-                    (
-                        delivery.result,
-                        delivery.read_started,
-                        delivery.completed_at,
-                    )
-                }
+            let output::ImageDelivery {
+                result: drawing,
+                posted,
+                read_started,
+                completed_at,
+            } = match output {
+                Some(output) => output.deliver_image(png, target).await,
+                None => output::deliver_image(png, target),
             };
-            // A newer copy took the clipboard: it wins, so the text doesn't replace it either.
-            // The pill keeps the result for Paste and Copy.
+            // A newer copy wins even when the target would accept a file path.
             if drawing
                 .as_ref()
                 .is_err_and(|error| error == output::CLIPBOARD_TAKEN)
             {
-                return Err(output::CLIPBOARD_TAKEN.into());
+                restore.keep();
+                return (
+                    Outcome::Failed(output::CLIPBOARD_TAKEN.into()),
+                    Err(output::CLIPBOARD_TAKEN.into()),
+                );
+            }
+            if let Some((path, attached)) = sketch_fallback::attach_if_unread(
+                posted,
+                read_started,
+                || output::target_app_id(target),
+                || sketch_fallback::save_png_for_terminal(png),
+                text,
+            ) {
+                paste_text = std::borrow::Cow::Owned(attached);
+                fallback_path = Some(path);
             }
             if let Some(done) = completed_at {
                 // Keep the drawing on the clipboard briefly after its pipe closes, then let
@@ -2874,11 +2831,55 @@ async fn paste_result(
         }
         None => Ok(()),
     };
-    let text = match output {
-        Some(output) => output.deliver(text, target, shortcut).await,
-        None => output::deliver(text, target, shortcut, earliest_text_post),
+    let mut mark = None;
+    let delivered = if transient {
+        let (mut payload, read) = clipboard_owner::Payload::tracked_transient_text(&paste_text);
+        mark = clipboard_restore::Mark::for_offer(&mut payload, output.is_some());
+        match output {
+            Some(output) => output.deliver(&paste_text, target, shortcut, payload).await,
+            None => output::deliver_tracked(
+                &paste_text,
+                target,
+                shortcut,
+                earliest_text_post,
+                (payload, read),
+            ),
+        }
+    } else {
+        match output {
+            Some(output) => {
+                output
+                    .deliver(
+                        &paste_text,
+                        target,
+                        shortcut,
+                        clipboard_owner::Payload::text(&paste_text),
+                    )
+                    .await
+            }
+            None => output::deliver(&paste_text, target, shortcut, earliest_text_post),
+        }
     };
-    combine(drawing, text)
+    if delivered
+        .as_ref()
+        .is_err_and(|error| error == output::CLIPBOARD_TAKEN)
+        && png.is_none()
+    {
+        restore.keep();
+        return (
+            Outcome::Failed(output::CLIPBOARD_TAKEN.into()),
+            Err(output::CLIPBOARD_TAKEN.into()),
+        );
+    }
+    let pasted = combine_with_fallback(drawing, delivered, fallback_path);
+    let reply = paste_reply(&pasted);
+    let scheduled = restore.finish(pasted == Ok(Pasted::All), mark);
+    let outcome = if scheduled {
+        Outcome::Pasted
+    } else {
+        settle_result(output, text, png, pasted).await
+    };
+    (outcome, reply)
 }
 
 /// Portal reads counted from just before a paste key. A clipboard manager such as CopyQ
@@ -2910,6 +2911,22 @@ fn paste_reply(pasted: &Result<Pasted, String>) -> Result<(), String> {
         Ok(Pasted::DrawingOnly(error)) => Err(format!("Drawing pasted; the text was not: {error}")),
         Err(error) => Err(error.clone()),
     }
+}
+
+fn combine_with_fallback(
+    mut drawing: Result<(), String>,
+    delivered: Result<(), String>,
+    fallback_path: Option<std::path::PathBuf>,
+) -> Result<Pasted, String> {
+    // The terminal receives the file path only as part of the text.
+    if let Some(path) = fallback_path {
+        if delivered.is_ok() {
+            drawing = Ok(());
+        } else {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    combine(drawing, delivered)
 }
 
 fn combine(drawing: Result<(), String>, text: Result<(), String>) -> Result<Pasted, String> {
@@ -2994,11 +3011,11 @@ impl WaylandOutput {
             save_restore_token(token)?;
         }
 
-        let current = Arc::new(RwLock::new(ClipboardPayload::default()));
-        let served = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let current = Arc::new(RwLock::new(clipboard_owner::Payload::default()));
+        let reads = Arc::new(PortalReads::default());
         let transfer_clipboard = clipboard.clone();
         let transfer_payload = current.clone();
-        let transfer_served = served.clone();
+        let transfer_reads = reads.clone();
         tokio::spawn(async move {
             let Ok(transfers) = transfer_clipboard
                 .receive_selection_transfer::<RemoteDesktop>()
@@ -3008,10 +3025,15 @@ impl WaylandOutput {
             };
             futures_util::pin_mut!(transfers);
             while let Some((session, mime_type, serial)) = transfers.next().await {
+                if mime_type == "image/png" {
+                    transfer_reads
+                        .image_requested
+                        .fetch_add(1, Ordering::Release);
+                }
                 let bytes = transfer_payload
                     .read()
                     .ok()
-                    .and_then(|payload| payload.bytes_for(&mime_type).map(<[u8]>::to_vec));
+                    .and_then(|payload| payload.shared_bytes(&mime_type).cloned());
                 let success = match bytes {
                     Some(bytes) => match transfer_clipboard.selection_write(&session, serial).await
                     {
@@ -3023,8 +3045,18 @@ impl WaylandOutput {
                     },
                     None => false,
                 };
+                // A late PNG completion or a clipboard manager checking a hint
+                // must never confirm the next text paste.
                 if success {
-                    transfer_served.fetch_add(1, std::sync::atomic::Ordering::Release);
+                    match mime_type.as_str() {
+                        "image/png" => {
+                            transfer_reads.image_served.fetch_add(1, Ordering::Release);
+                        }
+                        "text/plain" | "text/plain;charset=utf-8" => {
+                            transfer_reads.text_served.fetch_add(1, Ordering::Release);
+                        }
+                        _ => {}
+                    }
                 }
                 let _ = transfer_clipboard
                     .selection_write_done(&session, serial, success)
@@ -3037,40 +3069,61 @@ impl WaylandOutput {
             remote_desktop,
             session,
             current,
-            served,
+            reads,
         })
     }
 
-    /// Pastes the contact sheet with Ctrl+V and waits until the target has
-    /// read it, so the following text paste cannot replace it too early.
-    async fn deliver_image(&self, png: &[u8], target: Option<u32>) -> Result<(), String> {
-        let mut trace = output::DeliveryStep::new("image", "portal", png.len());
+    async fn offer(&self, payload: clipboard_owner::Payload) -> Result<(), String> {
+        let types: Vec<&str> = payload.0.iter().map(|(name, _)| name.as_ref()).collect();
         *self
             .current
             .write()
-            .map_err(|_| "the clipboard lock failed".to_string())? = ClipboardPayload {
-            image: true,
-            bytes: png.to_vec(),
-            text: None,
-            html: None,
-        };
+            .map_err(|_| "the clipboard lock failed")? = payload.clone();
         self.clipboard
             .set_selection(
                 &self.session,
-                SetSelectionOptions::default().set_mime_types(&["image/png"]),
+                SetSelectionOptions::default().set_mime_types(&types),
             )
             .await
-            .map_err(|error| format!("could not copy the contact sheet: {error}"))?;
+            .map_err(|error| format!("could not set the clipboard: {error}"))
+    }
+
+    async fn deliver_image(&self, png: &[u8], target: Option<u32>) -> output::ImageDelivery {
+        let mut requested = None;
+        let mut posted = false;
+        let result = self
+            .deliver_image_tracked(png, target, &mut requested, &mut posted)
+            .await;
+        output::ImageDelivery {
+            posted,
+            read_started: result.is_ok()
+                || requested.is_some_and(|mark| mark.read(&self.reads.image_requested)),
+            result,
+            completed_at: None,
+        }
+    }
+
+    async fn deliver_image_tracked(
+        &self,
+        png: &[u8],
+        target: Option<u32>,
+        requested: &mut Option<ReadMark>,
+        posted: &mut bool,
+    ) -> Result<(), String> {
+        let mut trace = output::DeliveryStep::new("image", "portal", png.len());
+        self.offer(clipboard_owner::Payload::image(png)).await?;
         trace.prepare_paste(target)?;
         let chord = trace.image_chord(target)?;
         trace.post()?;
-        let mark = ReadMark::now(&self.served);
+        let mark = ReadMark::now(&self.reads.image_served);
+        *requested = Some(ReadMark::now(&self.reads.image_requested));
         self.press(chord).await?;
+        *posted = true;
         let deadline = Instant::now() + output::IMAGE_READ_TIMEOUT;
-        while !mark.read(&self.served) && Instant::now() < deadline {
+        while !mark.read(&self.reads.image_served) && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        if !mark.read(&self.served) {
+        if !mark.read(&self.reads.image_served) {
             return trace.image_unread();
         }
         trace.finish(true);
@@ -3098,36 +3151,21 @@ impl WaylandOutput {
         text: &str,
         target: Option<u32>,
         shortcut: PasteShortcut,
+        payload: clipboard_owner::Payload,
     ) -> Result<(), String> {
         let mut trace = output::DeliveryStep::new("text", "portal", text.len());
-        *self
-            .current
-            .write()
-            .map_err(|_| "the clipboard text lock failed".to_string())? = ClipboardPayload {
-            image: false,
-            bytes: text.as_bytes().to_vec(),
-            text: None,
-            html: None,
-        };
-        let mime_types = ["text/plain;charset=utf-8", "text/plain"];
-        self.clipboard
-            .set_selection(
-                &self.session,
-                SetSelectionOptions::default().set_mime_types(&mime_types),
-            )
-            .await
-            .map_err(|error| format!("could not copy the transcript: {error}"))?;
+        self.offer(payload).await?;
         trace.prepare_paste(target)?;
         trace.post()?;
-        let mark = ReadMark::now(&self.served);
+        let mark = ReadMark::now(&self.reads.text_served);
         let result = self.press(shortcut).await;
         trace.finish(result.is_ok());
         result?;
         let deadline = Instant::now() + output::TEXT_READ_WAIT;
-        while !mark.read(&self.served) && Instant::now() < deadline {
+        while !mark.read(&self.reads.text_served) && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        trace.read_checked(true, mark.read(&self.served))
+        trace.read_checked(true, mark.read(&self.reads.text_served))
     }
 
     async fn send_keysym(&self, keysym: i32, state: KeyState) -> Result<(), String> {

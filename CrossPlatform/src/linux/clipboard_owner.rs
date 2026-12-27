@@ -1,5 +1,6 @@
 //! Regular clipboard ownership for the niri/wtype path; never sends keyboard input.
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     fs::File,
     io::{self, Write},
@@ -24,8 +25,9 @@ use wayland_protocols_wlr::data_control::v1::client::{
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 const DROP_TIMEOUT: Duration = Duration::from_millis(250);
 const MAX_WRITERS: usize = 4;
-#[derive(Clone)]
-pub(super) struct Payload(pub Vec<(&'static str, Arc<[u8]>)>, Option<ReadSignal>);
+type Format = (Cow<'static, str>, Arc<[u8]>);
+#[derive(Clone, Default)]
+pub(super) struct Payload(pub Vec<Format>, Option<ReadSignal>);
 #[derive(Clone)]
 struct ReadSignal {
     armed: Arc<AtomicBool>,
@@ -87,10 +89,10 @@ impl ImageRead {
 }
 /// Tells clipboard managers to skip an offer: CopyQ, Klipper and cliphist don't store, show
 /// or act on it. The same hint `wl-copy --sensitive` and KeePassXC set.
-const SECRET_HINT: &str = "x-kde-passwordManagerHint";
+pub(super) const SECRET_HINT: &str = "x-kde-passwordManagerHint";
 impl Payload {
     pub fn image(png: &[u8]) -> Self {
-        Self(vec![("image/png", Arc::from(png))], None)
+        Self(vec![("image/png".into(), Arc::from(png))], None)
     }
     pub fn tracked_image(png: &[u8]) -> (Self, ImageRead) {
         let (done, receiver) = mpsc::sync_channel(1);
@@ -101,7 +103,9 @@ impl Payload {
         };
         // The drawing's offer lasts only until its paste, so no clipboard manager needs it.
         let mut payload = Self::image(png);
-        payload.0.push((SECRET_HINT, Arc::from(&b"secret"[..])));
+        payload
+            .0
+            .push((SECRET_HINT.into(), Arc::from(&b"secret"[..])));
         payload.1 = Some(signal.clone());
         (
             payload,
@@ -129,12 +133,38 @@ impl Payload {
             },
         )
     }
+    pub fn tracked_transient_text(text: &str) -> (Self, ImageRead) {
+        let (mut payload, read) = Self::tracked_text(text);
+        payload
+            .0
+            .push((SECRET_HINT.into(), Arc::from(&b"secret"[..])));
+        (payload, read)
+    }
+    pub fn restored(formats: Vec<(String, Arc<[u8]>)>) -> Self {
+        Self(
+            formats
+                .into_iter()
+                .map(|(mime, bytes)| (mime.into(), bytes))
+                .collect(),
+            None,
+        )
+    }
+    #[cfg(test)]
+    pub fn bytes_for(&self, mime: &str) -> Option<&[u8]> {
+        self.shared_bytes(mime).map(AsRef::as_ref)
+    }
+    pub fn shared_bytes(&self, mime: &str) -> Option<&Arc<[u8]>> {
+        self.0
+            .iter()
+            .find(|(name, _)| name == mime)
+            .map(|(_, bytes)| bytes)
+    }
     pub fn text(text: &str) -> Self {
         let bytes = Arc::from(text.as_bytes());
         Self(
             vec![
-                ("text/plain;charset=utf-8", Arc::clone(&bytes)),
-                ("text/plain", bytes),
+                ("text/plain;charset=utf-8".into(), Arc::clone(&bytes)),
+                ("text/plain".into(), bytes),
             ],
             None,
         )
@@ -142,7 +172,7 @@ impl Payload {
     pub fn bundle(png: &[u8], text: &str) -> Self {
         let mut data = Self::image(png).0;
         data.push((
-            "text/html",
+            "text/html".into(),
             Arc::from(super::feedback::sketch_html(text, png).into_bytes()),
         ));
         data.extend(Self::text(text).0);
@@ -197,6 +227,8 @@ struct Owner {
     /// Whether this owner's offer is still the selection. Each owner has its own, so a
     /// stalled old thread can't clear the live one's.
     owned: Arc<AtomicBool>,
+    // The exact allocation distinguishes a later explicit Copy of identical text.
+    text: Option<Arc<[u8]>>,
     worker: Option<thread::JoinHandle<()>>,
 }
 impl Drop for Owner {
@@ -253,26 +285,51 @@ pub(super) fn start(payload: Payload) -> Result<(), String> {
             }
         })
         .map_err(|e| format!("Could not start clipboard owner: {e}"))?;
-    let next = Owner {
+    let mut next = Owner {
         requests: tx,
         stop,
         owned,
+        text: None,
         worker: Some(worker),
     };
-    let result = request(&next, payload);
+    let result = request(&mut next, payload);
     if result.is_ok() {
         *owner = Some(next);
     }
     result
 }
 pub(super) fn replace(payload: Payload) -> Result<(), String> {
-    let owner = OWNER.lock().map_err(|e| e.to_string())?;
+    let mut owner = OWNER.lock().map_err(|e| e.to_string())?;
     request(
-        owner.as_ref().ok_or("Sketch clipboard ownership ended")?,
+        owner.as_mut().ok_or("Sketch clipboard ownership ended")?,
         payload,
     )
 }
-fn request(owner: &Owner, payload: Payload) -> Result<(), String> {
+
+impl Owner {
+    fn holds(&self, mark: &Arc<[u8]>) -> bool {
+        self.owned.load(Ordering::Acquire)
+            && self
+                .text
+                .as_ref()
+                .is_some_and(|text| Arc::ptr_eq(text, mark))
+    }
+}
+pub(super) fn holds(mark: &Arc<[u8]>) -> bool {
+    OWNER
+        .lock()
+        .is_ok_and(|owner| owner.as_ref().is_some_and(|owner| owner.holds(mark)))
+}
+/// Recheck the offer under the same lock as replacement. Never restart a lost owner.
+pub(super) fn restore_if_held(mark: &Arc<[u8]>, payload: Payload) -> Result<(), String> {
+    let mut owner = OWNER.lock().map_err(|e| e.to_string())?;
+    if let Some(owner) = owner.as_mut().filter(|owner| owner.holds(mark)) {
+        request(owner, payload)?;
+    }
+    Ok(())
+}
+fn request(owner: &mut Owner, payload: Payload) -> Result<(), String> {
+    let text = payload.shared_bytes("text/plain").cloned();
     let (tx, rx) = mpsc::sync_channel(1);
     owner
         .requests
@@ -283,7 +340,12 @@ fn request(owner: &Owner, payload: Payload) -> Result<(), String> {
         })
         .map_err(|_| "Sketch clipboard was replaced")?;
     match rx.recv_timeout(REQUEST_TIMEOUT + Duration::from_millis(100)) {
-        Ok(result) => result,
+        Ok(result) => {
+            if result.is_ok() {
+                owner.text = text;
+            }
+            result
+        }
         Err(_) => {
             owner.stop.store(true, Ordering::Release);
             Err("Sketch clipboard owner timed out".into())
@@ -638,8 +700,7 @@ impl Dispatch<source::ZwlrDataControlSourceV1, Arc<SourceData>> for State {
                 if mime_type == data.marker {
                     return;
                 } // Empty provenance format, not user content.
-                if let Some((_, bytes)) = data.payload.0.iter().find(|(mime, _)| *mime == mime_type)
-                {
+                if let Some(bytes) = data.payload.shared_bytes(&mime_type) {
                     eprintln!(
                         "clipboard_owner event=read mime={} bytes={}",
                         mime_type,
@@ -817,7 +878,7 @@ fn serve(
             });
             let source = manager.create_data_source(&qh, data.clone());
             for (mime, _) in &data.payload.0 {
-                source.offer((*mime).into());
+                source.offer(mime.to_string());
             }
             source.offer(data.marker.clone());
             // No allocation or blocking work between the last event drain and claim.
@@ -918,7 +979,7 @@ mod tests {
         }
     }
     #[test]
-    fn only_the_drawing_offer_asks_clipboard_managers_to_skip_it() {
+    fn transient_offers_ask_clipboard_managers_to_skip_them() {
         let (drawing, _) = Payload::tracked_image(&[1, 2, 3]);
         let hint = |payload: &Payload| {
             payload
@@ -928,6 +989,10 @@ mod tests {
                 .map(|(_, bytes)| bytes.to_vec())
         };
         assert_eq!(hint(&drawing), Some(b"secret".to_vec()));
+        assert_eq!(
+            hint(&Payload::tracked_transient_text("hello").0),
+            Some(b"secret".to_vec())
+        );
         // Text and the kept drawing with its text stay in clipboard history, as before.
         assert_eq!(hint(&Payload::tracked_text("hello").0), None);
         assert_eq!(hint(&Payload::bundle(&[1], "hello")), None);
@@ -1138,6 +1203,26 @@ mod tests {
         assert!(start.elapsed() < Duration::from_millis(100));
     }
     #[test]
+    fn restore_only_replaces_the_original_live_offer_even_if_copy_repeats_the_text() {
+        let (requests, _rx) = mpsc::channel();
+        let (payload, _) = Payload::tracked_transient_text(TEXT);
+        let mark = payload.shared_bytes("text/plain").unwrap();
+        let mut owner = Owner {
+            requests,
+            stop: Arc::new(AtomicBool::new(false)),
+            owned: Arc::new(AtomicBool::new(true)),
+            text: payload.clone().shared_bytes("text/plain").cloned(),
+            worker: None,
+        };
+        assert!(owner.holds(mark));
+        owner.owned.store(false, Ordering::Release);
+        assert!(!owner.holds(mark));
+        owner.owned.store(true, Ordering::Release);
+        owner.text = Payload::text(TEXT).shared_bytes("text/plain").cloned();
+        assert!(!owner.holds(mark));
+    }
+
+    #[test]
     fn owner_drop_never_joins_a_stuck_worker_forever() {
         let (tx, _rx) = mpsc::channel();
         let worker = thread::spawn(|| thread::sleep(Duration::from_secs(1)));
@@ -1145,6 +1230,7 @@ mod tests {
             requests: tx,
             stop: Arc::new(AtomicBool::new(false)),
             owned: Arc::new(AtomicBool::new(true)),
+            text: None,
             worker: Some(worker),
         };
         let start = Instant::now();

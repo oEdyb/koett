@@ -1,6 +1,7 @@
 pub mod automation;
 mod capture;
 mod clipboard;
+pub mod clipboard_restore;
 mod contact_sheet;
 mod desktop;
 mod draw_input;
@@ -30,6 +31,7 @@ mod setup;
 #[path = "linux/sounds.rs"]
 mod sounds;
 
+use clipboard::Recovery;
 use setup::Setup;
 use std::cell::{Cell, RefCell};
 use std::mem::size_of;
@@ -129,6 +131,25 @@ struct PasteTarget {
     pid: u32,
 }
 
+#[derive(Clone, Copy)]
+struct PasteTiming {
+    before: Duration,
+    settle: Duration,
+    restore: Duration,
+}
+
+impl PasteTarget {
+    fn timing(self) -> PasteTiming {
+        let key = paste_chord::process_key(self.pid);
+        let exe = key.as_deref().and_then(|key| key.strip_prefix("windows:"));
+        PasteTiming {
+            before: paste_timing::pre_paste_delay(exe),
+            settle: paste_timing::drawing_settle(exe),
+            restore: paste_timing::restore_delay(exe),
+        }
+    }
+}
+
 struct WindowsApp {
     hwnd: HWND,
     engine: Option<EngineHandle>,
@@ -169,7 +190,9 @@ struct WindowsApp {
     pending_result: Option<EngineUpdate>,
     staged: Option<StagedPaste>,
     last_bundle: Option<Rc<clipboard::Bundle>>,
-    clipboard_restore: Option<ClipboardRestore>,
+    drawing_completion: Option<DrawingCompletion>,
+    text_completion: Option<TextCompletion>,
+    restore: clipboard_restore::Restorer,
     draw_pointer: POINT,
     capture_lab: Option<PendingCapture>,
     capture_pending: bool,
@@ -205,6 +228,7 @@ impl RecoveryTarget {
 }
 
 struct StagedPaste {
+    timing: PasteTiming,
     offer: clipboard::Offer,
     target: PasteTarget,
     started: Instant,
@@ -214,7 +238,15 @@ struct StagedPaste {
     saved: Option<bool>,
 }
 
-struct ClipboardRestore {
+struct TextCompletion {
+    offer: clipboard::Offer,
+    target_pid: u32,
+    posted_at: Instant,
+    restore_delay: Duration,
+}
+
+struct DrawingCompletion {
+    restore_delay: Duration,
     bundle: Rc<clipboard::Bundle>,
     offer: clipboard::Offer,
     target_pid: u32,
@@ -327,7 +359,9 @@ pub fn run() -> Result<(), String> {
         delivering: None,
         staged: None,
         last_bundle: None,
-        clipboard_restore: None,
+        drawing_completion: None,
+        text_completion: None,
+        restore: Default::default(),
         draw_pointer: POINT::default(),
         capture_lab: None,
         capture_pending: false,
@@ -338,6 +372,8 @@ pub fn run() -> Result<(), String> {
     let result = unsafe { run_message_loop(&app, shortcut, startup_warning.as_deref()) };
     APP.store(ptr::null_mut(), Ordering::Release);
     let mut app = app.borrow_mut();
+    app.text_completion = None;
+    app.restore.cancel();
     if let Some(engine) = app.engine.take() {
         engine.stop();
     }
@@ -605,12 +641,22 @@ unsafe extern "system" fn window_proc(
         clipboard::render(wparam.0 as u32);
         return Default::default();
     }
-    if message == windows::Win32::UI::WindowsAndMessaging::WM_RENDERALLFORMATS {
-        clipboard::render_all(hwnd);
-        return Default::default();
-    }
-    if message == windows::Win32::UI::WindowsAndMessaging::WM_DESTROYCLIPBOARD {
+    if matches!(
+        message,
+        windows::Win32::UI::WindowsAndMessaging::WM_RENDERALLFORMATS
+            | windows::Win32::UI::WindowsAndMessaging::WM_DESTROYCLIPBOARD
+    ) {
+        if let Some(cell) = unsafe { APP.load(Ordering::Acquire).as_ref() }
+            && let Ok(mut app) = cell.try_borrow_mut()
+        {
+            app.text_completion = None;
+            app.restore.cancel();
+        }
+        if message == windows::Win32::UI::WindowsAndMessaging::WM_RENDERALLFORMATS {
+            clipboard::render_all(hwnd);
+        }
         clipboard::forget_delayed();
+        return Default::default();
     }
     let app_cell = APP.load(Ordering::Acquire);
     if !app_cell.is_null() {
@@ -1829,14 +1875,88 @@ impl WindowsApp {
     fn refresh_paste_preferences(&mut self) {
         if let Ok(settings) = Settings::load() {
             self.settings.paste_shortcut = settings.paste_shortcut;
+            self.settings.restore_clipboard_after_paste = settings.restore_clipboard_after_paste;
+            if !settings.restore_clipboard_after_paste {
+                self.restore.cancel();
+            }
             self.settings.image_paste_shortcuts = settings.image_paste_shortcuts;
         }
     }
+    fn paste_text(
+        &mut self,
+        text: &str,
+        target: Option<PasteTarget>,
+    ) -> (Option<clipboard::Offer>, Result<(), String>) {
+        self.cancel_text_completion();
+        let restore = self
+            .settings
+            .restore_clipboard_after_paste
+            .then_some(&mut self.restore);
+        let offer = match clipboard::text_offer(self.hwnd, text, restore) {
+            Ok(offer) => offer,
+            Err(error) => {
+                self.restore.cancel();
+                return (None, Err(error));
+            }
+        };
+        let result = target
+            .ok_or_else(|| "No external paste target. Transcript saved.".to_string())
+            .and_then(|target| {
+                let timing = target.timing();
+                let posted_at =
+                    paste_offered(target, offer, self.settings.paste_shortcut, timing.before)?;
+                self.text_completion = Some(TextCompletion {
+                    offer,
+                    target_pid: target.pid,
+                    posted_at,
+                    restore_delay: timing.restore,
+                });
+                Ok(())
+            });
+        if result.is_err() {
+            self.restore.cancel();
+            if offer.latest().unchanged() {
+                clipboard::render_all(self.hwnd);
+            }
+        }
+        (Some(offer.latest()), result)
+    }
+
+    fn cancel_text_completion(&mut self) {
+        if let Some(text) = self.text_completion.take() {
+            self.restore.cancel_if_current(text.offer);
+        }
+    }
+
+    fn poll_text_completion(&mut self) {
+        use clipboard_restore::TextDecision;
+        let Some(text) = self.text_completion.as_ref() else {
+            return;
+        };
+        let (offer, read, _) = clipboard::rendered(text.offer, text.target_pid);
+        let now = Instant::now();
+        match clipboard_restore::text_decision(text.posted_at, read, now, offer.unchanged()) {
+            TextDecision::Wait => return,
+            TextDecision::Schedule => {
+                self.restore.schedule(offer, now + text.restore_delay);
+            }
+            TextDecision::KeepTranscript => {
+                self.restore.cancel_if_current(offer);
+                clipboard::render_all(self.hwnd);
+            }
+            TextDecision::ChangedExternally => self.restore.cancel_if_current(offer),
+        }
+        self.text_completion = None;
+        self.pill_state.repeat_paste = self.can_repeat_paste()
+            && matches!(self.pill_state.phase, pill_state::Phase::NotPasted { .. });
+    }
+
     fn can_repeat_paste(&self) -> bool {
         !self.last_transcript.is_empty()
             && !matches!(self.last_target, RecoveryTarget::CopyOnly)
             && self.staged.is_none()
-            && self.clipboard_restore.as_ref().is_none_or(|r| !r.posted)
+            && self.text_completion.is_none()
+            && self.drawing_completion.as_ref().is_none_or(|r| !r.posted)
             && self.pending_result.is_none()
             && !self.capture_pending
             && matches!(self.status, AppStatus::Ready | AppStatus::Error(_))
@@ -1847,25 +1967,35 @@ impl WindowsApp {
         &mut self,
         bundle: &Rc<clipboard::Bundle>,
         target: PasteTarget,
-    ) -> Result<clipboard::Offer, DrawingPasteError> {
+    ) -> Result<(clipboard::Offer, PasteTiming), DrawingPasteError> {
         if foreground_paste_target() != Some(target) {
             return Err(DrawingPasteError {
                 message: "Focus changed; drawing was not pasted".into(),
                 offer: None,
             });
         }
-        let offer = bundle
-            .image_first(self.hwnd)
-            .map_err(|message| DrawingPasteError {
+        self.cancel_text_completion();
+        let timing = target.timing();
+        let restore = self
+            .settings
+            .restore_clipboard_after_paste
+            .then_some(&mut self.restore);
+        let offer = bundle.image_first(self.hwnd, restore).map_err(|message| {
+            self.restore.cancel();
+            DrawingPasteError {
                 message,
                 offer: None,
-            })?;
+            }
+        })?;
         if let Err(error) = paste_offered(
             target,
             offer,
             paste_chord::image(&self.settings, target.pid),
+            timing.before,
         ) {
-            self.clipboard_restore = Some(ClipboardRestore {
+            self.restore.cancel();
+            self.drawing_completion = Some(DrawingCompletion {
+                restore_delay: timing.restore,
                 bundle: Rc::clone(bundle),
                 offer,
                 target_pid: target.pid,
@@ -1878,7 +2008,7 @@ impl WindowsApp {
                 offer: Some(offer),
             });
         }
-        Ok(offer)
+        Ok((offer, timing))
     }
     fn repeat_paste(&mut self) {
         self.pill_media = false;
@@ -1895,10 +2025,11 @@ impl WindowsApp {
                 return Err("Focus changed; not pasted".into());
             }
             if let Some(bundle) = self.last_bundle.clone() {
-                let offer = self
+                let (offer, timing) = self
                     .post_drawing(&bundle, target)
                     .map_err(|error| error.message)?;
                 self.staged = Some(StagedPaste {
+                    timing,
                     offer,
                     target,
                     started: Instant::now(),
@@ -1908,8 +2039,8 @@ impl WindowsApp {
                     saved: Some(saved),
                 });
             } else {
-                let offer = clipboard::text_offer(self.hwnd, &self.last_transcript)?;
-                paste_offered(target, offer, self.settings.paste_shortcut)?;
+                self.paste_text(&self.last_transcript.clone(), Some(target))
+                    .1?;
                 self.pill_state.set(
                     pill_state::Phase::Done(self.last_transcript.clone()),
                     self.clock.elapsed().as_millis() as u64,
@@ -1984,23 +2115,27 @@ impl WindowsApp {
         }
     }
 
-    fn copy_last(&self) -> Result<(), String> {
+    fn copy_last(&mut self) -> Result<(), String> {
+        self.text_completion = None;
+        self.restore.cancel();
         if let Some(bundle) = &self.last_bundle {
             bundle.copy(self.hwnd).map(|_| ())
         } else {
             copy_text(self.hwnd, &self.last_transcript)
         }
     }
-    fn poll_clipboard_restore(&mut self) {
-        let Some(restore) = self.clipboard_restore.as_ref() else {
+    fn poll_drawing_completion(&mut self) {
+        let Some(restore) = self.drawing_completion.as_ref() else {
             return;
         };
         let (offer, read, _) = clipboard::rendered(restore.offer, restore.target_pid);
+        let read = clipboard_restore::confirmed_text_read(restore.started, read);
         if !offer.unchanged() {
+            self.restore.cancel_if_current(offer);
             let restore = self
-                .clipboard_restore
+                .drawing_completion
                 .take()
-                .expect("clipboard restoration exists");
+                .expect("drawing completion exists");
             if restore.posted && read.is_none() {
                 self.mark_partial(&restore.bundle, false, restore.image_confirmed, false);
             }
@@ -2010,12 +2145,23 @@ impl WindowsApp {
             return;
         }
         let restore = self
-            .clipboard_restore
+            .drawing_completion
             .take()
-            .expect("clipboard restoration exists");
-        // The drawing stays on the clipboard with its text: a read only shows an app asked
-        // for the image, not that it kept it.
-        let copied = clipboard::ensure_bundle(self.hwnd, &restore.bundle, Some(offer));
+            .expect("drawing completion exists");
+        // Only a confirmed pair may give way to the previous clipboard. Otherwise
+        // leave a single complete bundle for manual recovery.
+        if restore.posted
+            && read.is_some()
+            && restore.image_confirmed
+            && self
+                .restore
+                .schedule(offer, restore.started + restore.restore_delay)
+        {
+            self.pill_state.repeat_paste = self.last_bundle.is_some() && self.can_repeat_paste();
+            return;
+        }
+        self.restore.cancel_if_current(offer);
+        let copied = clipboard::ensure_bundle(self.hwnd, &restore.bundle, Recovery::Offer(offer));
         if restore.posted && (read.is_none() || !restore.image_confirmed) {
             self.mark_partial(
                 &restore.bundle,
@@ -2095,7 +2241,9 @@ impl WindowsApp {
         }
     }
     fn poll_staged(&mut self) {
-        self.poll_clipboard_restore();
+        self.poll_text_completion();
+        self.poll_drawing_completion();
+        self.restore.poll(Instant::now());
         let Some(staged) = self.staged.as_ref() else {
             return;
         };
@@ -2105,6 +2253,7 @@ impl WindowsApp {
             read_at,
             clipboard::first_read(staged.offer),
             Instant::now(),
+            staged.timing.settle,
         );
         if stage == paste_timing::DrawingStage::Waiting {
             return;
@@ -2120,17 +2269,23 @@ impl WindowsApp {
                 .and_then(|bundle| bundle.text_after(offer))
                 .and_then(|offer| {
                     recovery_offer = offer;
-                    let result = paste_offered(staged.target, offer, self.settings.paste_shortcut);
-                    self.clipboard_restore =
-                        self.last_bundle.as_ref().map(|bundle| ClipboardRestore {
+                    let result = paste_offered(
+                        staged.target,
+                        offer,
+                        self.settings.paste_shortcut,
+                        staged.timing.before,
+                    );
+                    self.drawing_completion =
+                        self.last_bundle.as_ref().map(|bundle| DrawingCompletion {
+                            restore_delay: staged.timing.restore,
                             bundle: Rc::clone(bundle),
                             offer,
                             target_pid: staged.target.pid,
-                            started: Instant::now(),
+                            started: result.as_ref().copied().unwrap_or_else(|_| Instant::now()),
                             posted: result.is_ok(),
                             image_confirmed: read_at.is_some(),
                         });
-                    result
+                    result.map(|_| ())
                 })
         };
         if let Err(error) = result {
@@ -2148,7 +2303,7 @@ impl WindowsApp {
                 &staged.text,
                 staged.raw.as_deref(),
                 None,
-                Some(recovery_offer),
+                Recovery::Offer(recovery_offer),
             );
         }
     }
@@ -2160,7 +2315,7 @@ impl WindowsApp {
         error: String,
     ) {
         let (saved, copied) = if let Some(saved) = staged.saved {
-            let copied = self.ensure_on_clipboard(&staged.text, Some(offer));
+            let copied = self.ensure_on_clipboard(&staged.text, Recovery::Offer(offer));
             eprintln!("Koett: {error}");
             (saved, copied)
         } else {
@@ -2169,7 +2324,7 @@ impl WindowsApp {
                 &staged.text,
                 staged.raw.as_deref(),
                 Some(error),
-                Some(offer),
+                Recovery::Offer(offer),
             )
         };
         self.last_target = RecoveryTarget::CopyOnly;
@@ -2198,6 +2353,7 @@ impl WindowsApp {
         words: &[crate::annotation::TimedWord],
     ) {
         self.refresh_paste_preferences();
+        let fallback = Recovery::before_paste();
         let frames = self
             .drawing
             .as_mut()
@@ -2246,11 +2402,12 @@ impl WindowsApp {
                         })
                         .and_then(|target| {
                             self.post_drawing(&bundle, target)
-                                .map(|offer| (offer, target))
+                                .map(|(offer, timing)| (offer, timing, target))
                         });
                     match result {
-                        Ok((offer, target)) => {
+                        Ok((offer, timing, target)) => {
                             self.staged = Some(StagedPaste {
+                                timing,
                                 offer,
                                 target,
                                 started: Instant::now(),
@@ -2266,14 +2423,14 @@ impl WindowsApp {
                                 &summary,
                                 raw,
                                 Some(error.message),
-                                error.offer,
+                                error.offer.map_or(fallback, Recovery::Offer),
                             );
                         }
                     }
                 }
                 Err(error) => {
                     self.last_bundle = None;
-                    self.record_delivery(model, text, raw, Some(error), None);
+                    self.record_delivery(model, text, raw, Some(error), fallback);
                 }
             }
             return;
@@ -2294,25 +2451,25 @@ impl WindowsApp {
             return;
         }
         self.last_bundle = None;
-        let delivery_error = clipboard::text_offer(self.hwnd, text)
-            .and_then(|offer| {
-                let target = self
-                    .paste_target
-                    .ok_or_else(|| "No external paste target. Transcript saved.".to_string())?;
-                paste_offered(target, offer, self.settings.paste_shortcut)
-            })
-            .err();
-        self.record_delivery(model, text, raw, delivery_error, None);
+        let (offer, result) = self.paste_text(text, self.paste_target);
+        self.record_delivery(
+            model,
+            text,
+            raw,
+            result.err(),
+            offer.map_or(fallback, Recovery::Offer),
+        );
     }
     /// A result that didn't paste, put on the clipboard and read back: the drawing's
     /// image and text when there is one, otherwise the text.
-    fn ensure_on_clipboard(&mut self, text: &str, expected: Option<clipboard::Offer>) -> bool {
+    fn ensure_on_clipboard(&mut self, text: &str, expected: Recovery) -> bool {
         match self.last_bundle.clone() {
             Some(bundle) => {
-                self.clipboard_restore = None;
+                self.restore.cancel();
+                self.drawing_completion = None;
                 clipboard::ensure_bundle(self.hwnd, &bundle, expected)
             }
-            None => clipboard::ensure_text(self.hwnd, text),
+            None => clipboard::ensure_text(self.hwnd, text, expected),
         }
     }
     fn record_delivery(
@@ -2321,13 +2478,14 @@ impl WindowsApp {
         text: &str,
         raw: Option<&str>,
         delivery_error: Option<String>,
-        expected_clipboard: Option<clipboard::Offer>,
+        expected_clipboard: Recovery,
     ) -> (bool, bool) {
         self.status = AppStatus::Ready;
         let _ = unsafe { UnregisterHotKey(Some(self.hwnd), 3) };
         self.last_transcript = text.to_string();
         self.last_target = self.paste_target.into();
         let failed = delivery_error.is_some();
+        let recover = clipboard_restore::should_recover(delivery_error.as_deref());
         let storage = history::append_transcript_with_raw_resilient(model, text, raw);
         let saved = storage.is_ok();
         if let Ok(outcome) = &storage
@@ -2358,7 +2516,7 @@ impl WindowsApp {
             };
             eprintln!("Koett: {error}");
         }
-        let copied = failed && self.ensure_on_clipboard(text, expected_clipboard);
+        let copied = recover && self.ensure_on_clipboard(text, expected_clipboard);
         let phase =
             pill_state::delivery_result(text.to_string(), !failed, copied, saved, history_failed);
         self.pill_state
@@ -3043,8 +3201,10 @@ fn paste_offered(
     expected: PasteTarget,
     offer: clipboard::Offer,
     shortcut: crate::settings::PasteShortcut,
-) -> Result<(), String> {
+    delay: Duration,
+) -> Result<Instant, String> {
     paste_security::check(expected.pid)?;
+    clipboard::wait_for_sync(delay);
     let modifiers_are_down = || {
         [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN]
             .into_iter()
@@ -3070,12 +3230,14 @@ fn paste_offered(
         inputs.push(keyboard(VK_SHIFT, KEYEVENTF_KEYUP));
     }
     inputs.push(keyboard(VK_CONTROL, KEYEVENTF_KEYUP));
+    let mut posted_at = None;
     paste_guard::paste_when_ready(
         expected,
         modifiers_are_down,
         || offer.verify(),
         foreground_paste_target,
         || {
+            posted_at = Some(Instant::now());
             let inserted = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
             if inserted == inputs.len() as u32 {
                 Ok(())
@@ -3086,7 +3248,8 @@ fn paste_offered(
                 )
             }
         },
-    )
+    )?;
+    posted_at.ok_or_else(|| "Paste was not posted".to_string())
 }
 
 fn wide(value: &str) -> Vec<u16> {
@@ -3158,7 +3321,9 @@ mod tests {
             delivering: None,
             staged: None,
             last_bundle: None,
-            clipboard_restore: None,
+            drawing_completion: None,
+            text_completion: None,
+            restore: Default::default(),
             draw_pointer: POINT::default(),
             capture_lab: None,
             capture_pending: false,
@@ -3252,7 +3417,8 @@ mod tests {
         app.pill_state
             .set(pill_state::Phase::Done("text once".into()), 0);
         assert!(app.can_repeat_paste());
-        app.clipboard_restore = Some(ClipboardRestore {
+        app.drawing_completion = Some(DrawingCompletion {
+            restore_delay: Duration::from_millis(500),
             bundle,
             offer,
             target_pid: std::process::id(),
@@ -3261,7 +3427,8 @@ mod tests {
             image_confirmed: true,
         });
         assert!(
-            app.clipboard_restore.as_ref().unwrap().started.elapsed() < Duration::from_millis(1500)
+            app.drawing_completion.as_ref().unwrap().started.elapsed()
+                < Duration::from_millis(1500)
         );
         assert!(!app.can_repeat_paste());
         app.repeat_paste();
@@ -3281,8 +3448,8 @@ mod tests {
             failed.offer.is_none(),
             "a previous restoration is not this attempt's offer"
         );
-        assert!(app.clipboard_restore.as_ref().unwrap().offer.unchanged());
-        app.clipboard_restore.as_mut().unwrap().posted = false;
+        assert!(app.drawing_completion.as_ref().unwrap().offer.unchanged());
+        app.drawing_completion.as_mut().unwrap().posted = false;
         assert!(app.can_repeat_paste());
         unsafe {
             let _ = DestroyWindow(owner);

@@ -1,3 +1,4 @@
+use super::clipboard_restore::{CLIPBOARD_CHANGED, MAX_BYTES, Restorer};
 use super::pixels::Pixels;
 use base64::Engine;
 use std::cell::RefCell;
@@ -22,8 +23,6 @@ use windows::Win32::{
 };
 use windows::core::w;
 
-const MAX_BYTES: usize = 32 * 1024 * 1024;
-
 pub(super) struct Bundle {
     text: String,
     png: Vec<u8>,
@@ -33,14 +32,18 @@ pub(super) struct Bundle {
 
 impl Bundle {
     /// The drawing alone, offered lazily so Koett sees when the target reads it.
-    pub fn image_first(&self, owner: HWND) -> Result<Offer, String> {
+    pub fn image_first(
+        &self,
+        owner: HWND,
+        restore: Option<&mut Restorer>,
+    ) -> Result<Offer, String> {
         deferred(
             owner,
             vec![
                 (image_formats()?.0, self.png.clone()),
                 (CF_DIBV5.0.into(), self.dib.clone()),
             ],
-            Condition::Any,
+            Condition::paste(restore),
             true,
         )
     }
@@ -50,7 +53,7 @@ impl Bundle {
             offer.owner,
             vec![(CF_UNICODETEXT.0.into(), utf16(&self.text)?)],
             Condition::Offer(offer),
-            false,
+            offer.generation.is_some(),
         )
     }
     pub fn new(image: &Pixels, text: String) -> Result<Self, String> {
@@ -78,7 +81,7 @@ impl Bundle {
     pub fn restore(&self, offer: Offer) -> Result<Offer, String> {
         self.publish(offer.owner, Condition::Offer(offer))
     }
-    fn publish(&self, owner: HWND, condition: Condition) -> Result<Offer, String> {
+    fn publish(&self, owner: HWND, condition: Condition<'_>) -> Result<Offer, String> {
         let formats = image_formats()?;
         publish(
             owner,
@@ -90,6 +93,30 @@ impl Bundle {
             ],
             condition,
         )
+    }
+}
+
+/// Remote clients may request a delayed image or text while syncing. Dispatch
+/// sent messages (WM_RENDERFORMAT) during the gap without consuming queued input.
+pub(super) fn wait_for_sync(delay: Duration) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_QS_SENDMESSAGE, PeekMessageW,
+        QS_SENDMESSAGE,
+    };
+    if delay.is_zero() {
+        return;
+    }
+    let deadline = Instant::now() + delay;
+    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+        unsafe {
+            let _ = MsgWaitForMultipleObjectsEx(
+                None,
+                left.as_millis() as u32 + 1,
+                QS_SENDMESSAGE,
+                MWMO_INPUTAVAILABLE,
+            );
+            let _ = PeekMessageW(&mut MSG::default(), None, 0, 0, PM_QS_SENDMESSAGE);
+        }
     }
 }
 
@@ -167,21 +194,34 @@ pub(super) fn forget_delayed() {
 
 #[derive(Clone, Copy)]
 pub(super) struct Offer {
-    owner: HWND,
-    sequence: u32,
+    pub(super) owner: HWND,
+    pub(super) sequence: u32,
+    pub(super) generation: Option<u64>,
     marker: [u8; 16],
 }
 
 impl Offer {
+    // A remote client can trigger WM_RENDERFORMAT before SendInput. Only follow
+    // a sequence change recorded for this exact offer by our render handler.
+    pub(super) fn latest(self) -> Self {
+        DELAYED.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .filter(|state| state.offer.marker == self.marker)
+                .map_or(self, |state| state.offer)
+        })
+    }
+
     pub fn verify(self) -> Result<(), String> {
         unsafe { OpenClipboard(Some(self.owner)) }.map_err(|e| e.to_string())?;
         let open = Open;
-        let current = self.current();
+        let offer = self.latest();
+        let current = offer.current();
         drop(open);
-        if current && unsafe { GetClipboardSequenceNumber() } == self.sequence {
+        if current && unsafe { GetClipboardSequenceNumber() } == offer.sequence {
             Ok(())
         } else {
-            Err("Clipboard changed; the newer copy was preserved".into())
+            Err(CLIPBOARD_CHANGED.into())
         }
     }
     pub fn replace_with_text(self, text: &str) -> Result<Offer, String> {
@@ -197,7 +237,7 @@ impl Offer {
                 && GetClipboardSequenceNumber() == self.sequence
         }
     }
-    fn current(self) -> bool {
+    pub(super) fn current(self) -> bool {
         unsafe {
             GetClipboardOwner().ok() == Some(self.owner)
                 && GetClipboardSequenceNumber() == self.sequence
@@ -230,6 +270,10 @@ pub(super) fn text(owner: HWND) -> Option<String> {
     unsafe { OpenClipboard(Some(owner)) }.ok()?;
     let _open = Open;
     unsafe {
+        // Recovery must never synchronously render a different app's delayed text.
+        if GetClipboardOwner().ok() != Some(owner) {
+            return None;
+        }
         let handle = HGLOBAL(GetClipboardData(CF_UNICODETEXT.0.into()).ok()?.0);
         let size = GlobalSize(handle);
         let p = GlobalLock(handle).cast::<u16>();
@@ -247,28 +291,53 @@ pub(super) fn text(owner: HWND) -> Option<String> {
     }
 }
 
+// A failed paste may have produced no offer. Even then, recovery must never
+// overwrite a copy made during capture, a busy clipboard or a history write.
+pub(super) enum Recovery {
+    Offer(Offer),
+    Sequence(u32),
+}
+
+impl Recovery {
+    pub(super) fn before_paste() -> Self {
+        Self::Sequence(unsafe { GetClipboardSequenceNumber() })
+    }
+}
+
 /// Puts a drawing result's image and text on the clipboard and checks it: Koett must
 /// still own the offer it just made, and its text must read back. A text-only copy
 /// would replace the image, so this never falls back to one.
-pub(super) fn ensure_bundle(owner: HWND, bundle: &Bundle, expected: Option<Offer>) -> bool {
+pub(super) fn ensure_bundle(owner: HWND, bundle: &Bundle, expected: Recovery) -> bool {
     let normalize = |text: &str| text.replace("\r\n", "\n");
-    expected
-        .map_or_else(|| bundle.copy(owner), |offer| bundle.restore(offer))
-        .and_then(Offer::verify)
-        .is_ok()
+    match expected {
+        Recovery::Offer(offer) => bundle.restore(offer),
+        Recovery::Sequence(sequence) => bundle.copy_if_unchanged(owner, sequence),
+    }
+    .and_then(Offer::verify)
+    .is_ok()
         && self::text(owner).is_some_and(|held| normalize(&held) == normalize(&bundle.text))
 }
 
 /// Whether `text` is on the clipboard, copying it if it isn't. Checked by reading it
 /// back, so a copy that silently went nowhere doesn't count.
-pub(super) fn ensure_text(owner: HWND, text: &str) -> bool {
+pub(super) fn ensure_text(owner: HWND, text: &str, expected: Recovery) -> bool {
     let normalize = |text: &str| text.replace("\r\n", "\n");
     let holds = || self::text(owner).is_some_and(|held| normalize(&held) == normalize(text));
-    holds() || (copy_text(owner, text).is_ok() && holds())
+    match expected {
+        Recovery::Offer(offer) => offer.unchanged() && holds(),
+        Recovery::Sequence(sequence) => {
+            copy_text_if_unchanged(owner, text, sequence).is_ok() && holds()
+        }
+    }
 }
 
 pub(super) fn copy_text(owner: HWND, text: &str) -> Result<(), String> {
-    text_offer(owner, text).map(|_| ())
+    publish(
+        owner,
+        &[(CF_UNICODETEXT.0.into(), &utf16(text)?)],
+        Condition::Any,
+    )
+    .map(|_| ())
 }
 pub(super) fn copy_text_if_unchanged(owner: HWND, text: &str, sequence: u32) -> Result<(), String> {
     publish(
@@ -278,11 +347,16 @@ pub(super) fn copy_text_if_unchanged(owner: HWND, text: &str, sequence: u32) -> 
     )
     .map(|_| ())
 }
-pub(super) fn text_offer(owner: HWND, text: &str) -> Result<Offer, String> {
-    publish(
+pub(super) fn text_offer(
+    owner: HWND,
+    text: &str,
+    restore: Option<&mut Restorer>,
+) -> Result<Offer, String> {
+    deferred(
         owner,
-        &[(CF_UNICODETEXT.0.into(), &utf16(text)?)],
-        Condition::Any,
+        vec![(CF_UNICODETEXT.0.into(), utf16(text)?)],
+        Condition::paste(restore),
+        true,
     )
 }
 
@@ -344,9 +418,9 @@ fn image_formats() -> Result<(u32, u32), String> {
     }
 }
 
-struct Memory(HGLOBAL);
+pub(super) struct Memory(HGLOBAL);
 impl Memory {
-    fn new(data: &[u8]) -> Result<Self, String> {
+    pub(super) fn new(data: &[u8]) -> Result<Self, String> {
         if data.is_empty() || data.len() > MAX_BYTES {
             return Err("Clipboard allocation exceeds its limit".into());
         }
@@ -364,7 +438,7 @@ impl Memory {
         }
         Ok(memory)
     }
-    fn give(mut self, format: u32) -> Result<(), String> {
+    pub(super) fn give(mut self, format: u32) -> Result<(), String> {
         unsafe { SetClipboardData(format, Some(HANDLE(self.0.0))) }.map_err(|e| e.to_string())?;
         self.0 = HGLOBAL::default();
         Ok(())
@@ -377,17 +451,70 @@ impl Drop for Memory {
         }
     }
 }
-struct Open;
+pub(super) struct Open;
 impl Drop for Open {
     fn drop(&mut self) {
         let _ = unsafe { CloseClipboard() };
     }
 }
 
-enum Condition {
+enum Condition<'a> {
     Any,
+    Paste(&'a mut Restorer),
     Sequence(u32),
     Offer(Offer),
+}
+
+impl<'a> Condition<'a> {
+    fn paste(restore: Option<&'a mut Restorer>) -> Self {
+        restore.map_or(Self::Any, Self::Paste)
+    }
+}
+
+fn open_for_write(owner: HWND, mut expected: Condition<'_>) -> Result<(Open, Option<u64>), String> {
+    let prepared = match &mut expected {
+        Condition::Paste(restore) => Some(restore.prepare_snapshot()),
+        _ => None,
+    };
+    let mut open = None;
+    for _ in 0..10 {
+        if unsafe { OpenClipboard(Some(owner)) }.is_ok() {
+            open = Some(Open);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let open = open.ok_or("Could not open the Windows clipboard")?;
+    let generation = match (expected, prepared) {
+        (Condition::Any, _) => None,
+        (Condition::Paste(restore), Some(prepared)) => Some(restore.begin(&open, prepared)?),
+        (Condition::Sequence(sequence), _)
+            if unsafe { GetClipboardSequenceNumber() } == sequence =>
+        {
+            None
+        }
+        (Condition::Offer(offer), _) if offer.latest().current() => offer.generation,
+        _ => return Err(CLIPBOARD_CHANGED.into()),
+    };
+    unsafe { EmptyClipboard() }.map_err(|e| e.to_string())?;
+    Ok((open, generation))
+}
+
+fn history_markers(transient: bool) -> Result<Vec<(u32, Memory)>, String> {
+    Ok(if transient {
+        let exclude =
+            unsafe { RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing")) };
+        let history = unsafe { RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")) };
+        if exclude == 0 || history == 0 {
+            return Err("Could not hide the paste from clipboard history".into());
+        }
+        vec![
+            (exclude, Memory::new(&0u32.to_le_bytes())?),
+            (history, Memory::new(&0u32.to_le_bytes())?),
+        ]
+    } else {
+        Vec::new()
+    })
 }
 
 /// `transient` keeps clipboard managers and Windows clipboard history away from an offer that
@@ -395,7 +522,7 @@ enum Condition {
 fn deferred(
     owner: HWND,
     formats: Vec<(u32, Vec<u8>)>,
-    expected: Condition,
+    expected: Condition<'_>,
     transient: bool,
 ) -> Result<Offer, String> {
     let marker_format = unsafe { RegisterClipboardFormatW(w!("Koett.DrawingOffer")) };
@@ -411,38 +538,8 @@ fn deferred(
         return Err("Could not disable cloud clipboard upload".into());
     }
     let cloud_data = Memory::new(&0u32.to_le_bytes())?;
-    let hidden = if transient {
-        let exclude =
-            unsafe { RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing")) };
-        let history = unsafe { RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")) };
-        if exclude == 0 || history == 0 {
-            return Err("Could not hide the drawing from clipboard history".into());
-        }
-        vec![
-            (exclude, Memory::new(&0u32.to_le_bytes())?),
-            (history, Memory::new(&0u32.to_le_bytes())?),
-        ]
-    } else {
-        Vec::new()
-    };
-    let mut open = None;
-    for _ in 0..10 {
-        if unsafe { OpenClipboard(Some(owner)) }.is_ok() {
-            open = Some(Open);
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let open = open.ok_or("Could not open the Windows clipboard")?;
-    let changed = match expected {
-        Condition::Any => false,
-        Condition::Sequence(sequence) => (unsafe { GetClipboardSequenceNumber() }) != sequence,
-        Condition::Offer(offer) => !offer.current(),
-    };
-    if changed {
-        return Err("Clipboard changed; the newer copy was preserved".into());
-    }
-    unsafe { EmptyClipboard() }.map_err(|e| e.to_string())?;
+    let hidden = history_markers(transient)?;
+    let (open, generation) = open_for_write(owner, expected)?;
     prepared.give(marker_format)?;
     cloud_data.give(cloud)?;
     for (format, data) in hidden {
@@ -462,6 +559,7 @@ fn deferred(
     let offer = Offer {
         owner,
         sequence: unsafe { GetClipboardSequenceNumber() },
+        generation,
         marker,
     };
     DELAYED.with(|slot| {
@@ -474,7 +572,11 @@ fn deferred(
     Ok(offer)
 }
 
-fn publish(owner: HWND, formats: &[(u32, &[u8])], expected: Condition) -> Result<Offer, String> {
+fn publish(
+    owner: HWND,
+    formats: &[(u32, &[u8])],
+    expected: Condition<'_>,
+) -> Result<Offer, String> {
     let mut marker = [0u8; 16];
     marker[..4].copy_from_slice(&std::process::id().to_le_bytes());
     marker[4..12].copy_from_slice(&NEXT.fetch_add(1, Ordering::Relaxed).to_le_bytes());
@@ -492,33 +594,17 @@ fn publish(owner: HWND, formats: &[(u32, &[u8])], expected: Condition) -> Result
         return Err("Could not disable cloud clipboard upload".into());
     }
     prepared.push((cloud, Memory::new(&0u32.to_le_bytes())?));
-    let mut open = None;
-    for _ in 0..10 {
-        if unsafe { OpenClipboard(Some(owner)) }.is_ok() {
-            open = Some(Open);
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let _open = open.ok_or("Could not open the Windows clipboard")?;
-    let changed = match expected {
-        Condition::Any => false,
-        Condition::Sequence(sequence) => (unsafe { GetClipboardSequenceNumber() }) != sequence,
-        Condition::Offer(offer) => !offer.current(),
-    };
-    if changed {
-        return Err("Clipboard changed; the newer copy was preserved".into());
-    }
-    unsafe { EmptyClipboard() }.map_err(|e| e.to_string())?;
+    let (open, generation) = open_for_write(owner, expected)?;
     for (id, data) in prepared {
         data.give(id)?;
     }
     // Closing publishes the offer and lets Windows add synthesized formats.
     // Its sequence inside the transaction is not the published sequence.
-    drop(_open);
+    drop(open);
     Ok(Offer {
         owner,
         sequence: unsafe { GetClipboardSequenceNumber() },
+        generation,
         marker,
     })
 }
@@ -585,11 +671,114 @@ mod tests {
             assert!(IsClipboardFormatAvailable(history).is_err());
         }
     }
+    fn assert_hidden_from_history() {
+        // Clipboard managers and Win+V history skip the drawing's short-lived offer.
+        let exclude =
+            unsafe { RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing")) };
+        assert!(unsafe { IsClipboardFormatAvailable(exclude) }.is_ok());
+        let history = unsafe { RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")) };
+        let handle = HGLOBAL(unsafe { GetClipboardData(history) }.unwrap().0);
+        let data = unsafe { GlobalLock(handle) }.cast::<u32>();
+        assert!(!data.is_null());
+        assert_eq!(unsafe { *data }, 0);
+        let _ = unsafe { GlobalUnlock(handle) };
+    }
+
+    // Shares the clipboard test's window so the cases cannot race one another.
+    fn check_restore(owner: HWND, bundle: &Bundle) {
+        let mut restore = Restorer::default();
+        let now = Instant::now();
+        let due = now + Duration::from_millis(500);
+        assert!(
+            restore.prepare_snapshot().snapshot.is_none(),
+            "Koett copies disable cloud upload"
+        );
+        let seed = |text: &str| {
+            unsafe { OpenClipboard(Some(owner)) }.unwrap();
+            let _open = Open;
+            unsafe { EmptyClipboard() }.unwrap();
+            let (png, html) = image_formats().unwrap();
+            Memory::new(&bundle.png).unwrap().give(png).unwrap();
+            Memory::new(&bundle.html).unwrap().give(html).unwrap();
+            Memory::new(&utf16(text).unwrap())
+                .unwrap()
+                .give(CF_UNICODETEXT.0.into())
+                .unwrap();
+        };
+        let read_text = |offer: Offer| {
+            unsafe { OpenClipboard(Some(owner)) }.unwrap();
+            let _open = Open;
+            render(CF_UNICODETEXT.0.into());
+            offer.latest()
+        };
+        seed(&bundle.text);
+        let first = text_offer(owner, "first", Some(&mut restore)).unwrap();
+        assert!(restore.schedule(read_text(first), due));
+        {
+            unsafe { OpenClipboard(Some(owner)) }.unwrap();
+            let _open = Open;
+            assert_hidden_from_history();
+        }
+        restore.poll(now);
+        assert_eq!(text(owner).as_deref(), Some("first"));
+        let second = text_offer(owner, "second", Some(&mut restore)).unwrap();
+        assert!(restore.schedule(read_text(second), due));
+        restore.poll(due);
+        assert_eq!(text(owner).as_deref(), Some(bundle.text.as_str()));
+        for format in [image_formats().unwrap().0, image_formats().unwrap().1] {
+            assert!(unsafe { IsClipboardFormatAvailable(format) }.is_ok());
+        }
+        let marker = unsafe { RegisterClipboardFormatW(w!("Koett.DrawingOffer")) };
+        assert!(unsafe { IsClipboardFormatAvailable(marker) }.is_err());
+
+        let offer = text_offer(owner, "temporary", Some(&mut restore)).unwrap();
+        assert!(restore.schedule(read_text(offer), due));
+        copy_text(owner, "new copy").unwrap();
+        restore.poll(due);
+        assert_eq!(text(owner).as_deref(), Some("new copy"));
+
+        seed("new copy");
+        let image = bundle.image_first(owner, Some(&mut restore)).unwrap();
+        let staged = bundle.text_after(image).unwrap();
+        {
+            unsafe { OpenClipboard(Some(owner)) }.unwrap();
+            let _open = Open;
+            assert_hidden_from_history();
+            render(CF_UNICODETEXT.0.into());
+        }
+        let rendered = rendered(staged, std::process::id()).0;
+        assert!(restore.schedule(rendered, due));
+        restore.poll(due);
+        assert_eq!(text(owner).as_deref(), Some("new copy"));
+        forget_delayed();
+
+        // A remote read during the pre-paste delay must not prevent recovery
+        // if sending the chord then fails.
+        let image = bundle.image_first(owner, Some(&mut restore)).unwrap();
+        {
+            unsafe { OpenClipboard(Some(owner)) }.unwrap();
+            let _open = Open;
+            render(image_formats().unwrap().0);
+        }
+        image.verify().unwrap();
+        restore.cancel();
+        assert!(ensure_bundle(owner, bundle, Recovery::Offer(image)));
+        forget_delayed();
+
+        let failed = text_offer(owner, "failed paste", Some(&mut restore)).unwrap();
+        restore.cancel();
+        render_all(owner);
+        assert!(!restore.schedule(failed.latest(), due));
+        restore.poll(due);
+        assert_eq!(text(owner).as_deref(), Some("failed paste"));
+    }
+
     #[test]
     fn rendered_receipts_require_the_target_process() {
         let offer = Offer {
             owner: HWND::default(),
             sequence: 0,
+            generation: None,
             marker: [1; 16],
         };
         let first = Instant::now();
@@ -669,8 +858,9 @@ mod tests {
                 assert!(!unsafe { GetClipboardData(format) }.unwrap().is_invalid());
             }
         }
+        check_restore(owner, &bundle);
         // The drawing goes first, then the text replaces it while Koett's offer is current.
-        let image = bundle.image_first(owner).unwrap();
+        let image = bundle.image_first(owner, None).unwrap();
         assert!(unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT.0.into()) }.is_err());
         unsafe { OpenClipboard(Some(owner)) }.unwrap();
         {
@@ -685,17 +875,7 @@ mod tests {
         unsafe { OpenClipboard(Some(owner)) }.unwrap();
         {
             let _open = Open;
-            // Clipboard managers and Win+V history skip the drawing's short-lived offer.
-            let exclude = unsafe {
-                RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing"))
-            };
-            assert!(unsafe { IsClipboardFormatAvailable(exclude) }.is_ok());
-            let history = unsafe { RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")) };
-            let handle = HGLOBAL(unsafe { GetClipboardData(history) }.unwrap().0);
-            let data = unsafe { GlobalLock(handle) }.cast::<u32>();
-            assert!(!data.is_null());
-            assert_eq!(unsafe { *data }, 0);
-            let _ = unsafe { GlobalUnlock(handle) };
+            assert_hidden_from_history();
         }
         let (image, image_read, requested) = rendered(image, std::process::id());
         assert!(image_read.is_none() && !requested);
@@ -724,12 +904,18 @@ mod tests {
         ] {
             assert!(unsafe { IsClipboardFormatAvailable(format) }.is_ok());
         }
-        let image = bundle.image_first(owner).unwrap();
+        let image = bundle.image_first(owner, None).unwrap();
         let sequence = unsafe { GetClipboardSequenceNumber() };
         copy_text(owner, "new user copy").unwrap();
         assert!(bundle.restore(image).is_err());
         assert!(bundle.text_after(image).is_err());
-        assert!(!ensure_bundle(owner, &bundle, Some(image)));
+        assert!(!ensure_bundle(owner, &bundle, Recovery::Offer(image)));
+        assert!(!ensure_bundle(owner, &bundle, Recovery::Sequence(sequence)));
+        assert!(!ensure_text(
+            owner,
+            "stale recovery",
+            Recovery::Sequence(sequence)
+        ));
         assert!(bundle.copy_if_unchanged(owner, sequence).is_err());
         assert!(copy_text_if_unchanged(owner, "stale recovery copy", sequence).is_err());
         assert!(

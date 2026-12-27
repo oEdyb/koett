@@ -582,7 +582,7 @@ extension KoettController {
             pastePostedAt = delivery.postedAt
             drawingLanded = delivery.drawingLanded
         } else {
-            pastePostedAt = try deliver(final, readyToPaste: readyToPaste, audioURL: audioURL, durationMS: durationMS)
+            pastePostedAt = try await deliver(final, readyToPaste: readyToPaste, audioURL: audioURL, durationMS: durationMS)
         }
         if let sheet = sketched.sheet, !drawingLanded {
             recordingOverlay.showPartial(textLanded: true, text: final.text, png: sheet)
@@ -649,17 +649,13 @@ extension KoettController {
         readyToPaste: Bool,
         audioURL: URL? = nil,
         durationMS: Int64 = 0
-    ) throws -> TimeInterval {
-        try DictationDelivery.deliver(
+    ) async throws -> TimeInterval {
+        try await DictationDelivery.pasteText(
             transcript.text,
-            writeToClipboard: { text in
-                let pasteboard = NSPasteboard.general
-                pasteboard.clearContents()
-                let written = pasteboard.setString(text, forType: .string)
-                if !written { self.pasteCoordinator.externalFailure(.clipboardUnavailable) }
-                return written
-            },
+            targetBundleID: pasteTargetBundleID,
+            defaults: microphoneDefaults,
             postPaste: { readyToPaste && self.pasteAtCursor() },
+            clipboardFailure: { self.pasteCoordinator.externalFailure($0) },
             persist: {
                 persistDictationTranscript(
                     transcript.text,
@@ -783,10 +779,13 @@ extension KoettController {
         pasteCoordinator.post(flags: flags)
     }
 
+    var pasteTargetBundleID: String? {
+        automaticPasteTarget?.identity.bundleID ?? NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+    }
+
     func postPasteEvent(flags: CGEventFlags) -> Bool {
         guard let events = PasteEvents.make(flags: flags) else { return false }
-        events.down.post(tap: .cghidEventTap)
-        events.up.post(tap: .cghidEventTap)
+        events.post(bundleID: pasteTargetBundleID)
         return true
     }
 

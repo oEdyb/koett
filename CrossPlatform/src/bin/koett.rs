@@ -8,6 +8,12 @@ fn main() {
             Err(_) => 1,
         });
     }
+    if koett_engine::windows::clipboard_restore::helper_requested() {
+        std::process::exit(match koett_engine::windows::clipboard_restore::helper() {
+            Ok(()) => 0,
+            Err(_) => 1,
+        });
+    }
     if std::env::args()
         .nth(1)
         .is_some_and(|s| s == "ask" || s.starts_with("ask-"))
