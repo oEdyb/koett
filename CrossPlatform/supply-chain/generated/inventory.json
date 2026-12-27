@@ -8751,10 +8751,10 @@
       "normalized_declared_license": "Apache-2.0",
       "notice_state": "project-license",
       "repository": null,
-      "sbom_ref": "pkg:cargo/koett-engine@0.4.0",
+      "sbom_ref": "pkg:cargo/koett-engine@0.4.1",
       "selected_license": "Apache-2.0",
       "source": null,
-      "version": "0.4.0"
+      "version": "0.4.1"
     },
     {
       "bundled_license_files": [],
@@ -8772,10 +8772,10 @@
       "normalized_declared_license": "Apache-2.0",
       "notice_state": "project-license",
       "repository": null,
-      "sbom_ref": "pkg:cargo/koett-window@0.4.0",
+      "sbom_ref": "pkg:cargo/koett-window@0.4.1",
       "selected_license": "Apache-2.0",
       "source": null,
-      "version": "0.4.0"
+      "version": "0.4.1"
     },
     {
       "bundled_license_files": [
@@ -24080,7 +24080,7 @@
         "pkg:cargo/global-hotkey@0.8.0",
         "pkg:cargo/gtk4@0.11.5",
         "pkg:cargo/icu_normalizer@2.3.0",
-        "pkg:cargo/koett-window@0.4.0",
+        "pkg:cargo/koett-window@0.4.1",
         "pkg:cargo/ksni@0.3.6",
         "pkg:cargo/libc@0.2.189",
         "pkg:cargo/libloading@0.9.0",
@@ -24135,7 +24135,7 @@
         "pkg:npm/katex@0.18.4",
         "pkg:npm/marked@18.0.10"
       ],
-      "ref": "pkg:cargo/koett-engine@0.4.0"
+      "ref": "pkg:cargo/koett-engine@0.4.1"
     },
     {
       "dependsOn": [
@@ -24146,7 +24146,7 @@
         "pkg:cargo/skrifa@0.44.0",
         "pkg:cargo/zeno@0.3.3"
       ],
-      "ref": "pkg:cargo/koett-window@0.4.0"
+      "ref": "pkg:cargo/koett-window@0.4.1"
     },
     {
       "dependsOn": [
@@ -27631,12 +27631,12 @@
     {
       "bytes": 85855,
       "path": "CrossPlatform/Cargo.lock",
-      "sha256": "b5ed1fb17996d4d5b5c1c28285a79946e6fcb1aa7156edbd1b449bc530c48054"
+      "sha256": "cf588b99eca38c09d4b07f00808ee08199e6c56e9157f4f53e753472a1228b5b"
     },
     {
       "bytes": 3841,
       "path": "CrossPlatform/Cargo.toml",
-      "sha256": "9a2fdc9553f210a0a9199837b7d5dcc9db64d61e2d7d3e5b3e0ae0a2c3207a7a"
+      "sha256": "d83cf328547ffc7652fc1e112638842c5804513cae67a5bb0bcbc7c5f4dbcd94"
     },
     {
       "bytes": 8178,
@@ -27701,12 +27701,12 @@
     {
       "bytes": 118537,
       "path": "Window/Cargo.lock",
-      "sha256": "29825615a8aa02062627c7e925a168efaf4ed6c4cd8b958b88422d8f560d8baf"
+      "sha256": "9e09d98973de1753a574bfe27a806cad2a0fb52ed9861df3dee40963b8cd890a"
     },
     {
       "bytes": 1224,
       "path": "Window/Cargo.toml",
-      "sha256": "dd6f9771c84a681e911be637499a9f07dc4470b24ba0c4b6fc77e27f19874351"
+      "sha256": "65ca35ca76892a2556d300c5134444230bbabd38ad193ef02594fa98853790d4"
     },
     {
       "bytes": 66,

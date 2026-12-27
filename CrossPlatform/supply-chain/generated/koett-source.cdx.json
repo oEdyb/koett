@@ -8883,7 +8883,7 @@
       "version": "3.1.0"
     },
     {
-      "bom-ref": "pkg:cargo/koett-window@0.4.0",
+      "bom-ref": "pkg:cargo/koett-window@0.4.1",
       "licenses": [
         {
           "acknowledgement": "declared",
@@ -8901,9 +8901,9 @@
           "value": "project-license"
         }
       ],
-      "purl": "pkg:cargo/koett-window@0.4.0",
+      "purl": "pkg:cargo/koett-window@0.4.1",
       "type": "application",
-      "version": "0.4.0"
+      "version": "0.4.1"
     },
     {
       "bom-ref": "pkg:cargo/ksni@0.3.6",
@@ -25000,7 +25000,7 @@
     {
       "aggregate": "incomplete",
       "assemblies": [
-        "pkg:cargo/koett-engine@0.4.0"
+        "pkg:cargo/koett-engine@0.4.1"
       ]
     }
   ],
@@ -26767,7 +26767,7 @@
         "pkg:cargo/global-hotkey@0.8.0",
         "pkg:cargo/gtk4@0.11.5",
         "pkg:cargo/icu_normalizer@2.3.0",
-        "pkg:cargo/koett-window@0.4.0",
+        "pkg:cargo/koett-window@0.4.1",
         "pkg:cargo/ksni@0.3.6",
         "pkg:cargo/libc@0.2.189",
         "pkg:cargo/libloading@0.9.0",
@@ -26822,7 +26822,7 @@
         "pkg:npm/katex@0.18.4",
         "pkg:npm/marked@18.0.10"
       ],
-      "ref": "pkg:cargo/koett-engine@0.4.0"
+      "ref": "pkg:cargo/koett-engine@0.4.1"
     },
     {
       "dependsOn": [
@@ -26833,7 +26833,7 @@
         "pkg:cargo/skrifa@0.44.0",
         "pkg:cargo/zeno@0.3.3"
       ],
-      "ref": "pkg:cargo/koett-window@0.4.0"
+      "ref": "pkg:cargo/koett-window@0.4.1"
     },
     {
       "dependsOn": [
@@ -30316,7 +30316,7 @@
   ],
   "metadata": {
     "component": {
-      "bom-ref": "pkg:cargo/koett-engine@0.4.0",
+      "bom-ref": "pkg:cargo/koett-engine@0.4.1",
       "licenses": [
         {
           "acknowledgement": "declared",
@@ -30338,9 +30338,9 @@
           "value": "draft-source-inventory-not-release-compliance"
         }
       ],
-      "purl": "pkg:cargo/koett-engine@0.4.0",
+      "purl": "pkg:cargo/koett-engine@0.4.1",
       "type": "application",
-      "version": "0.4.0"
+      "version": "0.4.1"
     },
     "lifecycles": [
       {

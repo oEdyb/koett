@@ -389,7 +389,7 @@ jobs:
       # near CI. Raise the build with every release, or no installed app will be offered it.
       KOETT_UPDATE_FEED: https://github.com/oEdyb/koett/releases/latest/download/appcast-linux-${{ matrix.machine }}.json
       KOETT_UPDATE_PUBLIC_KEY: I+ZaL5YxtKgUOxHWxzZApQ2914ztnA/Y24oYzdGXYrg=
-      KOETT_UPDATE_BUILD: "5"
+      KOETT_UPDATE_BUILD: "6"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
