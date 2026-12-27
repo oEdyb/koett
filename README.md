@@ -8,19 +8,21 @@ Choose your microphone, set your shortcut, and use hold or toggle recording. Dic
 
 **Mac:** English · Apple silicon · macOS 15+. **Linux:** native GTK preview, with English and multilingual models; drawing requires a supported desktop and its capture setup. **Windows:** native preview; installer signing is not yet configured.
 
-**Koett 0.3.1 is available for Mac, Linux and Windows.**
+**Koett 0.4.0 is available for Mac, Linux and Windows.**
 
 ## Get started
 
-- **Mac:** [Download DMG](https://github.com/oEdyb/koett/releases/download/v0.3.1/Koett-0.3.1-macOS-arm64.dmg). Open it and drag Koett to Applications; allow Microphone and Accessibility.
+- **Mac:** [Download DMG](https://github.com/oEdyb/koett/releases/download/v0.4.0/Koett-0.4.0-macOS-arm64.dmg). Drag Koett to Applications, then open it there. Allow Microphone and Accessibility.
 - **Windows:** [Download Setup.exe](https://github.com/oEdyb/koett/releases/latest/download/Koett-Windows-x86_64-Setup.exe). Run Setup, then open Koett from Start. The installer is unsigned.
-- **Ubuntu / Debian:** [Download .deb](https://github.com/oEdyb/koett/releases/download/v0.3.1/koett-0.3.1-1-amd64.deb). Install it with your package manager.
-- **Fedora:** [Download .rpm](https://github.com/oEdyb/koett/releases/download/v0.3.1/koett-0.3.1-1-x86_64.rpm). Install it with your package manager.
-- **Arch:** [Download Arch package](https://github.com/oEdyb/koett/releases/download/v0.3.1/koett-0.3.1-1-x86_64.pkg.tar.zst). Install it with pacman.
+- **Ubuntu / Debian:** [Download .deb](https://github.com/oEdyb/koett/releases/download/v0.4.0/koett-0.4.0-1-amd64.deb). Install it with your package manager.
+- **Fedora:** [Download .rpm](https://github.com/oEdyb/koett/releases/download/v0.4.0/koett-0.4.0-1-x86_64.rpm). Install it with your package manager.
+- **Arch:** [Download Arch package](https://github.com/oEdyb/koett/releases/download/v0.4.0/koett-0.4.0-1-x86_64.pkg.tar.zst). Install it with pacman.
 
 Mac requires Apple silicon and macOS 15+. Linux links above are x86_64. [ARM64, archive installs, upgrade and uninstall](docs/native-installers.md) · [All downloads and SHA256SUMS](https://github.com/oEdyb/koett/releases/latest).
 
-Press the dictation shortcut, speak, then press it again. Mac uses either Option key; Linux and Windows use Ctrl+Shift+Space. Koett pastes and saves your text. Models, microphones and shortcuts are in Settings (menu bar on Mac).
+On Mac, Koett runs in the menu bar without a Dock icon. If System Settings covers setup, click the waveform in the menu bar and choose **Permissions…**. Screen Recording and System Audio are optional for dictation.
+
+The first run needs an internet connection to download a speech model. Wait for Koett to be ready, click a text field, press the dictation shortcut, speak, then press it again. Mac uses either Option key; Linux and Windows use Ctrl+Shift+Space. Koett pastes and saves your text. Models, microphones and shortcuts are in Settings (menu bar on Mac).
 
 On Linux, if the microphone will not start, set **Microphone** to **System default microphone**; a named device cannot be shared with apps such as Discord in this version.
 

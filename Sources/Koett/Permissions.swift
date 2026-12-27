@@ -171,7 +171,8 @@ final class PermissionCenter {
             let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
             _ = AXIsProcessTrustedWithOptions(options)
         case (.allow, .screenRecording):
-            if !CGRequestScreenCaptureAccess() { NSWorkspace.shared.open(kind.settingsURL) }
+            // The system prompt offers Settings itself. Respect Cancel.
+            _ = CGRequestScreenCaptureAccess()
         case (.allow, .systemAudio):
             requestSystemAudio()
         case (.openSettings, _):

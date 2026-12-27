@@ -415,6 +415,7 @@ final class KoettController: NSObject {
     func start() async {
         guard state == .loading, !isPreparing else { return }
         isPreparing = true
+        permissionsWindow.model.setupFailure = nil
         startupErrorMessage = nil
         startupErrorCode = nil
         startupNoticeMessage = nil
@@ -449,6 +450,8 @@ final class KoettController: NSObject {
                 message: startupErrorMessage ?? ""
             )
             recordingOverlay.showError(message)
+            permissionsWindow.model.setupFailure = message
+            permissionsWindow.show(activate: false)
             rebuildMenu()
         }
     }
@@ -456,6 +459,7 @@ final class KoettController: NSObject {
     func setSetupStatus(_ status: SetupStatus, showOverlay: Bool = true) {
         guard status != setupStatus else { return }
         setupStatus = status
+        permissionsWindow.model.setupStatus = status
         statusItem?.button?.toolTip = status.menuTitle
         rebuildMenu()
         guard showOverlay else { return }

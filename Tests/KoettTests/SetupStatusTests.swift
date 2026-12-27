@@ -8,6 +8,13 @@ final class SetupStatusTests: XCTestCase {
         XCTAssertEqual(SetupStatus.ready.overlayTitle, "Koett is ready")
     }
 
+    func testSetupUsesTheRealGestureAndProgress() {
+        XCTAssertTrue(SetupStatus.firstDictation(shortcut: "Either Option", hold: false).contains("press it again"))
+        XCTAssertTrue(SetupStatus.firstDictation(shortcut: "F8", hold: true).contains("Hold F8"))
+        XCTAssertTrue(SetupStatus.waitingForPermission("Microphone").setupHint.contains("internet"))
+        XCTAssertEqual(SetupStatus.downloading(model: "Example", percent: 43).setupHint, "Downloading Example… 43%")
+    }
+
     func testNormalizesFluidAudioDownloadProgress() {
         XCTAssertEqual(
             SetupStatus.fluidAudioDownload(model: "Parakeet v2", fraction: 0.0),

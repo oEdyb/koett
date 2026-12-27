@@ -56,16 +56,95 @@ final class PermissionsTests: XCTestCase {
         XCTAssertFalse(center.asked(.accessibility))
     }
 
+    @MainActor private final class Grants {
+        var values: Set<PermissionKind>
+        init(_ values: Set<PermissionKind>) { self.values = values }
+    }
+
     func testRefreshReportsOnlyNewlyGrantedPermissions() {
-        var granted: Set<PermissionKind> = [.microphone]
-        let center = PermissionCenter(granted: { granted.contains($0) })
+        let granted = Grants([.microphone])
+        let center = PermissionCenter(granted: { granted.values.contains($0) })
         let model = PermissionsModel(center: center)
         XCTAssertFalse(model.refresh())
-        granted.insert(.accessibility)
+        granted.values.insert(.accessibility)
         XCTAssertTrue(model.refresh())
         XCTAssertFalse(model.refresh())
-        granted.remove(.accessibility)
+        granted.values.remove(.accessibility)
         XCTAssertFalse(model.refresh())
+    }
+
+    func testDoneRechecksRequiredGrantsAndIgnoresOptionalOnes() {
+        let granted = Grants([.microphone, .accessibility])
+        let model = PermissionsModel(center: PermissionCenter(granted: { granted.values.contains($0) }))
+        var closed = false
+        model.setupStatus = .downloading(model: "Example", percent: 73)
+        model.finishSetup { closed = true }
+        XCTAssertFalse(closed)
+        model.setupStatus = .ready
+        model.setupFailure = "Setup failed"
+        model.finishSetup { closed = true }
+        XCTAssertFalse(closed)
+        model.setupFailure = nil
+        // Access can change between the last timer tick and pressing Return.
+        granted.values.remove(.accessibility)
+        model.finishSetup { closed = true }
+        XCTAssertFalse(closed)
+        XCTAssertEqual(model.setupMessage, "Dictation needs Accessibility.")
+        granted.values = [.accessibility]
+        model.finishSetup { closed = true }
+        XCTAssertFalse(closed)
+        XCTAssertEqual(model.setupMessage, "Dictation needs Microphone.")
+        granted.values.insert(.microphone)
+        model.finishSetup { closed = true }
+        XCTAssertTrue(closed)
+        XCTAssertTrue(model.missingRequired.isEmpty)
+    }
+
+    func testCancelAndLateGrantDoNotCompleteAnotherRequest() {
+        let granted = Grants([])
+        let model = PermissionsModel(center: PermissionCenter(granted: { granted.values.contains($0) }))
+        model.beginRequest(.microphone)
+        model.beginRequest(.screenRecording)
+        granted.values.insert(.microphone)
+        model.returnedFromPrompt(for: .microphone)
+        XCTAssertEqual(model.pendingRequest, .screenRecording)
+        model.refresh()
+        XCTAssertEqual(model.pendingRequest, .screenRecording)
+        // The user returned without granting Screen Recording or quitting Settings.
+        model.returnedFromPrompt()
+        XCTAssertNil(model.pendingRequest)
+        XCTAssertEqual(model.missingRequired, [.accessibility])
+        granted.values.insert(.screenRecording)
+        model.refresh()
+        XCTAssertNil(model.pendingRequest)
+    }
+
+    func testAutomaticReturnRequiresAnOutstandingRequestAndKoettAlreadyActive() {
+        let model = PermissionsModel(center: PermissionCenter(granted: { _ in false }))
+        XCTAssertFalse(model.shouldRestoreFocus(appActive: true, hasKeyWindow: false))
+        model.beginRequest(.accessibility)
+        XCTAssertFalse(model.shouldRestoreFocus(appActive: false, hasKeyWindow: false))
+        XCTAssertFalse(model.shouldRestoreFocus(appActive: true, hasKeyWindow: true))
+        XCTAssertTrue(model.shouldRestoreFocus(appActive: true, hasKeyWindow: false))
+        model.returnedFromPrompt()
+        XCTAssertFalse(model.shouldRestoreFocus(appActive: true, hasKeyWindow: false))
+    }
+
+    func testReopenPrioritizesIncompleteOrVisibleSetupOverHistory() {
+        for visible in [true, false] {
+            XCTAssertEqual(PermissionOnboarding.reopenTarget(
+                requiredGranted: false, permissionsVisible: visible, otherWindowsVisible: true
+            ), .permissions)
+        }
+        XCTAssertEqual(PermissionOnboarding.reopenTarget(
+            requiredGranted: true, permissionsVisible: true, otherWindowsVisible: true
+        ), .permissions)
+        XCTAssertEqual(PermissionOnboarding.reopenTarget(
+            requiredGranted: true, permissionsVisible: false, otherWindowsVisible: true
+        ), .otherWindows)
+        XCTAssertEqual(PermissionOnboarding.reopenTarget(
+            requiredGranted: true, permissionsVisible: false, otherWindowsVisible: false
+        ), .menu)
     }
 
     func testOnboardingReopensOnceAfterPermissionsRelaunch() throws {
@@ -94,6 +173,23 @@ final class PermissionsTests: XCTestCase {
             defaults: defaults,
             allGranted: true,
             requiredGranted: true
+        ))
+    }
+
+    func testPostponedDownloadResumesEvenWithAllGrants() throws {
+        let name = "koett-postponed-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set(true, forKey: PermissionOnboarding.onboardedKey)
+        defaults.set(true, forKey: PermissionOnboarding.postponedKey)
+        for _ in 0..<2 {
+            XCTAssertTrue(PermissionOnboarding.shouldShowOnLaunch(
+                defaults: defaults, allGranted: true, requiredGranted: true
+            ))
+        }
+        defaults.set(false, forKey: PermissionOnboarding.postponedKey)
+        XCTAssertFalse(PermissionOnboarding.shouldShowOnLaunch(
+            defaults: defaults, allGranted: true, requiredGranted: true
         ))
     }
 
@@ -132,22 +228,30 @@ final class PermissionsTests: XCTestCase {
                 .make(.microphone, microphone: .notDetermined),
                 .make(.accessibility),
                 .make(.screenRecording),
+                .make(.systemAudio),
             ]),
             ("screen-needs-relaunch", [
                 .make(.microphone, microphone: .authorized),
                 .make(.accessibility, granted: true),
                 .make(.screenRecording, granted: false, asked: true),
+                .make(.systemAudio),
             ]),
             ("all-allowed", [
                 .make(.microphone, microphone: .authorized),
                 .make(.accessibility, granted: true),
                 .make(.screenRecording, granted: true),
+                .make(.systemAudio, granted: true),
             ]),
         ]
         for (appearanceName, appearance) in [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)] {
             for (name, rows) in states {
                 let model = PermissionsModel(center: PermissionCenter())
                 model.rows = rows
+                if name == "screen-needs-relaunch" { model.setupFailure = "Model setup failed" }
+                if name == "all-allowed" {
+                    model.setupStatus = .ready
+                    model.firstDictation = { SetupStatus.firstDictation(shortcut: "Either Option", hold: false) }
+                }
                 let view = NSHostingView(rootView: PermissionsView(model: model, close: {}).background(Color(nsColor: .windowBackgroundColor)))
                 view.appearance = NSAppearance(named: appearance)
                 view.frame = NSRect(origin: .zero, size: view.fittingSize)

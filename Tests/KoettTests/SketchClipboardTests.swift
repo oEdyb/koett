@@ -144,6 +144,34 @@ final class SketchClipboardTests: XCTestCase {
         }
     }
 
+    func testUnreadTextAfterDrawingReportsPartialAndPreservesRecovery() async throws {
+        for newerCopy in [false, true] {
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            let image = try png()
+            var saves = 0
+            do {
+                _ = try await SketchPaste.deliver(png: image, text: "Unread", pasteboard: board, postImage: {
+                    XCTAssertEqual(board.data(forType: .png), image)
+                    return true
+                }, postText: {
+                    if newerCopy {
+                        board.clearContents()
+                        XCTAssertTrue(board.setString("New copy", forType: .string))
+                    }
+                    return true
+                }, persist: {
+                    saves += 1
+                    return self.noStorage
+                })
+                XCTFail("Posting a key without a text read must not report Done")
+            } catch is SketchPartialPaste {}
+            XCTAssertEqual(saves, 1)
+            XCTAssertEqual(board.string(forType: .string), newerCopy ? "New copy" : "Unread")
+            XCTAssertEqual(board.data(forType: .png), newerCopy ? nil : image)
+        }
+    }
+
     func testAnUnreadImageIsNotCountedAsLandedAndTheTextStillPastes() async throws {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }

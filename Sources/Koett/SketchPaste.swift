@@ -67,7 +67,7 @@ enum SketchPaste {
         let provider = SketchTextProvider(text: text)
         var textGeneration: Int?
         var textPostedAt: ContinuousClock.Instant?
-        let result: Result<TimeInterval, Error>
+        var result: Result<TimeInterval, Error>
         do {
             result = .success(try DictationDelivery.deliver(
                 text,
@@ -104,6 +104,13 @@ enum SketchPaste {
             while ContinuousClock.now < deadline, pasteboard.changeCount == textGeneration {
                 if let readAt = provider.readAt, readAt >= posted { break }
                 try? await Task.sleep(for: .milliseconds(10))
+            }
+            // Keep the failure until after restoring the combined clipboard item.
+            let textRead = provider.readAt.map { (posted...deadline).contains($0) } ?? false
+            if !textRead {
+                result = .failure(NSError(domain: "Koett.Sketch", code: 4, userInfo: [
+                    NSLocalizedDescriptionKey: "The app did not read the transcript in time."
+                ]))
             }
             try? await Task.sleep(for: afterRead)
         }

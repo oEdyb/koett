@@ -1,8 +1,16 @@
 import AppKit
 
 enum PermissionOnboarding {
+    static let postponedKey = "permissionsSetupPostponed"
     static let onboardedKey = "permissionsOnboarded"
     static let reopenAfterRelaunchKey = "reopenPermissionsAfterRelaunch"
+
+    enum ReopenTarget { case permissions, otherWindows, menu }
+
+    static func reopenTarget(requiredGranted: Bool, permissionsVisible: Bool, otherWindowsVisible: Bool) -> ReopenTarget {
+        if !requiredGranted || permissionsVisible { return .permissions }
+        return otherWindowsVisible ? .otherWindows : .menu
+    }
 
     /// First launch lists every permission once; a relaunch triggered while
     /// granting permissions reopens the window once; any later launch opens
@@ -21,7 +29,7 @@ enum PermissionOnboarding {
             defaults.set(true, forKey: onboardedKey)
             showOnFirstLaunch = !allGranted
         }
-        return reopenAfterRelaunch || showOnFirstLaunch || !requiredGranted
+        return reopenAfterRelaunch || showOnFirstLaunch || !requiredGranted || defaults.bool(forKey: postponedKey)
     }
 
     /// Reopen the permissions window after macOS terminates and relaunches
@@ -42,6 +50,13 @@ extension KoettController {
     func makePermissionsWindow() -> PermissionsWindowController {
         let model = PermissionsModel(center: PermissionCenter())
         model.onRelaunch = { [weak self] in self?.relaunchForPermissions() }
+        model.onRetry = { [weak self] in self?.retrySetup() }
+        model.firstDictation = { [weak self] in
+            guard let self else { return "Koett is ready." }
+            return SetupStatus.firstDictation(
+                shortcut: self.dictationShortcut.displayName, hold: self.recordingMode == .hold
+            )
+        }
         return PermissionsWindowController(model: model)
     }
 
@@ -54,12 +69,14 @@ extension KoettController {
     /// relaunch), and setup continues by itself as soon as both are allowed.
     func waitForPermissions() async {
         let center = permissionsWindow.model.center
+        let restoring = UserDefaults.standard.bool(forKey: PermissionOnboarding.reopenAfterRelaunchKey)
+            || permissionsWindow.postponed
         if PermissionOnboarding.shouldShowOnLaunch(
             defaults: UserDefaults.standard,
             allGranted: center.allGranted,
             requiredGranted: center.requiredGranted
         ) {
-            showPermissions()
+            permissionsWindow.show(activate: !restoring)
         }
         guard !center.requiredGranted else { return }
         while let missing = PermissionKind.allCases.first(where: { $0.isRequired && !center.isGranted($0) }) {
@@ -83,21 +100,15 @@ extension KoettController {
         let center = permissionsWindow.model.center
         if PermissionOnboarding.shouldReopenAfterTermination(
             windowVisible: permissionsWindow.isVisible,
-            screenRecordingAsked: center.asked(.screenRecording),
+            screenRecordingAsked: permissionsWindow.model.pendingRequest == .screenRecording,
             screenRecordingGranted: center.isGranted(.screenRecording)
         ) {
             UserDefaults.standard.set(true, forKey: PermissionOnboarding.reopenAfterRelaunchKey)
         }
     }
 
-    /// Reopening Koett from Applications or Spotlight brings any visible
-    /// window back to the front, or opens the menu bar menu when none is open.
+    /// Explicit reopen always gives unfinished setup priority over History.
     func handleReopen() {
-        var surfacedWindow = false
-        if permissionsWindow.isVisible {
-            permissionsWindow.bringToFrontIfVisible()
-            surfacedWindow = true
-        }
         let otherVisibleWindows: [NSWindow] = [
             historyWindow?.window,
             dictionaryWindow?.window,
@@ -107,18 +118,20 @@ extension KoettController {
             guard let window, window.isVisible else { return nil }
             return window
         }
-        if !otherVisibleWindows.isEmpty {
+        switch PermissionOnboarding.reopenTarget(
+            requiredGranted: permissionsWindow.model.center.requiredGranted,
+            permissionsVisible: permissionsWindow.isVisible || permissionsWindow.postponed || startupErrorMessage != nil,
+            otherWindowsVisible: !otherVisibleWindows.isEmpty
+        ) {
+        case .permissions:
+            showPermissions()
+        case .otherWindows:
             NSApp.activate(ignoringOtherApps: true)
             for window in otherVisibleWindows {
                 window.makeKeyAndOrderFront(nil)
             }
-            surfacedWindow = true
+        case .menu:
+            statusItem?.button?.performClick(nil)
         }
-        if surfacedWindow { return }
-        if !permissionsWindow.model.center.requiredGranted {
-            showPermissions()
-            return
-        }
-        statusItem?.button?.performClick(nil)
     }
 }

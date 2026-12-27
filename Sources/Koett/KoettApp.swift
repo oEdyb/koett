@@ -224,6 +224,10 @@ private final class KoettDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationDidBecomeActive(_ notification: Notification) {
+        controller.permissionsWindow.applicationDidBecomeActive()
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         controller.notePermissionsBeforeTermination()
         controller.meeting.shutdown()

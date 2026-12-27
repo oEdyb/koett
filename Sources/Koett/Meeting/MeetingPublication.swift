@@ -54,8 +54,12 @@ enum MeetingPublication {
     }
 
     static func projections(at directory: URL, receipt: MeetingArtifact) throws -> MeetingProjections {
-        if let state: MeetingProjections = try MeetingFiles.optional(directory.appending(path: "projections.json")),
-           state.transcriptSHA256 == receipt.transcriptSHA256 { return state }
+        do {
+            if let state: MeetingProjections = try MeetingFiles.optional(directory.appending(path: "projections.json")),
+               state.transcriptSHA256 == receipt.transcriptSHA256 { return state }
+        } catch is DecodingError {
+            // History and export can be replayed from the verified transcript.
+        }
         return .init(transcriptSHA256: receipt.transcriptSHA256)
     }
 

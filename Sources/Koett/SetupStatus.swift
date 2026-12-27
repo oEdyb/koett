@@ -59,6 +59,22 @@ enum SetupStatus: Equatable, Sendable {
         }
     }
 
+    var setupHint: String {
+        switch self {
+        case .checkingMicrophone, .checkingAccessibility, .waitingForPermission:
+            "The first speech model download needs an internet connection."
+        default:
+            menuTitle
+        }
+    }
+
+    static func firstDictation(shortcut: String, hold: Bool) -> String {
+        let key = shortcut == "Either Option" ? "either Option key" : shortcut
+        return hold
+            ? "Click a text field. Hold \(key) while speaking, then release to paste."
+            : "Click a text field. Press \(key), speak, then press it again to paste."
+    }
+
     var overlayTitle: String {
         switch self {
         case .downloading(let model, let percent):

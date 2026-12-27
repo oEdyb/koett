@@ -7,9 +7,45 @@ final class PermissionsModel: ObservableObject {
     @Published var rows: [PermissionRow] = []
     @Published private(set) var isChecking = false
     let center: PermissionCenter
+    @Published var setupStatus: SetupStatus = .checkingMicrophone
+    @Published var setupFailure: String?
+    var onRetry: () -> Void = {}
+    var firstDictation: () -> String = { "Koett is ready." }
     var onRelaunch: () -> Void = {}
-    var onReturnToFront: () -> Void = {}
-    var onOpenedExternalPrompt: () -> Void = {}
+    private(set) var pendingRequest: PermissionKind?
+
+    var missingRequired: [PermissionKind] {
+        rows.filter { $0.kind.isRequired && !$0.allowed }.map(\.kind)
+    }
+
+    var setupMessage: String {
+        let missing = missingRequired.map(\.title)
+        return missing.isEmpty ? "Required permissions granted." :
+            "Dictation needs " + missing.joined(separator: " and ") + "."
+    }
+
+    var canFinish: Bool {
+        missingRequired.isEmpty && setupStatus == .ready && setupFailure == nil
+    }
+
+    func finishSetup(close: () -> Void) {
+        refresh()
+        if canFinish { close() }
+    }
+
+    func beginRequest(_ kind: PermissionKind) {
+        pendingRequest = kind
+    }
+
+    func shouldRestoreFocus(appActive: Bool, hasKeyWindow: Bool) -> Bool {
+        pendingRequest != nil && appActive && !hasKeyWindow
+    }
+
+    func returnedFromPrompt(for kind: PermissionKind? = nil) {
+        if let kind, pendingRequest != kind { return }
+        pendingRequest = nil
+        refresh()
+    }
 
     init(center: PermissionCenter) {
         self.center = center
@@ -29,13 +65,9 @@ final class PermissionsModel: ObservableObject {
         if action == .check {
             Task { await checkCapabilities([kind]) }
         } else {
-            if action == .openSettings || (action == .allow && kind != .microphone) {
-                onOpenedExternalPrompt()
-            }
+            beginRequest(kind)
             center.perform(action, for: kind) { [weak self] in
-                guard let self else { return }
-                self.refresh()
-                self.onReturnToFront()
+                self?.returnedFromPrompt(for: kind)
             }
             refresh()
         }
@@ -58,13 +90,12 @@ final class PermissionsWindowController: NSObject, NSWindowDelegate {
     let model: PermissionsModel
     private let window: NSWindow
     private var timer: Timer?
-    private var openedSystemSettings = false
-    private var settingsTerminationObserver: NSObjectProtocol?
+    var postponed: Bool { UserDefaults.standard.bool(forKey: PermissionOnboarding.postponedKey) }
 
     init(model: PermissionsModel) {
         self.model = model
         window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 480, height: 260),
+            contentRect: NSRect(x: 0, y: 0, width: 510, height: 260),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -80,67 +111,51 @@ final class PermissionsWindowController: NSObject, NSWindowDelegate {
         window.setContentSize(content.fittingSize)
         window.delegate = self
         window.center()
-        model.onReturnToFront = { [weak self] in self?.bringToFrontIfVisible() }
-        model.onOpenedExternalPrompt = { [weak self] in self?.openedSystemSettings = true }
     }
 
     var isVisible: Bool { window.isVisible }
 
-    func show() {
+    func show(activate: Bool = true) {
         model.refresh()
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
+        if activate {
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+        } else if !window.isVisible {
+            window.orderFront(nil)
+        }
         startTimer()
-        observeSystemSettingsTermination()
     }
 
-    func bringToFrontIfVisible() {
-        guard window.isVisible else { return }
-        NSApp.activate(ignoringOtherApps: true)
+    func applicationDidBecomeActive() {
+        guard window.isVisible,
+              model.shouldRestoreFocus(appActive: NSApp.isActive, hasKeyWindow: NSApp.keyWindow != nil)
+        else { return }
         window.makeKeyAndOrderFront(nil)
+    }
+
+    // Settings can close its window without quitting. Let macOS return focus
+    // naturally, including on cancellation. Never activate over a system sheet
+    // or an app the user switched to while a request was outstanding.
+    func windowDidBecomeKey(_ notification: Notification) {
+        model.returnedFromPrompt()
     }
 
     func windowWillClose(_ notification: Notification) {
+        UserDefaults.standard.set(!model.canFinish, forKey: PermissionOnboarding.postponedKey)
         timer?.invalidate()
         timer = nil
-        openedSystemSettings = false
-        if let settingsTerminationObserver {
-            NSWorkspace.shared.notificationCenter.removeObserver(settingsTerminationObserver)
-            self.settingsTerminationObserver = nil
-        }
+        model.returnedFromPrompt()
     }
 
     private func startTimer() {
         guard timer == nil else { return }
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self else { return }
-                if self.model.refresh() {
-                    self.openedSystemSettings = false
-                    self.bringToFrontIfVisible()
-                }
+                _ = self?.model.refresh()
             }
         }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
-    }
-
-    private func observeSystemSettingsTermination() {
-        guard settingsTerminationObserver == nil else { return }
-        settingsTerminationObserver = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didTerminateApplicationNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] notification in
-            let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-            guard app?.bundleIdentifier == "com.apple.systempreferences" else { return }
-            MainActor.assumeIsolated {
-                guard let self, self.openedSystemSettings else { return }
-                self.openedSystemSettings = false
-                self.model.refresh()
-                self.bringToFrontIfVisible()
-            }
-        }
     }
 }
 
@@ -150,10 +165,24 @@ struct PermissionsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
+            Text(model.setupMessage).font(.headline)
             ForEach(model.rows, id: \.kind) { row in
                 PermissionRowView(row: row, perform: { model.perform($0, for: row.kind) }, relaunch: model.onRelaunch)
             }
-            Text("Koett runs from the menu bar icon.")
+            HStack {
+                if let failure = model.setupFailure {
+                    Text(failure).foregroundStyle(.red)
+                    Spacer()
+                    Button("Retry Setup", action: model.onRetry)
+                } else if model.setupStatus == .ready {
+                    Text(model.firstDictation())
+                } else {
+                    Text(model.setupStatus.setupHint)
+                }
+            }
+            .font(.callout)
+            .frame(height: 36, alignment: .leading)
+            Text("Reopen Koett or choose Permissions… from the Koett menu bar icon.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             HStack {
@@ -162,12 +191,16 @@ struct PermissionsView: View {
                 }
                 .disabled(model.isChecking)
                 Spacer()
-                Button("Done", action: close)
+                if !model.canFinish {
+                    Button("Finish Later", action: close)
+                }
+                Button("Done") { model.finishSetup(close: close) }
+                    .disabled(!model.canFinish)
                     .keyboardShortcut(.defaultAction)
             }
         }
         .padding(20)
-        .frame(width: 480)
+        .frame(width: 550)
     }
 }
 
@@ -184,7 +217,7 @@ private struct PermissionRowView: View {
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(row.kind.title).font(.headline)
+                Text(row.kind.isRequired ? row.kind.title : "\(row.kind.title) (optional)").font(.headline)
                 Text(row.capability == false ? "Check failed" : row.kind.purpose)
                     .font(.callout).foregroundStyle(row.capability == false ? Color.red : Color.secondary)
             }

@@ -191,6 +191,35 @@ final class MeetingPublicationTests: XCTestCase {
         }, 2)
     }
 
+    @MainActor
+    func testMalformedProjectionsKeepVerifiedTranscriptVisibleAndReplayWithoutAudio() async throws {
+        let root = try meetingTestDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let history = TranscriptStore(fileURL: root.appending(path: "history.sqlite3"))
+        let export = root.appending(path: "vault")
+        let id = UUID()
+        let transcript: String
+        let note: String
+        do {
+            let bundle = try MeetingBundle.create(in: root, manifest: .init(id: id, startedAt: .now, exportDirectory: export))
+            let markdown = "Cedar meeting"
+            let receipt = try MeetingPublication.commit(markdown, bundle: bundle, backends: [:], fallback: false, assets: [])
+            transcript = bundle.directory.appending(path: receipt.fileName).path
+            let state = try MeetingPublication.replay(bundle: bundle, receipt: receipt, markdown: markdown, history: history)
+            note = try XCTUnwrap(state.vaultPath)
+            try Data("{".utf8).write(to: bundle.directory.appending(path: "projections.json"))
+        }
+        let list = try MeetingControl.query(.list(recoverable: true), root: root, history: history)
+        XCTAssertEqual(list.meetingList?.first?.transcriptPath, transcript)
+        let pending = await MeetingTranscription(root: root, history: history).replayAtLaunch()
+        XCTAssertTrue(pending.isEmpty)
+        let repaired = try MeetingControl.inspect(id: id, root: root)
+        XCTAssertEqual(repaired.transcriptPath, transcript)
+        XCTAssertEqual(repaired.vaultPath, note)
+        XCTAssertFalse(repaired.recoverable)
+        XCTAssertEqual(try history.page(query: "Cedar").count, 1)
+    }
+
     func testVaultAndHistoryFailuresAreIndependentAndTamperingIsDetected() throws {
         let root = try meetingTestDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
