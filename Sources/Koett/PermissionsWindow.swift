@@ -5,6 +5,7 @@ import SwiftUI
 @MainActor
 final class PermissionsModel: ObservableObject {
     @Published var rows: [PermissionRow] = []
+    @Published private(set) var environmentIssues: [PermissionEnvironmentIssue] = []
     @Published private(set) var isChecking = false
     let center: PermissionCenter
     @Published var setupStatus: SetupStatus = .checkingMicrophone
@@ -12,6 +13,10 @@ final class PermissionsModel: ObservableObject {
     var onRetry: () -> Void = {}
     var firstDictation: () -> String = { "Koett is ready." }
     var onRelaunch: () -> Void = {}
+    var onRevealInFinder: ([URL]) -> Void = { urls in
+        guard !urls.isEmpty else { return }
+        NSWorkspace.shared.activateFileViewerSelecting(urls)
+    }
     private(set) var pendingRequest: PermissionKind?
 
     var missingRequired: [PermissionKind] {
@@ -43,8 +48,16 @@ final class PermissionsModel: ObservableObject {
 
     func returnedFromPrompt(for kind: PermissionKind? = nil) {
         if let kind, pendingRequest != kind { return }
+        let completed = kind ?? pendingRequest
         pendingRequest = nil
+        if let completed, !center.isGranted(completed) {
+            center.markReturnedWithoutGrant(for: completed)
+        }
         refresh()
+    }
+
+    func revealInFinder(_ urls: [URL]) {
+        onRevealInFinder(urls)
     }
 
     init(center: PermissionCenter) {
@@ -58,6 +71,8 @@ final class PermissionsModel: ObservableObject {
         let next = PermissionKind.allCases.map(center.row)
         let newlyGranted = zip(previous, next).contains { !$0.allowed && $1.allowed }
         if next != rows { rows = next }
+        let nextIssues = center.environmentIssues
+        if nextIssues != environmentIssues { environmentIssues = nextIssues }
         return newlyGranted
     }
 
@@ -107,6 +122,7 @@ final class PermissionsWindowController: NSObject, NSWindowDelegate {
         let content = NSHostingView(rootView: PermissionsView(model: model) { [weak self] in
             self?.window.close()
         })
+        content.sizingOptions = .intrinsicContentSize
         window.contentView = content
         window.setContentSize(content.fittingSize)
         window.delegate = self
@@ -165,9 +181,23 @@ struct PermissionsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
+            if !model.environmentIssues.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(model.environmentIssues) { issue in
+                        EnvironmentIssueBanner(issue: issue) {
+                            model.revealInFinder(issue.revealURLs)
+                        }
+                    }
+                }
+            }
             Text(model.setupMessage).font(.headline)
             ForEach(model.rows, id: \.kind) { row in
-                PermissionRowView(row: row, perform: { model.perform($0, for: row.kind) }, relaunch: model.onRelaunch)
+                PermissionRowView(
+                    row: row,
+                    isChecking: model.isChecking,
+                    perform: { model.perform($0, for: row.kind) },
+                    relaunch: model.onRelaunch
+                )
             }
             HStack {
                 if let failure = model.setupFailure {
@@ -200,12 +230,49 @@ struct PermissionsView: View {
             }
         }
         .padding(20)
-        .frame(width: 550)
+        .frame(width: 620)
+    }
+}
+
+private struct EnvironmentIssueBanner: View {
+    let issue: PermissionEnvironmentIssue
+    let reveal: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+                .padding(.top, 2)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(issue.title)
+                    .font(.subheadline.weight(.semibold))
+                Text(issue.message)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            Button("Reveal in Finder", action: reveal)
+                .controlSize(.small)
+                .accessibilityLabel("Reveal in Finder")
+        }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.orange.opacity(0.12))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(Color.orange.opacity(0.35), lineWidth: 1)
+        )
+        .accessibilityElement(children: .contain)
     }
 }
 
 private struct PermissionRowView: View {
     let row: PermissionRow
+    let isChecking: Bool
     let perform: (PermissionRow.Action) -> Void
     let relaunch: () -> Void
 
@@ -220,16 +287,24 @@ private struct PermissionRowView: View {
                 Text(row.kind.isRequired ? row.kind.title : "\(row.kind.title) (optional)").font(.headline)
                 Text(row.capability == false ? "Check failed" : row.kind.purpose)
                     .font(.callout).foregroundStyle(row.capability == false ? Color.red : Color.secondary)
+                if !row.allowed && row.isStale {
+                    Text("An older Koett entry may be blocking this")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
             }
-            .fixedSize()
-            Spacer()
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
             if row.allowed {
                 if row.capability == false {
                     if row.kind == .screenRecording {
                         Button("Relaunch", action: relaunch)
                             .accessibilityLabel("Relaunch Koett")
                     }
+                    Button("Reset & Re-prompt") { perform(.resetAndPrompt) }
+                        .accessibilityLabel("Reset and re-prompt \(row.kind.title)")
                     Button("Retry", action: { perform(.check) })
+                        .disabled(isChecking)
                         .accessibilityLabel("Retry \(row.kind.title) check")
                 } else {
                     Label(row.capability == true ? "Ready" : "Allowed", systemImage: "checkmark.circle.fill")
@@ -239,6 +314,15 @@ private struct PermissionRowView: View {
                 if row.offersRelaunch {
                     Button("Relaunch", action: relaunch)
                         .accessibilityLabel("Relaunch Koett")
+                }
+                if row.kind == .systemAudio {
+                    Button("Test Audio") { perform(.check) }
+                        .disabled(isChecking)
+                        .accessibilityLabel("Test System Audio")
+                }
+                if row.isStale {
+                    Button("Reset & Re-prompt") { perform(.resetAndPrompt) }
+                        .accessibilityLabel("Reset and re-prompt \(row.kind.title)")
                 }
                 if let action = row.action {
                     Button(action == .allow ? "Allow" : "Open Settings") { perform(action) }

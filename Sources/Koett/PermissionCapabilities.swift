@@ -24,7 +24,7 @@ enum PermissionCapabilities {
             CFMachPortInvalidate(tap)
             return true
         case .systemAudio:
-            return UserDefaults.standard.bool(forKey: PermissionKind.systemAudioVerifiedKey)
+            return await systemAudio()
         case .screenRecording:
             do {
                 let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
@@ -54,6 +54,38 @@ enum PermissionCapabilities {
             guard input.error == nil, input.isConnected else { return false }
             if receipt.received.withLock({ $0 }) { return true }
             try await Task.sleep(for: .milliseconds(20))
+        }
+        return false
+    }
+
+    static func systemAudio(
+        makeSource: @MainActor () throws -> any MeetingAudioSource = { try MeetingSystemAudio() },
+        timeout: Duration = .milliseconds(1200),
+        defaults: UserDefaults = .standard
+    ) async -> Bool {
+        let source: any MeetingAudioSource
+        do {
+            source = try makeSource()
+        } catch {
+            return false
+        }
+        defer { source.stop() }
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline, !Task.isCancelled {
+            if source.ring.received.load(ordering: .acquiring) {
+                defaults.set(true, forKey: PermissionKind.systemAudioVerifiedKey)
+                return true
+            }
+            guard source.isConnected else { return false }
+            do {
+                try await Task.sleep(for: .milliseconds(20))
+            } catch {
+                return false
+            }
+        }
+        if !Task.isCancelled, source.ring.received.load(ordering: .acquiring) {
+            defaults.set(true, forKey: PermissionKind.systemAudioVerifiedKey)
+            return true
         }
         return false
     }

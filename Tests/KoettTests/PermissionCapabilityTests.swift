@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 @testable import Koett
+import Synchronization
 import XCTest
 
 @MainActor
@@ -58,6 +59,118 @@ final class PermissionCapabilityTests: XCTestCase {
             XCTFail("Start failure must be propagated")
         } catch {}
         XCTAssertEqual(input.stops, 1)
+    }
+
+    func testSystemAudioProbeSucceedsWhenFramesArriveAndPersistsVerification() async throws {
+        let name = "koett-sysaudio-pass-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        addTeardownBlock { UserDefaults(suiteName: name)?.removePersistentDomain(forName: name) }
+
+        let source = ProbeSystemAudioSource(connected: true)
+        let deliverTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(25))
+            source.ring.received.store(true, ordering: .releasing)
+        }
+        defer { deliverTask.cancel() }
+
+        let ok = await PermissionCapabilities.systemAudio(
+            makeSource: { source },
+            timeout: .milliseconds(300),
+            defaults: defaults
+        )
+        XCTAssertTrue(ok)
+        XCTAssertEqual(source.stops, 1)
+        XCTAssertTrue(defaults.bool(forKey: PermissionKind.systemAudioVerifiedKey))
+    }
+
+    func testSystemAudioProbeReturnsFalseWhenSourceThrows() async throws {
+        let name = "koett-sysaudio-throw-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        addTeardownBlock { UserDefaults(suiteName: name)?.removePersistentDomain(forName: name) }
+
+        let ok = await PermissionCapabilities.systemAudio(
+            makeSource: { throw NSError(domain: "Fixture", code: 2) },
+            timeout: .milliseconds(100),
+            defaults: defaults
+        )
+        XCTAssertFalse(ok)
+        XCTAssertFalse(defaults.bool(forKey: PermissionKind.systemAudioVerifiedKey))
+    }
+
+    func testSystemAudioProbeReturnsFalseWhenSourceDisconnects() async throws {
+        let name = "koett-sysaudio-disconnect-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        addTeardownBlock { UserDefaults(suiteName: name)?.removePersistentDomain(forName: name) }
+
+        let source = ProbeSystemAudioSource(connected: false)
+        let ok = await PermissionCapabilities.systemAudio(
+            makeSource: { source },
+            timeout: .milliseconds(300),
+            defaults: defaults
+        )
+        XCTAssertFalse(ok)
+        XCTAssertEqual(source.stops, 1)
+        XCTAssertFalse(defaults.bool(forKey: PermissionKind.systemAudioVerifiedKey))
+    }
+
+    func testSystemAudioProbeReturnsFalseOnTimeout() async throws {
+        let name = "koett-sysaudio-timeout-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        addTeardownBlock { UserDefaults(suiteName: name)?.removePersistentDomain(forName: name) }
+
+        let source = ProbeSystemAudioSource(connected: true)
+        let ok = await PermissionCapabilities.systemAudio(
+            makeSource: { source },
+            timeout: .milliseconds(45),
+            defaults: defaults
+        )
+        XCTAssertFalse(ok)
+        XCTAssertEqual(source.stops, 1)
+        XCTAssertFalse(defaults.bool(forKey: PermissionKind.systemAudioVerifiedKey))
+    }
+
+    func testExplicitSystemAudioCheckProbesWhenUnverifiedAndFlipsRowToReady() async throws {
+        let name = "koett-sysaudio-explicit-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        addTeardownBlock { UserDefaults(suiteName: name)?.removePersistentDomain(forName: name) }
+
+        var probed: [PermissionKind] = []
+        let center = PermissionCenter(
+            defaults: defaults,
+            capabilityProbe: { kind in
+                probed.append(kind)
+                return true
+            },
+            installedAppURLs: { _ in [] }
+        )
+
+        XCTAssertFalse(center.isGranted(.systemAudio))
+        XCTAssertFalse(center.row(.systemAudio).allowed)
+        XCTAssertNil(center.row(.systemAudio).capability)
+
+        await center.checkCapabilities([.systemAudio])
+
+        XCTAssertEqual(probed, [.systemAudio])
+        XCTAssertTrue(defaults.bool(forKey: PermissionKind.systemAudioVerifiedKey))
+        XCTAssertTrue(center.isGranted(.systemAudio))
+        XCTAssertTrue(center.row(.systemAudio).allowed)
+        XCTAssertEqual(center.row(.systemAudio).capability, true)
+    }
+}
+
+@MainActor
+private final class ProbeSystemAudioSource: MeetingAudioSource {
+    let ring = MeetingAudioRing(rate: 48_000, channels: 1, capacityFrames: 480)
+    var isConnected: Bool
+    private(set) var stops = 0
+
+    init(connected: Bool) {
+        self.isConnected = connected
+    }
+
+    func stop() {
+        stops += 1
+        ring.stop()
     }
 }
 
