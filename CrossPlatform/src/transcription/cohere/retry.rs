@@ -149,14 +149,25 @@ fn decode(
     let (left, right) = pcm.split_at(split);
     let mut result = TimedText::default();
     let right_start = offset + split as f32 / MODEL_SAMPLE_RATE as f32;
+    let mut marked_gap = false;
     for (piece, start) in [(left, offset), (right, right_start)] {
         if is_all_zero_pcm(piece) {
             continue;
         }
-        match attempt(piece, start)? {
-            Attempt::Complete(part) if !part.text.is_empty() => result.push(&part.text, part.words),
-            Attempt::Complete(_) => return failed("empty retry"),
-            Attempt::Unusable(reason) => return failed(reason),
+        let reason = match attempt(piece, start)? {
+            Attempt::Complete(part) if !part.text.is_empty() => {
+                result.push(&part.text, part.words);
+                continue;
+            }
+            Attempt::Complete(_) => "empty retry",
+            Attempt::Unusable(reason) => reason,
+        };
+        // Dictation still fails as a whole. For media, keep either recovered
+        // half and mark adjacent failures with one gap.
+        if !marked_gap {
+            let gap = failed(reason)?;
+            result.push(&gap.text, gap.words);
+            marked_gap = true;
         }
     }
     if result.text.is_empty() {
@@ -279,6 +290,31 @@ mod tests {
         })
         .unwrap();
         assert_eq!(recovered.text, "First.");
+    }
+
+    #[test]
+    fn media_keeps_a_recovered_half_on_either_side_of_a_gap() {
+        let pcm = vec![0.1; 2 * RATE];
+        for (left, right, expected) in [
+            (
+                complete("First.", 0.0, RATE),
+                Attempt::Unusable("repetition"),
+                "First. [inaudible]",
+            ),
+            (
+                Attempt::Complete(TimedText::default()),
+                complete("Second.", 1.0, RATE),
+                "[inaudible] Second.",
+            ),
+        ] {
+            let mut replies = [Attempt::Unusable("truncated"), left, right].into_iter();
+            let recovered = decode(&pcm, 0.0, Purpose::Media, |_, _| {
+                Ok(replies.next().unwrap())
+            })
+            .unwrap();
+            assert_eq!(recovered.text, expected);
+            assert_eq!(replies.len(), 0);
+        }
     }
 
     #[test]
