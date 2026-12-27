@@ -80,6 +80,33 @@ final class MeetingController {
         return capture?.clock.offset(hostTime)
     }
 
+    func beginDictation() {
+        guard state.phase == .recording || state.phase == .confirmStop,
+              let capture,
+              capture.activeDictationStart == nil else { return }
+        capture.activeDictationStart = capture.clock.offset()
+    }
+
+    func endDictation() {
+        guard let capture, let first = capture.activeDictationStart else { return }
+        capture.activeDictationStart = nil
+        let end = max(first, capture.clock.offset())
+        capture.dictationSpans.append(MeetingSpan(first: first, end: end))
+        try? capture.bundle.writeDictations(capture.dictationSpans)
+    }
+
+    private func finalizeDictations(in capture: Capture, cutoff: UInt64) {
+        if let first = capture.activeDictationStart {
+            capture.activeDictationStart = nil
+            if first <= cutoff {
+                capture.dictationSpans.append(MeetingSpan(first: first, end: cutoff))
+            }
+        }
+        if !capture.dictationSpans.isEmpty {
+            try? capture.bundle.writeDictations(capture.dictationSpans)
+        }
+    }
+
     @discardableResult
     func send(_ command: MeetingCommand) throws -> MeetingSnapshot {
         defer { publish() }
@@ -266,6 +293,7 @@ final class MeetingController {
     }
 
     private func drain(_ capture: Capture, intent: MeetingIntent, interruption: String? = nil) {
+        finalizeDictations(in: capture, cutoff: intent.cutoff)
         publish()
         timer?.invalidate()
         timer = nil
@@ -349,6 +377,8 @@ final class MeetingController {
         var nextRetry: [MeetingTrack: UInt64] = [:]
         var nextRouteCheck: [MeetingTrack: UInt64] = [:]
         var openedAt: [MeetingTrack: UInt64] = [:]
+        var activeDictationStart: UInt64?
+        var dictationSpans: [MeetingSpan] = []
 
         init(_ bundle: MeetingBundle) throws {
             self.bundle = bundle
@@ -360,7 +390,7 @@ final class MeetingController {
 extension KoettController {
     func makeMeetingController() -> MeetingController {
         let root = transcriptStore.databaseURL.deletingLastPathComponent().appending(path: "Meetings")
-        let controller = MeetingController(root: root, canStart: { [weak self] in self?.canStartSession == true },
+        let controller = MeetingController(root: root, canStart: { [weak self] in self?.canStartMeeting == true },
                                  reserve: { [weak self] reserved in
             guard let self else { return }
             if reserved {
@@ -392,7 +422,15 @@ extension KoettController {
         controller.process = { [weak self] id, progress in
             guard let self else { return }
             let mode = meetingMode, models = meetingModels
-            try await MeetingTranscription(root: root, history: history, mode: mode, models: models.root, dictionary: dictionaryStore.entries) {
+            let excludeDictations = meetingExcludeDictations
+            try await MeetingTranscription(
+                root: root,
+                history: history,
+                mode: mode,
+                models: models.root,
+                dictionary: dictionaryStore.entries,
+                excludeDictations: excludeDictations
+            ) {
                 try await models.prepare(mode, verify: true) { fraction in
                     Task { @MainActor in progress(.downloading, fraction) }
                 }
@@ -407,7 +445,11 @@ extension KoettController {
     }
 
     func replayMeetingPublications() {
-        let transcription = MeetingTranscription(root: meeting.root, history: transcriptStore)
+        let transcription = MeetingTranscription(
+            root: meeting.root,
+            history: transcriptStore,
+            excludeDictations: meetingExcludeDictations
+        )
         Task(priority: .background) {
             let pending = await transcription.replayAtLaunch()
             guard !Task.isCancelled else { return }

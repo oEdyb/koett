@@ -50,6 +50,7 @@ fn sample_seal() -> Seal {
             },
         },
         mark_issues: Vec::new(),
+        dictation_spans: Vec::new(),
     }
 }
 
@@ -696,6 +697,55 @@ fn lock_retry_waits_out_a_brief_scan_and_nothing_else() {
     });
     assert!(matches!(result, Err(std::fs::TryLockError::Error(_))));
     assert_eq!(calls, 1);
+}
+
+#[test]
+fn dictations_round_trip_and_missing_file_returns_empty() {
+    let root = TestRoot::new();
+    let bundle = Bundle::create(&root.0, manifest()).unwrap();
+    assert!(bundle.read_dictations().unwrap().is_empty());
+
+    let spans = vec![
+        Span {
+            first: Offset(16_000),
+            end: Offset(48_000),
+        },
+        Span {
+            first: Offset(64_000),
+            end: Offset(80_000),
+        },
+    ];
+    bundle.write_dictations(&spans).unwrap();
+    assert_eq!(bundle.read_dictations().unwrap(), spans);
+}
+
+#[test]
+fn legacy_seal_without_dictation_spans_deserializes_empty_and_nonempty_round_trips() {
+    let root = TestRoot::new();
+    let bundle = Bundle::create(&root.0, manifest()).unwrap();
+    fs::write(
+        bundle.directory().join(SEAL),
+        br#"{"cutoff":80000,"you":{"valid_bytes":30,"captured_until":40000},"other":{"valid_bytes":40,"captured_until":50000},"mark_issues":[]}"#,
+    )
+    .unwrap();
+    let legacy = bundle.read_seal().unwrap().unwrap();
+    assert!(legacy.dictation_spans.is_empty());
+
+    let spans = vec![Span {
+        first: Offset(16_000),
+        end: Offset(32_000),
+    }];
+    let with_spans = Seal {
+        dictation_spans: spans.clone(),
+        ..sample_seal()
+    };
+    bundle.write_seal(&with_spans).unwrap();
+    let raw: serde_json::Value = read_json(&bundle.directory().join(SEAL)).unwrap();
+    assert_eq!(
+        raw["dictation_spans"],
+        serde_json::json!([{"first": 16000, "end": 32000}])
+    );
+    assert_eq!(bundle.read_seal().unwrap(), Some(with_spans));
 }
 
 mod publish_gate;

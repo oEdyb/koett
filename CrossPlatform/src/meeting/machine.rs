@@ -762,6 +762,48 @@ fn status_resolves_live_or_disk_views_and_reports_missing_ids() {
     }
 }
 
+#[test]
+fn clamping_dictation_spans_bounds_overlapping_and_drops_empty_or_post_cutoff_spans() {
+    let clamped = session::clamp_dictation_spans(
+        vec![
+            Span {
+                first: Offset(16_000),
+                end: Offset(32_000),
+            },
+            Span {
+                first: Offset(40_000),
+                end: Offset(40_000),
+            },
+            Span {
+                first: Offset(48_000),
+                end: Offset(90_000),
+            },
+            Span {
+                first: Offset(64_000),
+                end: Offset(80_000),
+            },
+            Span {
+                first: Offset(70_000),
+                end: Offset(80_000),
+            },
+        ],
+        Offset(64_000),
+    );
+    assert_eq!(
+        clamped,
+        vec![
+            Span {
+                first: Offset(16_000),
+                end: Offset(32_000),
+            },
+            Span {
+                first: Offset(48_000),
+                end: Offset(64_000),
+            },
+        ]
+    );
+}
+
 fn published() -> Published {
     Published {
         artifact: Artifact {

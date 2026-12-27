@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use super::{Backend, CloseGoal, MeetingId, Offset, SessionInfo, TrackSeal, Tracks};
+use super::{Backend, CloseGoal, MeetingId, Offset, SessionInfo, Span, TrackSeal, Tracks};
 use crate::meeting::InterruptCause;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,6 +60,43 @@ enum BackendWire {
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "Offset")]
 struct OffsetWire(u64);
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Span")]
+struct SpanWire {
+    #[serde(with = "OffsetWire")]
+    first: Offset,
+    #[serde(with = "OffsetWire")]
+    end: Offset,
+}
+
+pub(super) mod spans_wire {
+    use super::*;
+
+    #[derive(Serialize, Deserialize)]
+    struct Item(#[serde(with = "SpanWire")] Span);
+
+    pub(crate) fn serialize<S: Serializer>(
+        spans: &[Span],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let items: Vec<Item> = spans.iter().copied().map(Item).collect();
+        items.serialize(serializer)
+    }
+
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<Span>, D::Error> {
+        let items = Vec::<Item>::deserialize(deserializer)?;
+        Ok(items.into_iter().map(|Item(span)| span).collect())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct DictationsFile {
+    #[serde(default, with = "spans_wire")]
+    pub(super) spans: Vec<Span>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Intent {
@@ -132,6 +169,8 @@ pub(crate) struct Seal {
     #[serde(flatten, with = "TracksWire")]
     pub(crate) tracks: Tracks<TrackSeal>,
     pub(crate) mark_issues: Vec<MarkIssue>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "spans_wire")]
+    pub(crate) dictation_spans: Vec<Span>,
 }
 
 #[derive(Serialize, Deserialize)]

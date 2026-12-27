@@ -23,6 +23,8 @@ fn controller(
         activity,
         disk_health: Tracks::default(),
         disconnected: Tracks::default(),
+        dictation_spans: Vec::new(),
+        open_dictation: None,
     };
     (controller, inbox, views)
 }

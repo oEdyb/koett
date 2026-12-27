@@ -235,6 +235,7 @@ fn offline_list_get_and_status_return_disk_data_and_paths_without_transcript_tex
         cutoff: Offset(32_000),
         tracks: Tracks::default(),
         mark_issues: vec![],
+        dictation_spans: vec![],
     })
     .unwrap();
     drop(held);

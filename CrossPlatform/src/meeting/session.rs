@@ -299,6 +299,19 @@ fn seal_capture(
     }
 }
 
+pub(super) fn clamp_dictation_spans(spans: Vec<Span>, cutoff: Offset) -> Vec<Span> {
+    spans
+        .into_iter()
+        .filter_map(|span| {
+            let end = span.end.min(cutoff);
+            (span.first < end).then_some(Span {
+                first: span.first,
+                end,
+            })
+        })
+        .collect()
+}
+
 pub(super) fn seal(
     bundle: &Bundle,
     cutoff: Option<Offset>,
@@ -314,10 +327,14 @@ pub(super) fn seal(
         you: read(Channel::You)?,
         other: read(Channel::Other)?,
     };
+    let cutoff = cutoff.unwrap_or(tracks.you.captured_until.max(tracks.other.captured_until));
+    let dictation_spans =
+        clamp_dictation_spans(bundle.read_dictations().unwrap_or_default(), cutoff);
     let seal = Seal {
-        cutoff: cutoff.unwrap_or(tracks.you.captured_until.max(tracks.other.captured_until)),
+        cutoff,
         tracks,
         mark_issues,
+        dictation_spans,
     };
     bundle.write_seal(&seal)?;
     Ok(seal)

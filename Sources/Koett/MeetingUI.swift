@@ -39,6 +39,22 @@ extension KoettController {
         refreshRecoverableMeetings()
     }
 
+    var dictationOwnsPill: Bool {
+        state == .recording || state == .transcribing
+    }
+
+    var meetingExcludeDictations: Bool {
+        get { MeetingBundle.excludeDictations(in: microphoneDefaults) }
+        set { microphoneDefaults.set(newValue, forKey: MeetingBundle.excludeDictationsDefaultsKey) }
+    }
+
+    func restoreMeetingPillIfNeeded() {
+        guard state == .ready, meeting.state.reservesForeground else { return }
+        var pill = meeting.snapshot
+        if pill.phase == .idle, meetingUI.failure.current != nil { pill.issue = nil }
+        recordingOverlay.showMeeting(pill, shown: meetingUI.shown)
+    }
+
     // MARK: Drawing
 
     /// Drawing and pins stay on while a meeting records or waits for a stop
@@ -46,7 +62,7 @@ extension KoettController {
     func followMeetingSketches(_ snapshot: MeetingSnapshot) {
         switch snapshot.phase {
         case .recording, .confirmStop:
-            guard let id = snapshot.id, meetingUI.sketchMeeting != id, drawWhileDictating, !sketchOverlay.isActive else { return }
+            guard !dictationOwnsPill, let id = snapshot.id, meetingUI.sketchMeeting != id, drawWhileDictating, !sketchOverlay.isActive else { return }
             startMeetingSketches(id, elapsedFrames: snapshot.elapsedFrames)
         case .starting:
             break
@@ -93,9 +109,11 @@ extension KoettController {
     func meetingSnapshotChanged(_ snapshot: MeetingSnapshot) {
         let now = ProcessInfo.processInfo.systemUptime
         meetingUI.shown = MeetingConfirmShown.follow(meetingUI.shown, key: snapshot.confirmation, now: now)
-        var pill = snapshot
-        if snapshot.phase == .idle, meetingUI.failure.current != nil { pill.issue = nil }
-        recordingOverlay.showMeeting(pill, shown: meetingUI.shown)
+        if !dictationOwnsPill {
+            var pill = snapshot
+            if snapshot.phase == .idle, meetingUI.failure.current != nil { pill.issue = nil }
+            recordingOverlay.showMeeting(pill, shown: meetingUI.shown)
+        }
         if snapshot.phase == .starting, meetingUI.lastPhase != .starting {
             let models = meetingModels, mode = meetingMode
             Task(priority: .utility) { try? await models.prepare(mode) }
@@ -130,7 +148,7 @@ extension KoettController {
 
     func sendMeetingCommand(_ command: MeetingCommand) {
         // A dictation owns the pill; a menu Start that slipped past validation must not replace it.
-        if case .start = command, !canStartSession { return }
+        if case .start = command, !canStartMeeting { return }
         do {
             try meeting.send(command)
             if case let .recover(id) = command {
@@ -204,12 +222,19 @@ extension KoettController {
                                   keyEquivalent: "")
             item.target = self
             item.representedObject = MeetingMenuItemAction(entry.action)
-            item.isEnabled = entry.action != nil && (entry.action != .start || canStartSession)
+            item.isEnabled = entry.action != nil && (entry.action != .start || canStartMeeting)
             if entry.action == .start, MeetingController.shortcutEnabled(in: microphoneDefaults) {
                 item.toolTip = meetingShortcut.displayName
             }
             menu.addItem(item)
         }
+        let excludeDictations = menuItem(
+            title: "Exclude Dictations from Meeting",
+            action: #selector(toggleMeetingExcludeDictations),
+            selected: meetingExcludeDictations
+        )
+        excludeDictations.toolTip = "Hides your spoken dictations from the meeting transcript while keeping the other side and raw meeting audio intact."
+        menu.addItem(excludeDictations)
         guard !meetingUI.recoverable.isEmpty else { return }
         let submenu = NSMenu(title: "Recover Meeting")
         for status in meetingUI.recoverable {
@@ -234,6 +259,11 @@ extension KoettController {
             let press = MeetingPress(key: key, at: ProcessInfo.processInfo.systemUptime)
             if let command = choice.command(press, shown: meetingUI.shown) { sendMeetingCommand(command) }
         }
+    }
+
+    @objc func toggleMeetingExcludeDictations() {
+        meetingExcludeDictations.toggle()
+        rebuildMenu()
     }
 
     @objc func recoverMeeting(_ sender: NSMenuItem) {
@@ -308,7 +338,7 @@ extension KoettController: NSMenuItemValidation {
         switch item.action {
         case #selector(meetingMenuAction(_:)):
             switch (item.representedObject as? MeetingMenuItemAction)?.action {
-            case .start: return canStartSession
+            case .start: return canStartMeeting
             case .stop: return true
             case let .choose(choice, key):
                 let press = MeetingPress(key: key, at: ProcessInfo.processInfo.systemUptime)

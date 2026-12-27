@@ -195,17 +195,55 @@ pub(super) fn transcribe(
     }
     batch.decode(&mut points)?;
     check_cancelled(cancelled)?;
-    render(bundle, seal, points, &settings.dictionary, batch.fallback)
+    render(
+        bundle,
+        seal,
+        points,
+        &settings.dictionary,
+        batch.fallback,
+        settings.meeting.exclude_dictations,
+    )
 }
 
 #[cfg(test)]
 pub(super) fn render_marks(bundle: &Bundle, seal: &Seal) -> Result<Rendered, String> {
-    render(bundle, seal, mark_points(bundle, seal)?, &[], false)
+    render(bundle, seal, mark_points(bundle, seal)?, &[], false, true)
 }
 
 fn mark_points(bundle: &Bundle, seal: &Seal) -> Result<Vec<Point>, String> {
     let marks = list_marks(bundle.directory(), Some(seal)).map_err(|err| err.to_string())?;
     Ok(marks.into_iter().map(Point::Mark).collect())
+}
+
+fn effective_dictation_spans(bundle: &Bundle, seal: &Seal) -> Vec<Span> {
+    if !seal.dictation_spans.is_empty() {
+        seal.dictation_spans.clone()
+    } else {
+        super::session::clamp_dictation_spans(
+            bundle.read_dictations().unwrap_or_default(),
+            seal.cutoff,
+        )
+    }
+}
+
+fn in_dictation_span(word: &SpeechWord, spans: &[Span]) -> bool {
+    if word.channel != Channel::You {
+        return false;
+    }
+    let midpoint = u64::midpoint(word.span.first.0, word.span.end.0);
+    spans
+        .iter()
+        .any(|span| span.first.0 <= midpoint && midpoint <= span.end.0)
+}
+
+fn filter_dictation_words(points: Vec<Point>, spans: &[Span]) -> Vec<Point> {
+    if spans.is_empty() {
+        return points;
+    }
+    points
+        .into_iter()
+        .filter(|point| !matches!(point, Point::Word(word) if in_dictation_span(word, spans)))
+        .collect()
 }
 
 fn render(
@@ -214,7 +252,14 @@ fn render(
     points: Vec<Point>,
     dictionary: &[DictionaryEntry],
     fallback: bool,
+    exclude_dictations: bool,
 ) -> Result<Rendered, String> {
+    let points = if exclude_dictations {
+        let spans = effective_dictation_spans(bundle, seal);
+        filter_dictation_words(points, &spans)
+    } else {
+        points
+    };
     let utc = OffsetDateTime::from_unix_timestamp_nanos(
         i128::from(bundle.manifest().info.started_at_ms) * 1_000_000,
     )

@@ -31,7 +31,7 @@ extension KoettController {
     }
 
     func startRecordingIfReady() {
-        guard canStartSession else {
+        guard canStartDictation else {
             showUpdateReservationNoticeIfNeeded()
             return
         }
@@ -39,6 +39,7 @@ extension KoettController {
         do {
             try startRecording()
         } catch {
+            meeting.endDictation()
             state = .ready
             recordingOverlay.showError(
                 (error as NSError).domain == "Koett.Microphone"
@@ -55,7 +56,7 @@ extension KoettController {
 
     func startRecording() throws {
         defer {
-            if state == .ready { microphonePreview?.refresh() }
+            if state == .ready && !meeting.state.reservesForeground { microphonePreview?.refresh() }
         }
         switch speechEngine {
         case .cohereTranscribe2Nano, .cohereTranscribe2, .parakeetV3, .parakeet110m:
@@ -65,6 +66,7 @@ extension KoettController {
         }
 
         state = .recording
+        meeting.beginDictation()
         if let recorder {
             let session = beginDictationSession()
             recordingOverlay.start(recorder: recorder,
@@ -129,6 +131,7 @@ extension KoettController {
 
     func handleMicrophoneFailure(_ recorder: MicrophoneRecorder, url: URL) -> Bool {
         guard let error = recorder.recordingError else { return false }
+        meeting.endDictation()
         if preserveFailedRecording(url) != nil {
             recordingOverlay.showError(error.localizedDescription, keepUntilClicked: true)
         }
@@ -156,10 +159,12 @@ extension KoettController {
         guard let active = activeDictationID, session == nil || session == active else { return }
         switch state {
         case .recording:
+            meeting.endDictation()
             activeDictationID = nil
             discardSketches(active)
             discardRecording()
         case .transcribing:
+            meeting.endDictation()
             activeDictationID = nil
             discardSketches(active)
             recordingOverlay.stop()
@@ -193,6 +198,7 @@ extension KoettController {
     }
 
     private func discardRecording() {
+        meeting.endDictation()
         mediaPauseTask?.cancel()
         recordingOverlay.stop()
         let live = nemotronRecorder
@@ -216,6 +222,7 @@ extension KoettController {
     }
 
     func stopRecording(releaseEventTimestamp: TimeInterval, captureTarget: @MainActor () -> PasteTarget? = PasteTarget.capture) {
+        meeting.endDictation()
         automaticPasteTarget = captureTarget()
         mediaPauseTask?.cancel()
         recordingOverlay.stop()
@@ -334,6 +341,8 @@ extension KoettController {
                 words: Self.timedWords(rawText, result),
                 model: speechEngine.displayName,
                 session: session,
+                audioURL: url,
+                durationMS: Int64((result.duration * 1_000).rounded()),
                 deliveredText: &deliveredText
             )
             guard case .pasted(let text, let textReadyAt, let pastePostedAt) = completion else { return }
@@ -430,7 +439,7 @@ extension KoettController {
         }
 
         let asrReadyAt = ProcessInfo.processInfo.systemUptime
-        cleanup(recoveryURL)
+        defer { cleanup(recoveryURL) }
 
         var deliveredText: String?
         do {
@@ -439,6 +448,8 @@ extension KoettController {
                 words: SketchLinking.estimateWords(rawText, start: 0, end: Float(duration)),
                 model: speechEngine.displayName,
                 session: session,
+                audioURL: recoveryError == nil ? recoveryURL : nil,
+                durationMS: Int64((duration * 1_000).rounded()),
                 deliveredText: &deliveredText
             )
             guard case .pasted(let text, let textReadyAt, let pastePostedAt) = completion else { return }
@@ -476,6 +487,8 @@ extension KoettController {
                 words: Self.timedWords(rawText, result),
                 model: "\(speechEngine.offlineEngine.displayName) (Nemotron recovery)",
                 session: session,
+                audioURL: url,
+                durationMS: Int64((result.duration * 1_000).rounded()),
                 deliveredText: &deliveredText
             )
             guard case .pasted(let text, let textReadyAt, let pastePostedAt) = completion else { return true }
@@ -517,6 +530,8 @@ extension KoettController {
         words: [TimedWord],
         model: String,
         session: UInt64,
+        audioURL: URL? = nil,
+        durationMS: Int64 = 0,
         deliveredText: inout String?
     ) async throws -> Completion {
         defer { showPermissionsIfSketchesNeededScreen() }
@@ -539,7 +554,7 @@ extension KoettController {
                 return .finished
             }
             guard claimDelivery(session) else { return .finished }
-            try saveTranscript(prepared)
+            try saveTranscript(prepared, audioURL: audioURL, durationMS: durationMS)
             if sketched.drawingFailed {
                 recordingOverlay.showError("Text saved · Drawing failed", keepUntilClicked: true)
             }
@@ -554,12 +569,20 @@ extension KoettController {
         var drawingLanded = true
         if let sheet = sketched.sheet {
             let delivery = try await deliverSketch(text: final.text, png: sheet, prepared: readyToPaste) {
-                self.persistTranscript(final.text, model: final.model, rawText: final.rawText, keepAsLast: true, image: sheet)
+                self.persistDictationTranscript(
+                    final.text,
+                    model: final.model,
+                    rawText: final.rawText,
+                    keepAsLast: true,
+                    image: sheet,
+                    audioURL: audioURL,
+                    durationMS: durationMS
+                )
             }
             pastePostedAt = delivery.postedAt
             drawingLanded = delivery.drawingLanded
         } else {
-            pastePostedAt = try deliver(final, readyToPaste: readyToPaste)
+            pastePostedAt = try deliver(final, readyToPaste: readyToPaste, audioURL: audioURL, durationMS: durationMS)
         }
         if let sheet = sketched.sheet, !drawingLanded {
             recordingOverlay.showPartial(textLanded: true, text: final.text, png: sheet)
@@ -621,7 +644,12 @@ extension KoettController {
         }
     }
 
-    private func deliver(_ transcript: PreparedDictation, readyToPaste: Bool) throws -> TimeInterval {
+    private func deliver(
+        _ transcript: PreparedDictation,
+        readyToPaste: Bool,
+        audioURL: URL? = nil,
+        durationMS: Int64 = 0
+    ) throws -> TimeInterval {
         try DictationDelivery.deliver(
             transcript.text,
             writeToClipboard: { text in
@@ -633,23 +661,89 @@ extension KoettController {
             },
             postPaste: { readyToPaste && self.pasteAtCursor() },
             persist: {
-                persistTranscript(
+                persistDictationTranscript(
                     transcript.text,
                     model: transcript.model,
                     rawText: transcript.rawText,
-                    keepAsLast: true
+                    keepAsLast: true,
+                    audioURL: audioURL,
+                    durationMS: durationMS
                 )
             }
         )
     }
 
-    private func saveTranscript(_ transcript: PreparedDictation) throws {
-        persistTranscript(
+    private func saveTranscript(
+        _ transcript: PreparedDictation,
+        audioURL: URL? = nil,
+        durationMS: Int64 = 0
+    ) throws {
+        persistDictationTranscript(
             transcript.text,
             model: transcript.model,
             rawText: transcript.rawText,
-            keepAsLast: true
+            keepAsLast: true,
+            audioURL: audioURL,
+            durationMS: durationMS
         )
+    }
+
+    @discardableResult
+    private func persistDictationTranscript(
+        _ text: String,
+        model: String,
+        rawText: String? = nil,
+        keepAsLast: Bool = false,
+        image: Data? = nil,
+        audioURL: URL? = nil,
+        durationMS: Int64 = 0
+    ) -> TranscriptPersistence.Outcome {
+        let record = TranscriptRecord(text: text, model: model, rawText: rawText)
+        if keepAsLast && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            lastTranscript = text
+            lastTranscriptImage = image
+        }
+        let archiveRequest: TranscriptPersistence.AudioArchiveRequest? = audioURL.flatMap { sourceURL in
+            guard record.hasText, let stagedURL = stageDictationAudioForArchive(sourceURL) else { return nil }
+            return TranscriptPersistence.AudioArchiveRequest(
+                url: stagedURL,
+                durationMS: max(0, durationMS),
+                store: historyAudioStore,
+                removeSource: true
+            )
+        }
+        let outcome = transcriptPersistence.enqueue(
+            record,
+            keepAsLast: keepAsLast,
+            audioArchive: archiveRequest
+        ) { [weak self] outcome in
+            if let warning = outcome.warning {
+                self?.recordingOverlay.showError(warning, keepUntilClicked: true)
+            }
+            self?.rebuildMenu()
+            if AssistantAvailability.isEnabled { self?.assistantPanel.showStorageWarning(outcome.warning) }
+        }
+        presentTranscriptRecovery(record, outcome: outcome, image: image)
+        return outcome
+    }
+
+    private func stageDictationAudioForArchive(_ sourceURL: URL) -> URL? {
+        let fileManager = FileManager.default
+        guard fileManager.fileExists(atPath: sourceURL.path) else { return nil }
+        let stagedURL = fileManager.temporaryDirectory
+            .appendingPathComponent("koett-archive-\(UUID().uuidString).wav")
+        do {
+            try fileManager.linkItem(at: sourceURL, to: stagedURL)
+            return stagedURL
+        } catch {
+            do {
+                try fileManager.copyItem(at: sourceURL, to: stagedURL)
+                return stagedURL
+            } catch {
+                fputs("Warning: dictation audio could not be staged for history: \(error.localizedDescription)\n", stderr)
+                return nil
+            }
+        }
     }
 
     private var decodeProgressHandler: @Sendable (Double) -> Void {

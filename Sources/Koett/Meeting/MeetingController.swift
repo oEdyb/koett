@@ -28,6 +28,13 @@ struct MeetingState: Equatable, Sendable {
 
     var reservesForeground: Bool { phase != .idle && phase != .processing }
 
+    var allowsConcurrentDictation: Bool {
+        switch phase {
+        case .idle, .recording, .confirmStop, .processing: true
+        case .starting, .saving: false
+        }
+    }
+
     mutating func transition(_ event: Event) -> Result {
         switch event {
         case let .start(id):

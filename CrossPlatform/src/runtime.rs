@@ -56,7 +56,7 @@ pub enum EngineCommand {
 #[cfg(target_os = "linux")]
 impl EngineCommand {
     pub(crate) fn conflicts_with_meeting(&self) -> bool {
-        !matches!(self, Self::Meeting(_) | Self::MeetingEvent(_) | Self::Quit)
+        matches!(self, Self::SwitchModel(_) | Self::Media(_))
     }
 }
 
@@ -455,6 +455,7 @@ fn run(
                 if ask.take_question().is_some()
                     && let Some(active) = recording.take()
                 {
+                    meetings.end_dictation(Instant::now());
                     active.discard(if cancel {
                         "question cancelled"
                     } else {
@@ -654,6 +655,8 @@ fn run(
                         sessions.begin();
                         let levels = active.levels.clone();
                         recording = Some(active);
+                        #[cfg(target_os = "linux")]
+                        meetings.begin_dictation(Instant::now());
                         set_status(&updates, &mut status, AppStatus::Recording);
                         let _ = updates.send(EngineUpdate::RecordingStarted(levels));
                     }
@@ -674,6 +677,8 @@ fn run(
                 let Some(active) = recording.take() else {
                     continue;
                 };
+                #[cfg(target_os = "linux")]
+                meetings.end_dictation(Instant::now());
                 set_status(&updates, &mut status, AppStatus::Transcribing);
 
                 #[cfg(all(target_os = "linux", feature = "ask"))]
@@ -767,6 +772,8 @@ fn run(
             EngineCommand::Cancel if status == AppStatus::Recording => {
                 sessions.cancel_current();
                 if let Some(active) = recording.take() {
+                    #[cfg(target_os = "linux")]
+                    meetings.end_dictation(Instant::now());
                     active.discard("cancelled");
                 }
                 #[cfg(all(target_os = "linux", feature = "ask"))]
@@ -785,6 +792,11 @@ fn run(
             | EngineCommand::Cancel => {}
         }
     }
+    if let Some(active) = recording.take() {
+        #[cfg(target_os = "linux")]
+        meetings.end_dictation(Instant::now());
+        active.discard("Koett quit while recording");
+    }
     #[cfg(target_os = "linux")]
     meetings.shutdown();
     crate::formatting::CANCELLED.store(true, Ordering::Release);
@@ -793,9 +805,6 @@ fn run(
         let _ = worker.join();
     }
     drop(cleaner);
-    if let Some(active) = recording.take() {
-        active.discard("Koett quit while recording");
-    }
     resume_media();
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     drop(media_job);
@@ -1561,5 +1570,30 @@ mod tests {
             model_name(Path::new("models/parakeet-110m")),
             "parakeet-110m"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn dictation_and_ask_commands_do_not_conflict_with_meetings() {
+        for allowed in [
+            EngineCommand::Start,
+            EngineCommand::Stop,
+            EngineCommand::Toggle,
+            EngineCommand::Cancel,
+            EngineCommand::Ask,
+            EngineCommand::CancelAsk,
+            EngineCommand::AskStart,
+            EngineCommand::AskStop,
+            EngineCommand::Formatting(crate::formatting::Formatting::default()),
+            EngineCommand::CancelMedia,
+            EngineCommand::Quit,
+            EngineCommand::Meeting(MeetingCall::desktop(
+                crate::meeting::MeetingRequest::Shortcut,
+            )),
+        ] {
+            assert!(!allowed.conflicts_with_meeting());
+        }
+        assert!(EngineCommand::SwitchModel(model::LocalModel::Compact).conflicts_with_meeting());
+        assert!(EngineCommand::Media("https://example.com".into()).conflicts_with_meeting());
     }
 }

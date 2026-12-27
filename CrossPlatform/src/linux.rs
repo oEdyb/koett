@@ -54,6 +54,7 @@ pub(super) fn runtime_test_guard() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let guard = LOCK.lock().unwrap();
     QUIT_BUSY.store(false, std::sync::atomic::Ordering::Release);
+    MEETING_ACTIVITY.store(MeetingActivity::Idle as u8, Ordering::Release);
     guard
 }
 
@@ -261,7 +262,9 @@ impl ksni::Tray for LinuxTray {
             MenuItem::Separator,
             send(
                 recording.label,
-                recording.enabled && !(self.status == "Ready" && quit_busy()),
+                recording.enabled
+                    && !(self.status == "Ready"
+                        && QUIT_BUSY.load(std::sync::atomic::Ordering::Acquire)),
                 TrayAction::Toggle,
             ),
             #[cfg(feature = "ask")]
@@ -1955,6 +1958,95 @@ mod queued_capture_tests {
         }
         assert!(!capture_requested(&AppStatus::Ready, &EngineCommand::Stop));
     }
+
+    #[test]
+    fn dictation_and_ask_are_admitted_during_active_meetings_while_media_switch_and_quit_stay_guarded()
+     {
+        let _guard = runtime_test_guard();
+        MEETING_ACTIVITY.store(MeetingActivity::Reserved as u8, Ordering::Release);
+
+        let (engine, received, _updates) = EngineHandle::controlled();
+        let (tray_sender, tray_messages) = mpsc::channel();
+        let mut app = LinuxEngine::new(engine);
+        app.status = AppStatus::Ready;
+        app.meeting_updates = Some(TrayUpdates {
+            sender: tray_sender,
+        });
+
+        assert!(app.quit_busy());
+        assert!(quit_busy());
+        assert!(matches!(
+            app.dispatch(TrayAction::Quit, None, || None),
+            DispatchControl::Continue
+        ));
+
+        let media = app.current_media(None);
+        assert_eq!(media["ok"], false);
+        assert_eq!(media["error"]["message"], MEETING_BUSY_MESSAGE);
+
+        for blocked in [
+            EngineCommand::SwitchModel(crate::model::LocalModel::Compact),
+            EngineCommand::Media("https://example.com".into()),
+        ] {
+            app.command(blocked, || None);
+            assert!(received.try_recv().is_err());
+            assert!(matches!(
+                tray_messages.try_recv(),
+                Ok(TrayMessage::Meeting(MeetingUpdate::Issue(message)))
+                    if message == MEETING_BUSY_MESSAGE
+            ));
+        }
+
+        // Formatting is admitted during an active meeting.
+        app.command(
+            EngineCommand::Formatting(crate::formatting::Formatting::default()),
+            || None,
+        );
+        assert!(matches!(
+            received.try_recv(),
+            Ok(EngineCommand::Formatting(_))
+        ));
+        app.configuration_pending = false;
+
+        // Dictation Start/Toggle/Stop/Cancel and Ask commands are admitted during an active meeting.
+        for command in [
+            EngineCommand::Start,
+            EngineCommand::Toggle,
+            EngineCommand::Ask,
+            EngineCommand::AskStart,
+        ] {
+            app.capture_pending = false;
+            app.stop_sent = false;
+            app.status = AppStatus::Ready;
+            app.command(command, || Some(77));
+            assert!(received.try_recv().is_ok());
+        }
+
+        app.capture_pending = false;
+        app.capture_is_ask = false;
+        app.stop_sent = false;
+        app.status = AppStatus::Recording;
+        app.command(EngineCommand::Stop, || Some(77));
+        assert!(matches!(received.try_recv(), Ok(EngineCommand::Stop)));
+
+        app.capture_pending = false;
+        app.stop_sent = false;
+        app.status = AppStatus::Recording;
+        app.command(EngineCommand::Cancel, || None);
+        assert!(matches!(received.try_recv(), Ok(EngineCommand::Cancel)));
+
+        // Tray Record item stays enabled while a meeting is recording.
+        QUIT_BUSY.store(false, std::sync::atomic::Ordering::Release);
+        let (action_sender, _) = mpsc::channel();
+        let tray = LinuxTray::new(action_sender, "Ready".into());
+        let ksni::MenuItem::Standard(record) = ksni::Tray::menu(&tray).remove(2) else {
+            panic!("missing recording menu item");
+        };
+        assert_eq!(record.label, "Record");
+        assert!(record.enabled);
+
+        MEETING_ACTIVITY.store(MeetingActivity::Idle as u8, Ordering::Release);
+    }
 }
 
 struct LinuxEngine {
@@ -2002,7 +2094,7 @@ impl LinuxEngine {
                 }
             }
         } else if let Some(output) = command.strip_prefix("menu-format ") {
-            if self.quit_busy() || self.status != AppStatus::Ready {
+            if self.ordinary_busy() || self.status != AppStatus::Ready {
                 menu_preferences::error("Finish recording or processing before changing formatting")
             } else {
                 match Settings::load() {
@@ -2150,10 +2242,13 @@ impl LinuxEngine {
         {
             return;
         }
-        if matches!(
-            command,
-            EngineCommand::SwitchModel(_) | EngineCommand::Formatting(_)
-        ) && (self.quit_busy() || self.status != AppStatus::Ready)
+        if matches!(command, EngineCommand::SwitchModel(_))
+            && (self.quit_busy() || self.status != AppStatus::Ready)
+        {
+            return;
+        }
+        if matches!(command, EngineCommand::Formatting(_))
+            && (self.ordinary_busy() || self.status != AppStatus::Ready)
         {
             return;
         }

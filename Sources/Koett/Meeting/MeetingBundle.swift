@@ -17,10 +17,40 @@ struct MeetingIntent: Codable, Equatable, Sendable {
     var issue: String? = nil
 }
 
+struct MeetingSpan: Codable, Equatable, Sendable {
+    let first: UInt64
+    let end: UInt64
+}
+
 struct MeetingSeal: Codable, Equatable, Sendable {
     let intent: MeetingIntent
     let tracks: [MeetingTrack: MeetingTrackSeal]
     var markIssues: [String] = []
+    var dictationSpans: [MeetingSpan] = []
+
+    init(
+        intent: MeetingIntent,
+        tracks: [MeetingTrack: MeetingTrackSeal],
+        markIssues: [String] = [],
+        dictationSpans: [MeetingSpan] = []
+    ) {
+        self.intent = intent
+        self.tracks = tracks
+        self.markIssues = markIssues
+        self.dictationSpans = dictationSpans
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case intent, tracks, markIssues, dictationSpans
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        intent = try container.decode(MeetingIntent.self, forKey: .intent)
+        tracks = try container.decode([MeetingTrack: MeetingTrackSeal].self, forKey: .tracks)
+        markIssues = try container.decodeIfPresent([String].self, forKey: .markIssues) ?? []
+        dictationSpans = try container.decodeIfPresent([MeetingSpan].self, forKey: .dictationSpans) ?? []
+    }
 }
 
 enum MeetingBundleError: Error {
@@ -29,6 +59,12 @@ enum MeetingBundleError: Error {
 }
 
 final class MeetingBundle {
+    static let excludeDictationsDefaultsKey = "meetingExcludeDictations"
+
+    static func excludeDictations(in defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: excludeDictationsDefaultsKey) as? Bool ?? true
+    }
+
     let directory: URL
     let manifest: MeetingManifest
     private let lock: FileHandle
@@ -90,6 +126,14 @@ final class MeetingBundle {
 
     static func write<T: Encodable>(_ value: T, _ name: String, in directory: URL) throws {
         let fullSync = ["intent.json", "seal.json", "receipt.json"].contains(name)
+        if var seal = value as? MeetingSeal, name == "seal.json", seal.dictationSpans.isEmpty {
+            let spans = (try? readDictations(in: directory)) ?? []
+            if !spans.isEmpty {
+                seal.dictationSpans = clamp(spans, to: seal.intent.cutoff)
+                try MeetingFiles.write(JSONEncoder().encode(seal), to: directory.appending(path: name), fullSync: fullSync)
+                return
+            }
+        }
         try MeetingFiles.write(JSONEncoder().encode(value), to: directory.appending(path: name), fullSync: fullSync)
     }
 
@@ -97,7 +141,31 @@ final class MeetingBundle {
         try MeetingFiles.optional(directory.appending(path: name))
     }
 
-    func seal(_ intent: MeetingIntent? = nil, markIssues: [String] = []) throws -> MeetingSeal {
+    func readDictations() throws -> [MeetingSpan] {
+        try Self.readDictations(in: directory)
+    }
+
+    static func readDictations(in directory: URL) throws -> [MeetingSpan] {
+        try MeetingFiles.optional(directory.appending(path: "dictations.json")) ?? []
+    }
+
+    func writeDictations(_ spans: [MeetingSpan]) throws {
+        try write(spans, "dictations.json")
+    }
+
+    static func clamp(_ spans: [MeetingSpan], to cutoff: UInt64) -> [MeetingSpan] {
+        spans.compactMap { span in
+            guard span.first <= cutoff, span.end >= span.first else { return nil }
+            if span.first == cutoff && span.end > cutoff { return nil }
+            return MeetingSpan(first: span.first, end: min(span.end, cutoff))
+        }
+    }
+
+    func seal(
+        _ intent: MeetingIntent? = nil,
+        markIssues: [String] = [],
+        dictationSpans: [MeetingSpan]? = nil
+    ) throws -> MeetingSeal {
         let saved: MeetingIntent? = intent == nil ? try read("intent.json") : intent
         let tracks = try Dictionary(uniqueKeysWithValues: MeetingTrack.allCases.map { track in
             let path = audio(track)
@@ -107,8 +175,14 @@ final class MeetingBundle {
             return (track, extent)
         })
         let cutoff = saved?.cutoff ?? tracks.values.map(\.capturedUntil).max() ?? 0
-        let result = MeetingSeal(intent: saved ?? .init(cutoff: cutoff, goal: .interrupted), tracks: tracks, markIssues: markIssues)
-        try write(result, "seal.json")
+        let loadedSpans = try dictationSpans ?? readDictations()
+        let result = MeetingSeal(
+            intent: saved ?? .init(cutoff: cutoff, goal: .interrupted),
+            tracks: tracks,
+            markIssues: markIssues,
+            dictationSpans: Self.clamp(loadedSpans, to: cutoff)
+        )
+        try MeetingFiles.write(JSONEncoder().encode(result), to: directory.appending(path: "seal.json"), fullSync: true)
         return result
     }
 

@@ -9,7 +9,7 @@ use super::bundle::Bundle;
 use super::bundle::records::Intent;
 use super::bundle::scan::{DiskState, scan, scan_all};
 use super::job::{process_job, run_in_background};
-use super::session::{capture_bundle, drain, open, persist_intent};
+use super::session::{capture_bundle, clamp_dictation_spans, drain, open, persist_intent};
 use super::*;
 use crate::runtime::{EngineCommand, EngineUpdate};
 use crate::settings::Settings;
@@ -26,6 +26,8 @@ pub(crate) struct MeetingController {
     activity: &'static AtomicU8,
     disk_health: Tracks<bool>,
     disconnected: Tracks<Option<Instant>>,
+    dictation_spans: Vec<Span>,
+    open_dictation: Option<Offset>,
 }
 
 enum Worker {
@@ -81,6 +83,8 @@ impl MeetingController {
             activity,
             disk_health: Tracks::default(),
             disconnected: Tracks::default(),
+            dictation_spans: Vec::new(),
+            open_dictation: None,
         }
     }
 
@@ -121,6 +125,8 @@ impl MeetingController {
         if previous.is_none() && self.active.id().is_some() {
             self.disconnected = Tracks::default();
             self.disk_health = Tracks::default();
+            self.dictation_spans.clear();
+            self.open_dictation = None;
         }
     }
 
@@ -205,6 +211,40 @@ impl MeetingController {
 
     pub(crate) fn reserves_engine(&self) -> bool {
         self.active.reserves_engine()
+    }
+
+    pub(crate) fn begin_dictation(&mut self, now: Instant) {
+        if self.open_dictation.is_some() {
+            return;
+        }
+        if let Some(live) = self.live() {
+            self.open_dictation = Some(live.epoch.offset(now));
+        }
+    }
+
+    pub(crate) fn end_dictation(&mut self, now: Instant) {
+        let Some(start) = self.open_dictation.take() else {
+            return;
+        };
+        let Some(end) = self.live().map(|live| live.epoch.offset(now).max(start)) else {
+            return;
+        };
+        if end > start {
+            self.dictation_spans.push(Span { first: start, end });
+            if let Some(bundle) = self.live().and_then(|live| capture_bundle(&live.capture)) {
+                let _ = bundle.write_dictations(&self.dictation_spans);
+            }
+        }
+    }
+
+    fn finalize_dictation_spans(&mut self, cutoff: Offset) -> Vec<Span> {
+        if let Some(start) = self.open_dictation.take() {
+            let end = cutoff.max(start);
+            if end > start {
+                self.dictation_spans.push(Span { first: start, end });
+            }
+        }
+        clamp_dictation_spans(std::mem::take(&mut self.dictation_spans), cutoff)
     }
 
     pub(crate) fn shutdown(&mut self) {
@@ -418,6 +458,12 @@ impl MeetingController {
                 Effect::Drain(capture, spec, mode) => {
                     drop(bundle.take());
                     if let Active::Closing { attempt, .. } = self.active {
+                        let spans = self.finalize_dictation_spans(spec.cutoff);
+                        if !spans.is_empty()
+                            && let Some(capture_bundle) = capture_bundle(&capture)
+                        {
+                            let _ = capture_bundle.write_dictations(&spans);
+                        }
                         match mode {
                             DrainMode::Inline => Some(Event::Closed(attempt, drain(capture, spec))),
                             DrainMode::Worker => {
@@ -456,6 +502,8 @@ impl MeetingController {
                 }
                 Effect::NotifyView(view) => {
                     if view == MeetingView::Idle {
+                        self.dictation_spans.clear();
+                        self.open_dictation = None;
                         self.refresh_count();
                     }
                     self.notify(MeetingUpdate::View(view, self.recoverable.unwrap_or(0)));
@@ -516,3 +564,113 @@ fn recoverable_count(root: &Path) -> Result<usize, String> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod dictation_tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    fn test_controller(active: Active, activity: &'static AtomicU8) -> MeetingController {
+        let (commands, _inbox) = mpsc::channel();
+        let (updates, _views) = mpsc::channel();
+        MeetingController {
+            root: Err("no fixture bundle".into()),
+            active,
+            attempt: 1,
+            recoverable: Some(0),
+            boot: None,
+            worker: None,
+            commands,
+            updates,
+            activity,
+            disk_health: Tracks::default(),
+            disconnected: Tracks::default(),
+            dictation_spans: Vec::new(),
+            open_dictation: None,
+        }
+    }
+
+    #[test]
+    fn begin_and_end_dictation_persist_spans_and_propagate_into_seal() {
+        static ACTIVITY: AtomicU8 = AtomicU8::new(MeetingActivity::Idle as u8);
+        let info = SessionInfo {
+            id: MeetingId::new(),
+            started_at_ms: 123,
+        };
+        let root = std::env::temp_dir().join(format!("koett-dictation-span-{}", info.id));
+        let mut bundle = Bundle::create(
+            &root,
+            Manifest {
+                info: info.clone(),
+                mic: None,
+                backend_pref: Backend::Parakeet,
+                keep_audio: true,
+                export_dir: None,
+            },
+        )
+        .unwrap();
+        let marks = bundle.start_marks().unwrap();
+        let bundle = Arc::new(bundle);
+        let zero = Instant::now();
+        let live = Live {
+            info,
+            attempt: Attempt(1),
+            capture: LiveCapture::Silent(super::super::session::SilentCapture {
+                marks,
+                bundle: bundle.clone(),
+            }),
+            epoch: MeetingEpoch(zero),
+            health: CaptureHealth::default(),
+            generation: 0,
+        };
+        let mut controller = test_controller(Active::Recording(live), &ACTIVITY);
+
+        // Zero-length dictation is ignored.
+        controller.begin_dictation(zero + Duration::from_secs(1));
+        controller.end_dictation(zero + Duration::from_secs(1));
+        assert!(controller.dictation_spans.is_empty());
+        assert!(bundle.read_dictations().unwrap().is_empty());
+
+        // Completed dictation persists immediately to dictations.json.
+        controller.begin_dictation(zero + Duration::from_secs(2));
+        controller.end_dictation(zero + Duration::from_secs(5));
+        let first = Span {
+            first: Offset(32_000),
+            end: Offset(80_000),
+        };
+        assert_eq!(controller.dictation_spans, vec![first]);
+        assert_eq!(bundle.read_dictations().unwrap(), vec![first]);
+
+        // An open dictation when the meeting shuts down is closed at cutoff and sealed.
+        controller.begin_dictation(zero + Duration::from_secs(10));
+        let shutdown_at = zero + Duration::from_secs(15);
+        controller.apply(Event::Shutdown(shutdown_at));
+
+        let expected = vec![
+            first,
+            Span {
+                first: Offset(160_000),
+                end: Offset(240_000),
+            },
+        ];
+        assert_eq!(bundle.read_dictations().unwrap(), expected);
+        let seal = bundle.read_seal().unwrap().unwrap();
+        assert_eq!(seal.dictation_spans, expected);
+        assert!(controller.dictation_spans.is_empty());
+        assert_eq!(controller.open_dictation, None);
+
+        drop(bundle);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn dictation_hooks_are_noops_when_no_meeting_is_live() {
+        static ACTIVITY: AtomicU8 = AtomicU8::new(MeetingActivity::Idle as u8);
+        let mut controller = test_controller(Active::Idle, &ACTIVITY);
+        let now = Instant::now();
+        controller.begin_dictation(now);
+        assert_eq!(controller.open_dictation, None);
+        controller.end_dictation(now + Duration::from_secs(3));
+        assert!(controller.dictation_spans.is_empty());
+    }
+}

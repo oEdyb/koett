@@ -16,18 +16,20 @@ use ring::digest::{Context, SHA256, digest};
 use serde::de::DeserializeOwned;
 
 use super::{
-    Backend, CloseGoal, MeetingId, Offset, RecoveryReason, SessionInfo, TrackSeal, Tracks,
+    Backend, CloseGoal, MeetingId, Offset, RecoveryReason, SessionInfo, Span, TrackSeal, Tracks,
 };
 pub(crate) use files::WriteError;
 use files::{AtomicWriter, ensure_directory, private_directory, sync_directory};
 use marks::MarkWriter;
 use records::{
-    Intent, Job, Manifest, ManifestFile, ProjectionFile, Projections, Publication, Receipt, Seal,
+    DictationsFile, Intent, Job, Manifest, ManifestFile, ProjectionFile, Projections, Publication,
+    Receipt, Seal,
 };
 
 const MANIFEST: &str = "manifest.json";
 const INTENT: &str = "intent.json";
 const SEAL: &str = "seal.json";
+const DICTATIONS: &str = "dictations.json";
 const JOB: &str = "job.json";
 const RECEIPT: &str = "receipt.json";
 const TRANSCRIPT: &str = "transcript.md";
@@ -147,6 +149,23 @@ impl Bundle {
 
     pub(crate) fn read_seal(&self) -> io::Result<Option<Seal>> {
         read_optional_json(&self.directory.join(SEAL))
+    }
+
+    pub(crate) fn write_dictations(&self, spans: &[Span]) -> Result<(), WriteError> {
+        self.writer.json(
+            &self.directory,
+            DICTATIONS,
+            &DictationsFile {
+                spans: spans.to_vec(),
+            },
+        )
+    }
+
+    pub(crate) fn read_dictations(&self) -> io::Result<Vec<Span>> {
+        Ok(
+            read_optional_json::<DictationsFile>(&self.directory.join(DICTATIONS))?
+                .map_or_else(Vec::new, |file| file.spans),
+        )
     }
 
     pub(crate) fn create_job_directory(&self) -> io::Result<PathBuf> {

@@ -95,6 +95,7 @@ fn bundle(root: &Path, bytes: usize, sealed: Option<u64>) -> Bundle {
                 other: TrackSeal::default(),
             },
             mark_issues: vec![],
+            dictation_spans: vec![],
         };
         bundle.write_seal(&seal).unwrap();
     }
@@ -142,6 +143,7 @@ fn the_recording_is_safe_only_at_its_sealed_size() {
             other: track(100),
         },
         mark_issues: vec![],
+        dictation_spans: vec![],
     };
     assert_eq!(sealed(halves.directory(), &seal), Kept::Part);
 }

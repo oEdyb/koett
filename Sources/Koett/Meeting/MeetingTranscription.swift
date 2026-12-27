@@ -10,13 +10,16 @@ struct MeetingTranscription: Sendable {
     let mode: MeetingASRMode
     let networkDenied: Bool
     let dictionary: [DictionaryEntry]
+    let excludeDictations: Bool
     let prepareModels: @Sendable () async throws -> Void
 
     init(root: URL, history: TranscriptStore, bundle: Bundle = .main, mode: MeetingASRMode = .parakeet,
          models: URL? = nil, executable: URL? = nil, library: URL? = nil, networkDenied: Bool = false,
-         dictionary: [DictionaryEntry] = [], prepareModels: @escaping @Sendable () async throws -> Void = {}) {
+         dictionary: [DictionaryEntry] = [], excludeDictations: Bool = true,
+         prepareModels: @escaping @Sendable () async throws -> Void = {}) {
         self.root = root
         self.dictionary = dictionary
+        self.excludeDictations = excludeDictations
         self.prepareModels = prepareModels
         self.history = history
         self.models = models ?? URL.cachesDirectory.appending(path: "koett-meeting-models")
@@ -52,7 +55,12 @@ struct MeetingTranscription: Sendable {
             try Task.checkCancellation()
             stage = "publication"
             let assets = marks(bundle: bundle, cutoff: seal.intent.cutoff)
-            let markdown = result.render(seal: seal, assets: assets, dictionary: dictionary)
+            let markdown = result.render(
+                seal: seal,
+                assets: assets,
+                dictionary: dictionary,
+                excludeDictations: excludeDictations
+            )
             let receipt = try MeetingPublication.commit(markdown, bundle: bundle, backends: result.backends,
                                                         fallback: result.fallback, assets: assets.map(\.path))
             try publish(receipt, markdown, bundle)
@@ -156,7 +164,7 @@ struct MeetingTranscription: Sendable {
         }
     }
 
-    private struct Mark {
+    struct Mark {
         let first: UInt64
         let path: String
     }
@@ -174,7 +182,7 @@ struct MeetingTranscription: Sendable {
         }.sorted { ($0.first, $0.path) < ($1.first, $1.path) }
     }
 
-    private struct Decoded {
+    struct Decoded {
         struct Turn {
             let first: UInt64
             let end: UInt64
@@ -196,8 +204,23 @@ struct MeetingTranscription: Sendable {
         var backends: [String: Int] = [:]
         var fallback = false
 
-        func render(seal: MeetingSeal, assets: [Mark], dictionary: [DictionaryEntry] = []) -> String {
-            var entries: [(UInt64, String)] = turns.map { turn in
+        func render(
+            seal: MeetingSeal,
+            assets: [Mark] = [],
+            dictionary: [DictionaryEntry] = [],
+            excludeDictations: Bool = true
+        ) -> String {
+            let activeTurns: [Turn]
+            if excludeDictations && !seal.dictationSpans.isEmpty {
+                activeTurns = turns.filter { turn in
+                    guard turn.track == .you else { return true }
+                    let midpoint = turn.first + (turn.end - turn.first) / 2
+                    return !seal.dictationSpans.contains { $0.first <= midpoint && midpoint <= $0.end }
+                }
+            } else {
+                activeTurns = turns
+            }
+            var entries: [(UInt64, String)] = activeTurns.map { turn in
                 let text = DictionarySpelling.apply(turn.text, entries: dictionary)
                     .split(whereSeparator: \.isWhitespace).joined(separator: " ")
                     .replacingOccurrences(of: "&", with: "&amp;")

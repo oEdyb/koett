@@ -132,15 +132,34 @@ fn sounds_volume_or_default<'de, D: serde::Deserializer<'de>>(
         .unwrap_or(DEFAULT_RECORDING_SOUNDS_VOLUME))
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
 pub struct MeetingSettings {
     pub shortcut: String,
     pub export_directory: Option<PathBuf>,
     pub keep_audio: bool,
     pub gpu_python: Option<PathBuf>,
+    #[serde(default = "default_true")]
+    pub exclude_dictations: bool,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+impl Default for MeetingSettings {
+    fn default() -> Self {
+        Self {
+            shortcut: String::new(),
+            export_directory: None,
+            keep_audio: false,
+            gpu_python: None,
+            exclude_dictations: true,
+            extra: BTreeMap::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -838,8 +857,31 @@ mod tests {
                 "export_directory": null,
                 "keep_audio": false,
                 "gpu_python": null,
+                "exclude_dictations": true,
             })
         );
+    }
+
+    #[test]
+    fn meeting_exclude_dictations_defaults_true_for_legacy_json_and_persists_false() {
+        assert!(super::MeetingSettings::default().exclude_dictations);
+        let empty: Settings = serde_json::from_str("{}").unwrap();
+        assert!(empty.meeting.exclude_dictations);
+        let legacy: Settings = serde_json::from_str(r#"{"meeting":{"keep_audio":true}}"#).unwrap();
+        assert!(legacy.meeting.exclude_dictations);
+        let disabled: Settings =
+            serde_json::from_str(r#"{"meeting":{"exclude_dictations":false}}"#).unwrap();
+        assert!(!disabled.meeting.exclude_dictations);
+
+        let path = temporary_file("meeting-exclude-dictations");
+        disabled.save_to(&path).unwrap();
+        assert!(
+            !Settings::load_from(&path)
+                .unwrap()
+                .meeting
+                .exclude_dictations
+        );
+        fs::remove_file(path).unwrap();
     }
 
     #[cfg(target_os = "linux")]

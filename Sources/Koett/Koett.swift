@@ -41,6 +41,7 @@ final class KoettController: NSObject {
     var mediaPauseTask: Task<Void, Never>?
     let speechEngine: SpeechEngine
     var transcriptStore: TranscriptStore { transcriptPersistence.history }
+    let historyAudioStore: HistoryAudioStore
     let mediaTranscriptStore = MediaTranscriptStore()
     let failedRecordingStore: FailedRecordingStore
     var failedTranscriptStore: FailedTranscriptStore { transcriptPersistence.recovery }
@@ -103,6 +104,9 @@ final class KoettController: NSObject {
                 if state != .recording {
                     drawLockKeyDown = false
                     drawLockUndoKey = DrawLockUndoKey()
+                    if oldValue == .recording {
+                        meeting.endDictation()
+                    }
                 }
                 refreshDrawingKeyTap()
                 rebuildMenu()
@@ -111,8 +115,13 @@ final class KoettController: NSObject {
                     activeDictationID = nil
                     automaticPasteTarget = nil
                     if controlRequested { startLocalControl() }
+                    if oldValue == .recording || oldValue == .transcribing {
+                        restoreMeetingPillIfNeeded()
+                    }
                 }
-                microphonePreview?.refresh()
+                if !meeting.state.reservesForeground {
+                    microphonePreview?.refresh()
+                }
                 soundSettings?.refresh()
                 refreshEscapeMonitor()
                 refreshCaptureWatch()
@@ -163,12 +172,14 @@ final class KoettController: NSObject {
         speechEngine: SpeechEngine,
         pasteDiagnostics: PasteDiagnostics = PasteDiagnostics(),
         transcriptPersistence: TranscriptPersistence = TranscriptPersistence(),
+        historyAudioStore: HistoryAudioStore = HistoryAudioStore(),
         failedRecordingStore: FailedRecordingStore = FailedRecordingStore(),
         availableMicrophones: @escaping @MainActor () throws -> [MicrophoneDevice] = MicrophoneDevices.available,
         defaultMicrophoneID: @escaping @MainActor () throws -> AudioDeviceID = MicrophoneDevices.defaultInputID
     ) throws {
         self.pasteDiagnostics = pasteDiagnostics
         self.transcriptPersistence = transcriptPersistence
+        self.historyAudioStore = historyAudioStore
         self.failedRecordingStore = failedRecordingStore
         self.microphoneDefaults = defaults
         self.availableMicrophones = availableMicrophones
@@ -818,15 +829,138 @@ final class KoettController: NSObject {
         // Wait for status-menu tracking to finish before activating a window.
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            let engines = installedRetranscribeEngines()
             if historyWindow == nil {
-                historyWindow = HistoryWindowController(store: transcriptStore, dictionary: dictionaryStore,
-                                                        meetingRoot: meeting.root) { [weak self] in
-                    guard let self, state == .ready else { return }
+                historyWindow = HistoryWindowController(
+                    store: transcriptStore,
+                    dictionary: dictionaryStore,
+                    meetingRoot: meeting.root,
+                    availableEngines: engines,
+                    retranscribe: { [weak self] record, audio, option in
+                        guard let self else { throw HistoryFailure(message: "Koett is no longer available.") }
+                        return try await self.retranscribeHistoryRecord(record, audio: audio, option: option)
+                    }
+                ) { [weak self] in
+                    guard let self, canStartDictation else { return }
                     NSApp.hide(nil)
                     startRecordingIfReady()
                 }
+            } else {
+                historyWindow?.model.updateAvailableEngines(engines)
             }
             historyWindow?.show()
+        }
+    }
+
+    static let offlineRetranscribeEngines: [SpeechEngine] = [
+        .cohereTranscribe2Nano,
+        .cohereTranscribe2,
+        .parakeetV3,
+        .parakeet110m,
+    ]
+
+    func isSpeechEngineLocallyAvailable(_ engine: SpeechEngine) -> Bool {
+        let target = engine.offlineEngine
+        if target == speechEngine.offlineEngine && batchTranscriber != nil {
+            return true
+        }
+        let fileManager = FileManager.default
+        let root = MLModelConfigurationUtils.defaultModelsDirectory()
+        switch target.offlineModel {
+        case let .cohere(model):
+            if model == .transcribe2Nano && CohereMetalTranscriber.isAvailable() {
+                return true
+            }
+            let directory = root.appendingPathComponent(model.repo.folderName, isDirectory: true)
+            return ModelNames.CohereTranscribe.requiredModels.allSatisfy {
+                fileManager.fileExists(atPath: directory.appendingPathComponent($0).path)
+            }
+        case let .parakeet(version):
+            let candidates: [String] = switch version {
+            case .v3: ["parakeet-tdt-0.6b-v3-coreml", "parakeet-tdt-0.6b-v3"]
+            case .tdtCtc110m: ["parakeet-tdt-ctc-110m-coreml", "parakeet-tdt-ctc-110m"]
+            default: ["parakeet-tdt-0.6b-v2-coreml", "parakeet-tdt-0.6b-v2"]
+            }
+            return candidates.contains { folder in
+                let encoder = root
+                    .appendingPathComponent(folder, isDirectory: true)
+                    .appendingPathComponent("Encoder.mlmodelc")
+                return fileManager.fileExists(atPath: encoder.path)
+            }
+        }
+    }
+
+    func installedRetranscribeEngines() -> [SpeechEngine] {
+        Self.offlineRetranscribeEngines.filter { isSpeechEngineLocallyAvailable($0) }
+    }
+
+    func retranscribeHistoryRecord(
+        _ record: TranscriptRecord,
+        audio: TranscriptAudio?,
+        option: RetranscribeOption
+    ) async throws -> RetranscribeResult {
+        switch option {
+        case .reapplyDictionary:
+            let baseText = record.rawText ?? record.text
+            let spelled = DictionarySpelling.apply(baseText, entries: dictionaryStore.entries)
+            let updatedText = replacementStore.apply(spelled)
+            let modelName = record.model.hasSuffix(" + Custom Words")
+                ? record.model
+                : "\(record.model) + Custom Words"
+            return RetranscribeResult(
+                model: modelName,
+                text: updatedText,
+                rawText: record.rawText ?? baseText,
+                asrMS: 0
+            )
+        case let .engine(engine):
+            let target = engine.offlineEngine
+            guard let audio else {
+                throw HistoryFailure(message: "Original audio is no longer available.")
+            }
+            let audioURL = URL(fileURLWithPath: audio.audioPath)
+            guard FileManager.default.fileExists(atPath: audioURL.path) else {
+                throw HistoryFailure(message: "Original audio file is no longer available.")
+            }
+            guard isSpeechEngineLocallyAvailable(target) else {
+                throw HistoryFailure(message: "\(target.displayName) is not installed locally.")
+            }
+            let startedAt = ProcessInfo.processInfo.systemUptime
+            let result: ASRResult
+            if target == speechEngine.offlineEngine && batchTranscriber != nil {
+                result = try await transcribeAudio(audioURL, for: .dictation)
+            } else {
+                switch target.offlineModel {
+                case let .cohere(model):
+                    if model == .transcribe2Nano && CohereMetalTranscriber.isAvailable() {
+                        let metal = try await CohereMetalTranscriber.load()
+                        result = try await metal.transcribe(audioURL, mode: .clean)
+                    } else {
+                        let cohere = try await CohereTranscriber.load(model)
+                        result = try await cohere.transcribe(audioURL, mode: .clean)
+                    }
+                case let .parakeet(version):
+                    let manager = AsrManager(config: .default)
+                    let models = try await AsrModels.downloadAndLoad(version: version)
+                    try await manager.loadModels(models)
+                    result = try await DictationTranscriber.transcribe(
+                        audioURL,
+                        using: manager,
+                        detector: speechDetector,
+                        boost: vocabularyBooster.boost
+                    )
+                }
+            }
+            let asrMS = Int64(((ProcessInfo.processInfo.systemUptime - startedAt) * 1_000).rounded())
+            let rawHeard = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let spelled = DictionarySpelling.apply(rawHeard, entries: dictionaryStore.entries)
+            let finalText = replacementStore.apply(spelled)
+            return RetranscribeResult(
+                model: target.displayName,
+                text: finalText,
+                rawText: finalText == rawHeard ? nil : rawHeard,
+                asrMS: max(0, asrMS)
+            )
         }
     }
 
@@ -1030,7 +1164,15 @@ final class KoettController: NSObject {
         relaunch(with: newEngine)
     }
 
-    var canStartSession: Bool { state == .ready && !meeting.state.reservesForeground && !isRelaunching && appUpdater?.gate.isInstalling != true }
+    var canStartMeeting: Bool {
+        state == .ready && !meeting.state.reservesForeground && !isRelaunching && appUpdater?.gate.isInstalling != true
+    }
+
+    var canStartDictation: Bool {
+        state == .ready && meeting.state.allowsConcurrentDictation && !isRelaunching && appUpdater?.gate.isInstalling != true
+    }
+
+    var canStartSession: Bool { canStartMeeting }
 
     var isIdleForUpdates: Bool {
         state == .ready && !meeting.state.reservesForeground && !isRelaunching && activeDictationID == nil

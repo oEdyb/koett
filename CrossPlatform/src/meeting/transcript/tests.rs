@@ -602,3 +602,81 @@ fn the_word_at_a_twenty_second_split_belongs_to_the_earlier_window_once() {
         }
     );
 }
+
+#[test]
+fn in_dictation_span_only_excludes_you_words_whose_midpoint_falls_inside() {
+    let spans = [span(10, 20)];
+    let make = |channel, first, end| SpeechWord {
+        channel,
+        span: span(first, end),
+        text: "secret".into(),
+        lang: "en".into(),
+        backend: PARAKEET.into(),
+    };
+    assert!(in_dictation_span(&make(Channel::You, 12, 14), &spans));
+    assert!(in_dictation_span(&make(Channel::You, 8, 12), &spans));
+    assert!(in_dictation_span(&make(Channel::You, 18, 22), &spans));
+    assert!(!in_dictation_span(&make(Channel::You, 2, 4), &spans));
+    assert!(!in_dictation_span(&make(Channel::You, 21, 23), &spans));
+    assert!(!in_dictation_span(&make(Channel::Other, 12, 14), &spans));
+}
+
+#[test]
+fn render_excludes_you_words_in_dictation_spans_only_when_enabled_and_keeps_other() {
+    let root =
+        std::env::temp_dir().join(format!("koett-transcript-dictation-{}", MeetingId::new()));
+    let bundle = Bundle::create(&root, manifest()).unwrap();
+    let seal = Seal {
+        cutoff: second(30),
+        tracks: super::super::Tracks::default(),
+        mark_issues: Vec::new(),
+        dictation_spans: vec![span(10, 20)],
+    };
+    let make_points = || {
+        vec![
+            word(Channel::You, 2, 4, "Hello team.", "en", PARAKEET),
+            word(Channel::You, 12, 14, "Private prompt.", "en", PARAKEET),
+            word(Channel::Other, 12, 14, "Remote speech.", "en", PARAKEET),
+            word(Channel::You, 22, 24, "Back now.", "en", PARAKEET),
+        ]
+    };
+
+    let excluded = render(&bundle, &seal, make_points(), &[], false, true).unwrap();
+    assert!(excluded.markdown.contains("Hello team."));
+    assert!(!excluded.markdown.contains("Private prompt."));
+    assert!(excluded.markdown.contains("**Other:** Remote speech."));
+    assert!(excluded.markdown.contains("Back now."));
+
+    let kept = render(&bundle, &seal, make_points(), &[], false, false).unwrap();
+    assert!(kept.markdown.contains("Hello team."));
+    assert!(kept.markdown.contains("Private prompt."));
+    assert!(kept.markdown.contains("**Other:** Remote speech."));
+    assert!(kept.markdown.contains("Back now."));
+
+    drop(bundle);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn render_falls_back_to_dictations_json_when_seal_has_no_dictation_spans() {
+    let root = std::env::temp_dir().join(format!("koett-transcript-fallback-{}", MeetingId::new()));
+    let bundle = Bundle::create(&root, manifest()).unwrap();
+    bundle.write_dictations(&[span(10, 20)]).unwrap();
+    let seal = Seal {
+        cutoff: second(30),
+        tracks: super::super::Tracks::default(),
+        mark_issues: Vec::new(),
+        dictation_spans: Vec::new(),
+    };
+    let points = vec![
+        word(Channel::You, 12, 14, "Recovered dictation.", "en", PARAKEET),
+        word(Channel::Other, 12, 14, "Remote line.", "en", PARAKEET),
+    ];
+
+    let rendered = render(&bundle, &seal, points, &[], false, true).unwrap();
+    assert!(!rendered.markdown.contains("Recovered dictation."));
+    assert!(rendered.markdown.contains("**Other:** Remote line."));
+
+    drop(bundle);
+    let _ = std::fs::remove_dir_all(root);
+}
