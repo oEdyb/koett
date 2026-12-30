@@ -205,6 +205,43 @@ final class ShortcutBindingTests: XCTestCase {
         )
     }
 
+    func testModifierTapStillTogglesWhenCapsLockIsActive() {
+        let binding = ShortcutBinding.defaultDictation
+        var state = ModifierShortcutState()
+        let downFlags = NSEvent.ModifierFlags([.option, .capsLock]).rawValue
+            | UInt(NX_DEVICELALTKEYMASK)
+        let upFlags = NSEvent.ModifierFlags.capsLock.rawValue
+
+        XCTAssertTrue(state.update(
+            binding: binding,
+            type: .flagsChanged,
+            keyCode: 58,
+            modifierFlags: downFlags
+        ).down)
+        XCTAssertTrue(state.update(
+            binding: binding,
+            type: .flagsChanged,
+            keyCode: 58,
+            modifierFlags: upFlags
+        ).releasedWithoutChord)
+
+        // Caps Lock active alongside a real extra modifier still suppresses toggle.
+        let chordFlags = NSEvent.ModifierFlags([.option, .shift, .capsLock]).rawValue
+            | UInt(NX_DEVICELALTKEYMASK)
+        _ = state.update(
+            binding: binding,
+            type: .flagsChanged,
+            keyCode: 58,
+            modifierFlags: chordFlags
+        )
+        XCTAssertFalse(state.update(
+            binding: binding,
+            type: .flagsChanged,
+            keyCode: 58,
+            modifierFlags: upFlags
+        ).releasedWithoutChord)
+    }
+
     func testEitherOptionTracksBothPhysicalKeys() {
         let binding = ShortcutBinding.defaultDictation
         var state = ModifierShortcutState()

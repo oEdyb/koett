@@ -292,6 +292,7 @@ struct ModifierShortcutState {
             if !wasActive {
                 let flags = NSEvent.ModifierFlags(rawValue: modifierFlags)
                     .intersection(.deviceIndependentFlagsMask)
+                    .intersection(ShortcutBinding.relevantModifiers)
                 chordUsed = !flags.subtracting(binding.modifiers).isEmpty
             } else {
                 chordUsed = true
